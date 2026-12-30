@@ -15,7 +15,7 @@
 //! hashing, math. Printing does nothing. Anything else (files, clocks,
 //! threads, the OS) stops the run (ctrl.comptime/CT7).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rask_ast::decl::{ConstDecl, Decl, DeclKind};
 use rask_ast::expr::{Expr, ExprKind};
@@ -106,6 +106,15 @@ pub(crate) fn fold(
         }
     };
     let slots = interp.const_slots;
+    // A const runs after every const it reads (#2980): `const T = comptime
+    // A * 2` with `A = B + 1` declared before `B` folded `T` to 2, not 22.
+    let rank: HashMap<&str, usize> = interp.const_order.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
+    let mut jobs = jobs;
+    let consts = jobs.iter().take_while(|j| matches!(j, Job::Const { .. })).count();
+    jobs[..consts].sort_by_key(|j| match j {
+        Job::Const { key, .. } => rank.get(key.as_str()).copied().unwrap_or(usize::MAX),
+        _ => usize::MAX,
+    });
     let program = match rask_miri::load(interp.program, &[]) {
         Ok(p) => p,
         Err(e) => {
@@ -500,7 +509,7 @@ pub(crate) fn allowed(symbol: &str) -> Allowed {
         "rask_cstring", "rask_f64", "rask_f32", "rask_i64", "rask_u64", "rask_i128", "rask_u128",
         "rask_bool", "rask_fmt", "rask_msg", "rask_case", "rask_scalar", "rask_grapheme", "rask_ccc",
         "rask_canonical", "rask_hash", "rask_int_hash", "rask_eq", "rask_link", "rask_elem",
-        "rask_guarded", "rask_staged", "rask_cell",
+        "rask_guarded", "rask_staged", "rask_cell", "rask_debug",
         // Memory and ownership.
         "rask_alloc", "rask_realloc", "rask_free", "rask_closure", "rask_box", "rask_owned",
         "rask_heap", "rask_clone", "rask_ptr", "rask_field", "rask_release", "rask_resource",

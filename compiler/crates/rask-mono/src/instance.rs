@@ -308,6 +308,7 @@ pub(crate) fn concretize(ty: &Type, type_args: &[Type], bindings: &HashMap<&str,
         }),
         Type::RawPtr(inner) => Some(Type::RawPtr(Box::new(concretize(inner, type_args, bindings)?))),
         Type::Heap(inner) => Some(Type::Heap(Box::new(concretize(inner, type_args, bindings)?))),
+        Type::ArrayView(inner) => Some(Type::ArrayView(Box::new(concretize(inner, type_args, bindings)?))),
         t @ Type::InterfaceObject { .. } => t.try_map_interface_args(|a| concretize(a, type_args, bindings)),
         Type::Result { ok, err } => Some(Type::Result {
             ok: Box::new(concretize(ok, type_args, bindings)?),

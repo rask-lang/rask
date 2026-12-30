@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A generic function or method with no `->` returns what its returns give,
+// worked out per call from the type arguments (#2876).
+//
+// It used to be checked once with `T` still open, so `outer(5)` came back
+// as `(T, i64)`: `o.0 + 1` failed with "no method add on T", and a generic
+// method's call read as `void` (#3027).
+
+func wrap(take x) {
+    return (x, 0)
+}
+
+func outer<T>(take v: T) {
+    return wrap(v)
+}
+
+func sum<T>(n: i64, v: T) {
+    if n == 0 {
+        return 0
+    }
+    return n + sum(n - 1, v)
+}
+
+func twice<T>(take v: T) {
+    let a = outer(v)
+    return a
+}
+
+struct Bad {
+    n: i64
+}
+
+extend Bad {
+    func message(self) -> string {
+        return "bad"
+    }
+}
+
+struct Box3 {
+    n: i64
+}
+
+extend Box3 {
+    func pair<T>(self, take v: T) {
+        return wrap(v)
+    }
+
+    func id<T>(self, take v: T) {
+        return v
+    }
+}
+
+struct Holder<T> {
+    items: Vec<T>
+
+    func first_or<U>(self, take d: U) {
+        if self.items.len() == 0 {
+            return (d, 0)
+        }
+        return (d, self.items.len())
+    }
+}
+
+extend Holder<T> {
+    func tag<U>(self, take u: U) {
+        return (self.items.len(), u)
+    }
+
+    func depth<U>(self, n: i64, u: U) {
+        if n == 0 {
+            return 0
+        }
+        return 1 + self.depth(n - 1, u)
+    }
+
+    func verify<U>(self, take u: U, n: i64) {
+        if n < 0 {
+            return Bad(n: n)
+        }
+        return u
+    }
+}
+
+test "each call gets its own return type" {
+    let o = outer("w")
+    assert o.0 == "w"
+    assert o.1 == 0
+    let n = outer(5)
+    assert n.0 + 1 == 6
+}
+
+test "a written type on the let agrees" {
+    let t: (string, i64) = outer("typed")
+    assert t.0 == "typed"
+}
+
+test "a recursive generic and a generic calling a generic" {
+    assert sum(4, true) == 10
+    let w = twice(2.5)
+    assert w.0 == 2.5
+    assert w.1 == 0
+}
+
+test "a generic method on a plain struct" {
+    let b = Box3(n: 1)
+    let p = b.pair("m")
+    assert p.0 == "m"
+    assert p.1 == 0
+    assert b.id("x") == "x"
+    assert b.id(3) + 1 == 4
+}
+
+test "a generic method on a generic struct" {
+    mut v = Vec<string>.new()
+    v.push("a")
+    let h = Holder(items: v)
+    let t = h.tag(3.5)
+    assert t.0 == 1
+    assert t.1 == 3.5
+    let f = h.first_or(true)
+    assert f.0
+    assert f.1 == 1
+    assert h.depth(3, 'x') == 3
+}
+
+test "a generic method that can return an error" {
+    mut v = Vec<string>.new()
+    v.push("a")
+    let h = Holder(items: v)
+    assert (h.verify(7, 1) catch e => -1) + 1 == 8
+    assert (h.verify("s", -2) catch e => "bad {e.n}") == "bad -2"
+}

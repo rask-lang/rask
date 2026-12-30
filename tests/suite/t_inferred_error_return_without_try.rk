@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A private function with no `->` that returns an error value in one place
+// and a plain value in another is `T or E` (GC7). The first `return` used to
+// settle the whole return type: `return n * 2` made it `i64` and a later
+// `return Bad(n: n)` was a mismatch, or the other way round (#2912). The
+// returns are now held until the body is checked, so their order doesn't
+// matter.
+//
+// It takes a success beside the error: another value, a bare `return`, or
+// the end of the body (`void or E`). A function whose returns are all one
+// error type returns it bare. Every enum has `message()` (ER6), so
+// `return Color.Red` counts as an error, and an error helper such as
+// `not_found(k)` builds one for its callers. Made a union, nothing filled
+// their success side and every caller broke.
+
+struct Bad { n: i64 }
+extend Bad { func message(self) -> string { return "bad {self.n}" } }
+struct Worse { s: string }
+extend Worse { func message(self) -> string { return "worse {self.s}" } }
+
+func value_first(n: i64) {
+    if n >= 0 { return n * 2 }
+    return Bad(n: n)
+}
+
+func error_first(n: i64) {
+    if n < 0 { return Bad(n: n) }
+    return n * 2
+}
+
+func via_local(n: i64) {
+    let e = Bad(n: n)
+    if n < 0 { return e }
+    return n + 1
+}
+
+func two(n: i64) {
+    if n < 0 { return Bad(n: n) }
+    if n == 0 { return Worse(s: "zero") }
+    return "ok {n}"
+}
+
+func countdown(n: i64) {
+    if n < 0 { return Bad(n: n) }
+    if n == 0 { return 0 }
+    return try countdown(n - 1)
+}
+
+func fact(n: i64) {
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+
+enum Color { Red, Green }
+
+func pick(b: bool) {
+    if b { return Color.Red }
+    return Color.Green
+}
+
+func not_found(k: string) {
+    return Bad(n: k.len().to<i64>()!)
+}
+
+func lookup(k: string) -> i64 or Bad {
+    if k == "a" { return 1 }
+    return not_found(k)
+}
+
+func validate(n: i64) {
+    if n < 0 { return Bad(n: n) }
+    println("ok {n}")
+}
+
+func validate_bare(n: i64) {
+    if n < 0 { return Bad(n: n) }
+    return
+}
+
+func maybe(n: i64) {
+    if n < 0 { return none }
+    return n
+}
+
+test "a value returned before the error" {
+    assert (value_first(3) catch e => -1) == 6
+    assert (value_first(-3) catch e => -1) == -1
+}
+
+test "the error returned first" {
+    assert (error_first(3) catch e => -1) == 6
+    assert (error_first(-3) catch e => e.n) == -3
+}
+
+test "an error bound to a local and returned" {
+    assert (via_local(3) catch e => -1) == 4
+    assert (via_local(-3) catch e => -1) == -1
+}
+
+test "two error types make a union" {
+    assert (two(3) catch e => e.message()) == "ok 3"
+    assert (two(0) catch e => e.message()) == "worse zero"
+    assert (two(-1) catch e => e.message()) == "bad -1"
+}
+
+test "beside a try of its own" {
+    assert (countdown(3) catch e => -1) == 0
+    assert (countdown(-2) catch e => -1) == -1
+}
+
+test "no error returned stays a plain value" {
+    assert fact(5) + 1 == 121
+}
+
+test "none and a value stay an optional" {
+    assert (maybe(4) ?? -1) == 4
+    assert (maybe(-4) ?? -1) == -1
+}
+
+test "returns that are all one enum keep the enum" {
+    assert pick(true) == Color.Red
+    assert pick(false) == Color.Green
+}
+
+test "a helper that builds an error returns it bare" {
+    let e = not_found("zz")
+    assert e.n == 2
+    assert (lookup("a") catch e => -1) == 1
+    assert (lookup("abc") catch e => -e.n) == -3
+    mut errs: Vec<Bad> = Vec.new()
+    errs.push(not_found("z"))
+    assert errs[0].n == 1
+}
+
+test "an error beside the end of the body is void or E" {
+    try validate(3)
+    let r = validate(-3)
+    if r is Bad as e {
+        assert e.n == -3
+    } else {
+        assert false, "expected Bad"
+    }
+    try validate_bare(3)
+    let r2 = validate_bare(-1)
+    assert r2 is Bad
+}
+
+// A closure with a `{ }` body and nothing saying what it returns infers it
+// the same way (#3028). Before, the closure's first return settled it.
+func small(x: i64) -> i64 or Worse {
+    if x > 100 { return Worse(s: "big") }
+    return x
+}
+
+func through_closure(n: i64) {
+    let f = |x: i64| {
+        if x < 0 { return Bad(n: x) }
+        return x * 3
+    }
+    return f(n) catch e => -100
+}
+
+test "a closure's error and value returns make T or E" {
+    assert through_closure(2) == 6
+    assert through_closure(-2) == -100
+}
+
+test "a closure's error beside a try makes a union" {
+    let h = |x: i64| {
+        if x < 0 { return Bad(n: x) }
+        let v = try small(x)
+        return v + 1
+    }
+    assert (h(5) catch e => -1) == 6
+    assert (h(-5) catch e => -2) == -2
+    assert (h(500) catch e => -3) == -3
+}
+
+test "a closure's error beside the end of its body is void or E" {
+    let g = |x: i64| {
+        if x < 0 { return Bad(n: x) }
+        assert x >= 0
+    }
+    try g(1)
+    let r = g(-1)
+    assert r is Bad
+}
+
+test "a closure that only builds an error returns it bare" {
+    let mk = |x: i64| { return Bad(n: x) }
+    assert mk(4).n == 4
+}

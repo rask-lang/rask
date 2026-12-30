@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `json.decode` into a type with its own `decode` whose wire type holds the
+// type, at any depth.
+//
+// Native built the decoder's shape for the wire type inline, and the wire
+// type led back to the type, so the compiler's stack overflowed (#3112).
+
+import json
+
+struct TooWide {
+    reason: string
+}
+
+extend TooWide {
+    public func message(self) -> string {
+        return self.reason
+    }
+}
+
+struct Node {
+    kids: Vec<Node>
+}
+
+Node implements Decode {
+    func decode(raw: Vec<Node>) -> Node or TooWide {
+        if raw.len() > 2 {
+            return TooWide(reason: "too wide")
+        }
+        return Node(kids: raw.clone())
+    }
+}
+
+type Tree = Vec<Tree> implements Cloneable
+
+Tree implements Decode {
+    func decode(raw: Vec<Tree>) -> Tree or TooWide {
+        if raw.len() > 2 {
+            return TooWide(reason: "too wide")
+        }
+        return Tree(raw.clone())
+    }
+}
+
+test "a struct whose wire type holds it" {
+    let n = try json.decode<Node>("[[],[[]]]")
+    assert n.kids.len() == 2
+    assert n.kids[1].kids.len() == 1
+}
+
+test "a newtype whose wire type holds it" {
+    let t = try json.decode<Tree>("[[],[[]]]")
+    assert t.value.len() == 2
+    assert t.value[1].value.len() == 1
+}
+
+test "its own decode refuses deep inside" {
+    let _ = json.decode<Tree>("[[],[[],[],[]]]") catch e => {
+        assert e.message().contains("too wide")
+        return
+    }
+    assert false
+}

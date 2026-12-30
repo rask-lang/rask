@@ -46,7 +46,7 @@ pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConvers
 pub use type_table::{primitive_spelling, Fit, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook, WrittenType};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
-pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion, ExpectTextMisuse, NotIterableShape};
+pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion, ArrayViewWriteKind, ExpectTextMisuse, NotIterableShape};
 pub use parse_type::resolve_type_expr;
 
 pub use generics::{bind_header_patterns, header_pattern_names};
@@ -74,12 +74,25 @@ pub enum BindingKind {
     Param,
     /// `with expr as v` — read-only with-binding (use `as mut v` to mutate)
     WithRead,
+    /// `with v[a..b] as part`: a writable `[T]` whose elements are written
+    /// but which is never re-pointed (type.arrays/AR7).
+    WithView,
     /// A name a test or a pattern introduced, not a declaration: `if x? as v`
     /// (OPT19 binds a let), a match-arm payload, `catch e =>`, a `for` element
     /// in the default read-only mode (std.iteration/I1). Read-only like `let`,
     /// but there is no `let` to change — the fix depends on where it came from,
     /// which is what `Bound` carries.
     Bound(BoundFrom),
+}
+
+/// The source of an open `with v[a..b] as part`: its place, the depth of
+/// the scope defining its root, and the first binding cut from it.
+#[derive(Debug, Clone)]
+pub(super) struct OpenCut {
+    pub(super) path: Vec<String>,
+    pub(super) depth: Option<usize>,
+    pub(super) binding: String,
+    pub(super) span: rask_ast::Span,
 }
 
 /// Where a `Bound` name came from, so the mutation error can name the remedy
@@ -203,6 +216,16 @@ pub struct TypeChecker {
     pub(super) ctx: InferenceContext,
     /// Types assigned to nodes.
     pub(super) node_types: HashMap<NodeId, Type>,
+    /// Expressions that name a writable `[T]`: a `mutate` parameter, a
+    /// `with` binding over a range, or a cut of one (type.arrays/AR6).
+    pub(super) writable_views: std::collections::HashSet<NodeId>,
+    /// Sources of the `with v[a..b] as part` blocks being checked, which the
+    /// body reaches only through the bindings (type.arrays/AR7).
+    pub(super) open_cut_sources: Vec<OpenCut>,
+    /// While `open_cut_sources` is non-empty: places that are part of a
+    /// larger place (`v` in `v.n`) or the receiver of `.len()`, judged by
+    /// the expression around them instead.
+    pub(super) cut_source_exempt: std::collections::HashSet<NodeId>,
     /// Bindings of the `comptime for` loops enclosing the code being checked.
     /// `has<A>()`, `get<A>()` and `is<T>()` on a reflect item are answered
     /// while the loop unrolls, so only these may ask them.
@@ -234,6 +257,9 @@ pub struct TypeChecker {
     /// MN2: where each method name on a type was first defined by a block in
     /// this program, so a second block defining it is reported as a duplicate.
     pub(super) declared_methods: HashMap<(rask_types::TypeId, String), (rask_ast::Span, Option<String>)>,
+    /// The `declared_methods` the compiler wrote for a `@binary` struct
+    /// (type.binary/G1–G3), so writing one again says that, not "two blocks".
+    pub(super) binary_methods: std::collections::HashSet<(rask_types::TypeId, String)>,
     pub(super) reported_ambiguous_conformances:
         std::collections::HashSet<(rask_types::TypeId, String, String)>,
     /// Current function's return type (for checking return statements).
@@ -308,8 +334,11 @@ pub struct TypeChecker {
     /// `current_type_param_bounds` from this before layering the method's own
     /// bounds on top (#838).
     pub(super) current_impl_type_param_bounds: HashMap<String, Vec<TypeExpr>>,
-    /// The current function's `comptime` parameters (`N` in `<comptime N: usize>`).
-    pub(super) current_comptime_params: Vec<String>,
+    /// The lengths in scope in the function body being checked: its own
+    /// `comptime` parameters (`N` in `<comptime N: usize>`) and its type's.
+    /// `None` outside a body, where a bare parameter name could be either a
+    /// type or a length.
+    pub(super) current_comptime_params: Option<Vec<String>>,
     /// Derived bodies written and not yet checked (`derive.rs`), with the
     /// type whose methods they are.
     pub(super) pending_derived: Vec<(Decl, Option<rask_types::TypeId>)>,
@@ -334,6 +363,11 @@ pub struct TypeChecker {
     /// While auto-derive runs: which types will derive which methods, decided
     /// up front so a type can lean on its own (`derivable_methods`).
     pub(super) derive_assumed: std::collections::HashSet<(rask_types::TypeId, &'static str)>,
+    /// The newtypes `type_has_method_in` is answering for, with the method.
+    /// `type Tree = Vec<Tree>` has `clone` when `Vec<Tree>` does, which asks
+    /// `Tree` again; asked a second time, the answer is yes, the same as a
+    /// recursive struct is assumed to derive (#3119).
+    pub(super) newtypes_asked: std::cell::RefCell<Vec<(rask_types::TypeId, String)>>,
     /// The `eq`/`hash` pairs written for wrapper types, and their symbols.
     pub(super) wrapper_fns: Vec<derive::WrapperFns>,
     pub(super) wrapper_symbols: HashMap<String, rask_resolve::SymbolId>,
@@ -626,6 +660,13 @@ pub struct TypeChecker {
     /// `try`). Also in `inferred_errors`; kept here so the finished union can
     /// be checked against each, as a written signature would be.
     pub(super) whole_error_returns: Vec<(Type, rask_ast::Span)>,
+    /// GC7: the returns of a function whose whole return type is open, held
+    /// back until its body is checked: (value type, value node, span). Only
+    /// then is it known whether any returns an error, which makes the shape
+    /// `T or E` instead of `T`. Coerced one at a time, the first `return n *
+    /// 2` settled it to `i64` and a later `return Bad(n: n)` didn't fit
+    /// (#2912). `None` while not holding.
+    pub(super) held_returns: Option<Vec<(Type, Option<NodeId>, rask_ast::Span)>>,
     /// ER20: Whether we're collecting errors instead of unifying them.
     pub(super) accumulate_errors: bool,
     /// Types for binding names and parameters, keyed by (span.start, span.end).
@@ -680,6 +721,8 @@ pub struct TypeChecker {
     pub(super) pending_method_args: Vec<check_expr::PendingMethodArgs>,
     /// A resolved method call's parameters, in declaration order.
     pub(super) method_call_params: HashMap<NodeId, Vec<check_expr::CallParam>>,
+    /// How each resolved method call's method takes `self`.
+    pub(super) method_self_params: HashMap<NodeId, rask_types::SelfParam>,
     /// `x.method()` where `method` looked like `mutate self` but the receiver
     /// was still a type variable. Judged in `validate_pending_mutations`, where
     /// the receiver has a real type to answer from instead of the union of
@@ -790,12 +833,13 @@ pub struct TypeChecker {
     /// Method calls whose receiver was still an inference variable when solving
     /// finished — retried after literal defaults land (`retry_deferred_methods`).
     pub(super) deferred_methods: Vec<TypeConstraint>,
-    /// The type parameters and bounds in scope where a put-off method call
-    /// was written, keyed by the call. A retry can run after the checker has
-    /// left that function, and then `T` would mean nothing: `inner(xs) + x`
-    /// in a `T: Numeric` generic, where `inner`'s result is only known once
-    /// its copy is checked, came back "no method `add` on `T`" (#2587).
-    pub(super) deferred_method_scopes: HashMap<NodeId, std::rc::Rc<resolve::GenericScope>>,
+    /// The type parameters and bounds in scope where a put-off method call or
+    /// `for` source was written, keyed by its node. A retry can run after the
+    /// checker has left that function, and then `T` would mean nothing:
+    /// `inner(xs) + x` in a `T: Numeric` generic came back "no method `add` on
+    /// `T`" (#2587), and `for x in f(item)` with `f` a closure parameter
+    /// slipped past "`T` can't be iterated" (#3002).
+    pub(super) deferred_scopes: HashMap<NodeId, std::rc::Rc<resolve::GenericScope>>,
     /// Field accesses and `for` items whose receiver or source was still open
     /// when the leftovers pass ran — a closure parameter, or the result of a
     /// call that itself deferred, which settle later.
@@ -917,10 +961,14 @@ impl TypeChecker {
             conformance_disambiguation: HashMap::new(),
             conformance_interfaces: HashMap::new(),
             declared_methods: HashMap::new(),
+            binary_methods: std::collections::HashSet::new(),
             reported_ambiguous_conformances: std::collections::HashSet::new(),
             types,
             ctx: InferenceContext::new(),
             node_types: HashMap::new(),
+            writable_views: std::collections::HashSet::new(),
+            open_cut_sources: Vec::new(),
+            cut_source_exempt: std::collections::HashSet::new(),
             node_origins: HashMap::new(),
             comptime_for_bindings: Vec::new(),
             pending_reflect_items: Vec::new(),
@@ -943,7 +991,7 @@ impl TypeChecker {
             current_self_type: None,
             current_type_param_bounds: HashMap::new(),
             current_impl_type_param_bounds: HashMap::new(),
-            current_comptime_params: Vec::new(),
+            current_comptime_params: None,
             pending_derived: Vec::new(),
             in_derived_body: false,
             derive_span: rask_ast::Span::new(0, 0),
@@ -951,6 +999,7 @@ impl TypeChecker {
             derived_decls: Vec::new(),
             derived_written: std::collections::HashSet::new(),
             derive_assumed: std::collections::HashSet::new(),
+            newtypes_asked: std::cell::RefCell::new(Vec::new()),
             wrapper_fns: Vec::new(),
             wrapper_symbols: HashMap::new(),
             generic_wrapper_clones: Vec::new(),
@@ -1045,6 +1094,7 @@ impl TypeChecker {
             coalesce_index_operands: std::collections::HashSet::new(),
             inferred_errors: Vec::new(),
             whole_error_returns: Vec::new(),
+            held_returns: None,
             span_types: HashMap::new(),
             mutate_self_fns: std::collections::HashSet::new(),
             take_self_fns: std::collections::HashSet::new(),
@@ -1068,7 +1118,7 @@ impl TypeChecker {
             pending_comptime_field_names: Vec::new(),
             type_param_static_calls: std::collections::HashSet::new(),
             deferred_methods: Vec::new(),
-            deferred_method_scopes: HashMap::new(),
+            deferred_scopes: HashMap::new(),
             deferred_shapes: Vec::new(),
             pending_index: Vec::new(),
             pending_lane_index: Vec::new(),
@@ -1102,6 +1152,7 @@ impl TypeChecker {
             arg_places: HashMap::new(),
             pending_method_args: Vec::new(),
             method_call_params: HashMap::new(),
+            method_self_params: HashMap::new(),
             call_modes: HashMap::new(),
             arg_hoists: HashMap::new(),
             pending_result_validations: Vec::new(),
@@ -1249,7 +1300,6 @@ impl TypeChecker {
         self.check_resource_interfaces();
         self.check_type_names_as_values(decls);
         self.collect_gradual_fns(decls);
-        self.collect_uncalled_generics(decls);
 
         // Global scope for module-level bindings (imports, etc.)
         self.push_scope();
@@ -1281,12 +1331,11 @@ impl TypeChecker {
             }
         }
         let bodies: Vec<&Decl> =
-            decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d) && !self.is_uncalled_generic(d)).collect();
+            decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d)).collect();
         for decl in self.inferred_bodies_first(&bodies) {
             self.in_code_at(decl.span, |this| this.check_decl(decl));
         }
         self.check_gradual_copies();
-        self.check_uncalled_generics(decls);
         self.check_pending_derived();
         self.pop_scope();
 
@@ -1344,11 +1393,13 @@ impl TypeChecker {
         // A method call that deferred on an unsuffixed literal receiver can be
         // resolved now that the literal has a type.
         self.retry_deferred_methods();
+        self.file_open_method_returns();
 
         // #314: verify generic type args satisfy their declared bounds. After
         // literal defaults, so `Holder { item: 5 }` is checked as the `i64` it
         // became rather than skipped as an open variable (#1462).
         self.validate_pending_bound_checks();
+        self.drop_copies_failing_a_bound();
         self.validate_pending_staged();
 
         // Every callee is known now, so every label has something to name.
@@ -1839,6 +1890,7 @@ impl TypeChecker {
         match ty {
             Type::Var(_) => true,
             Type::RawPtr(inner)
+            | Type::ArrayView(inner)
             | Type::Array { elem: inner, .. } => Self::contains_type_var(inner),
             Type::Result { ok, err } => {
                 Self::contains_type_var(ok) || Self::contains_type_var(err)

@@ -41,10 +41,9 @@ use rask_ast::{
 /// elements, and past that they only grow the function.
 const REPEAT_UNROLLED_UP_TO: u32 = 16;
 
-/// What `emit_is_test` found out: whether the value matched, and for a
-/// flat `T? or E` leaf, the inner `T?` the payload binds out of, with `T`.
+/// What a passed `emit_is_test` leaves for binding: for a flat `T? or E`
+/// leaf, the inner `T?` the payload binds out of, with `T`.
 pub(super) struct PatternTest {
-    pub(super) matches: crate::LocalId,
     pub(super) flat_payload: Option<(crate::LocalId, MirType)>,
 }
 
@@ -139,6 +138,19 @@ fn classify_cmp_fail(left_ty: &MirType, right_ty: &MirType, text: bool) -> CmpFa
         return CmpFailHelper::Typed("i128", MirType::I128);
     }
     CmpFailHelper::Typed("i64", MirType::I64)
+}
+
+/// How a newtype renders under `{:debug}` (`debug_newtype`).
+enum NewtypeDebug {
+    /// Its own `debug`'s answer.
+    Own(MirOperand),
+    /// What it wraps, rendered in its place.
+    Wraps(rask_types::Type),
+}
+
+/// The `links` a `{:debug}` rendering starts from: none followed yet.
+pub(super) fn no_links() -> MirOperand {
+    MirOperand::Constant(MirConst::Int(0))
 }
 
 /// A value that is one number in a register, which the `i64` helper reads as
@@ -385,9 +397,19 @@ impl<'a> MirLowerer<'a> {
     /// under a name of its own (`clone__i64`) and is `Gx<i64>`'s alone.
     /// Matched by plain name across the declaration, `g.clone()` on a
     /// `Gx<i64>` missed that body and copied the fields (#2464).
+    ///
+    /// The checker's own answer comes first: it records the body it resolved
+    /// the call to. The lookup by type can't answer for a receiver that still
+    /// names a type parameter, as in the stand-in that checks a generic body
+    /// once (`reflect` takes only concrete types). Asked there, `self.s.clone()`
+    /// on a `Slot<T>` read as having no `clone`, was copied in place, and the
+    /// copy was refused as sharing `self.s` (#2971).
     fn receiver_declares_method(&self, call: rask_ast::NodeId, method: &str) -> bool {
         let Some(target) = self.ctx.call_targets.get(&call) else { return false };
-        let rask_check::Callee::Method { recv, .. } = &*target else { return false };
+        let rask_check::Callee::Method { recv, body, .. } = &*target else { return false };
+        if body.is_some() {
+            return true;
+        }
         target.recv_type_id().is_some()
             && rask_check::reflect::instance_method(self.ctx.type_defs, recv, method)
                 .is_some_and(|m| m.origin.has_body())
@@ -650,8 +672,8 @@ impl<'a> MirLowerer<'a> {
             CmpFailHelper::Debug => {
                 let left_decl = self.ctx.node_types.get(&left_expr.id).map(std::borrow::Cow::into_owned);
                 let right_decl = self.ctx.node_types.get(&right_expr.id).map(std::borrow::Cow::into_owned);
-                let left_text = self.debug_render_value(&left_op, left_ty, left_decl.as_ref(), 0)?;
-                let right_text = self.debug_render_value(&right_op, right_ty, right_decl.as_ref(), 0)?;
+                let left_text = self.debug_render_value(&left_op, left_ty, left_decl.as_ref(), &no_links())?;
+                let right_text = self.debug_render_value(&right_op, right_ty, right_decl.as_ref(), &no_links())?;
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: None,
                     func: FunctionRef::reading(format!("{}_cmp_debug", prefix)),
@@ -1546,12 +1568,28 @@ impl<'a> MirLowerer<'a> {
         if func.name().is_some() && !self.holds_a_value(func) {
             return None;
         }
-        self.fn_type_sig(func.id)
+        self.fn_type_sig(func.id, None)
     }
 
     /// The signature the checker's function type at `node` spells out.
-    fn fn_type_sig(&self, node: rask_ast::NodeId) -> Option<super::FuncSig> {
-        let rask_types::Type::Fn { params, ret } = &*self.ctx.lookup_raw_type(node)? else {
+    ///
+    /// For a generic function named at a call, that type is the declaration's,
+    /// in the callee's own parameters; `call` puts in what the call binds them
+    /// to. Read as written, `inner<comptime M>` called from `fwd<comptime N>`
+    /// left `[i64; M]` with no length, and lowering panicked (#3026).
+    fn fn_type_sig(&self, node: rask_ast::NodeId, call: Option<rask_ast::NodeId>) -> Option<super::FuncSig> {
+        let found = self.ctx.lookup_raw_type(node)?;
+        let applied;
+        let ty = match call.map(|c| self.ctx.call_bindings(c)).filter(|b| !b.is_empty()) {
+            Some(bindings) => {
+                let map: std::collections::HashMap<String, rask_types::Type> =
+                    bindings.into_iter().map(|b| (b.param, b.ty)).collect();
+                applied = rask_check::substitute_type(&found, &map);
+                &applied
+            }
+            None => &*found,
+        };
+        let rask_types::Type::Fn { params, ret } = ty else {
             return None;
         };
         let mut scalar_mutate_params = Vec::with_capacity(params.len());
@@ -1640,6 +1678,16 @@ impl<'a> MirLowerer<'a> {
             .and_then(|s| s.param_tys.get(param))
             .and_then(|o| o.as_ref())
             .map(|t| self.ctx.type_to_mir(t));
+        // AR2: a `Vec` or fixed array where a `[T]` is wanted passes as all
+        // of itself.
+        let wants_view = sig
+            .and_then(|s| s.param_tys.get(param))
+            .and_then(|o| o.as_ref())
+            .is_some_and(|t| matches!(t, Type::ArrayView(_)));
+        let (op, mir_ty) = match (wants_view, self.checked_type_of(arg)) {
+            (true, Some(src)) => self.whole_view(op, mir_ty, &src),
+            _ => (op, mir_ty),
+        };
         let passed = match declared {
             Some(dst_ty) => self.coerce_arg(op, mir_ty, &dst_ty, borrowed),
             None => (op, mir_ty),
@@ -2014,6 +2062,16 @@ impl<'a> MirLowerer<'a> {
         };
         self.mark_consumed_by(expr);
         self.note_element_view(expr, &op);
+        if let MirOperand::Local(l) = &op {
+            if let Some(t) = self.ctx.lookup_raw_type(expr.id) {
+                if self.ctx.type_defs.holds_rack(&t) {
+                    self.builder.note_rack_local(*l);
+                }
+                if self.ctx.type_defs.side_bound(&t).is_some() {
+                    self.builder.note_graph_local(*l);
+                }
+            }
+        }
         // `panic(…)`, `std.exit(…)`: control never comes back. Code after it
         // (a `catch` arm's value flowing to the merge) goes in a block nothing
         // reaches, so no pass reads it as a path that runs. Without this,
@@ -2036,6 +2094,13 @@ impl<'a> MirLowerer<'a> {
         if let (ExprKind::Call { .. } | ExprKind::MethodCall { .. }, MirOperand::Local(id)) = (&expr.kind, &op) {
             if matches!(self.ctx.lookup_raw_type(expr.id).as_deref(), Some(rask_types::Type::RawPtr(_))) {
                 self.builder.mark_points_into_args(*id);
+            }
+        }
+        if let MirOperand::Local(id) = &op {
+            // A value holding one (`Vec<[T]>`, a struct with a `[T]` field)
+            // counts too: what it points into dies the same way.
+            if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| self.ctx.type_defs.holds_view(&t)) {
+                self.builder.note_array_view(*id, None);
             }
         }
         // Lowering works each expression's type out as it goes, and lands on
@@ -2274,7 +2339,12 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Unsafe { body } => self.lower_unsafe(body),
 
             // CF25: loop expression — allocate result slot for break-with-value
-            ExprKind::Loop { body, label } => self.lower_loop_expr(expr, body, label.as_deref()),
+            ExprKind::Loop { body, label } => {
+                let is_stmt = self.discards_value(expr);
+                let lowered = self.lower_loop_expr(expr, body, label.as_deref())?;
+                self.note_branch_value(expr, is_stmt, &lowered.0);
+                Ok(lowered)
+            }
 
             // Comptime expression — try compile-time evaluation (CC1)
             ExprKind::Comptime { body } => self.lower_comptime(body),
@@ -2613,8 +2683,10 @@ impl<'a> MirLowerer<'a> {
             }
             let (val, val_ty) = self.lower_scrutinee(inner)?;
             let niche = self.option_niche(inner, &val_ty);
-            let test = self.emit_is_test(inner, &val, &val_ty, niche, pattern)?;
-            Ok((MirOperand::Local(test.matches), MirType::Bool))
+            let matches = self.collect_branch_test(|this, fail| {
+                this.emit_is_test(inner, &val, &val_ty, niche, pattern, fail).map(|_| ())
+            })?;
+            Ok((MirOperand::Local(matches), MirType::Bool))
         }
 
     fn lower_is_present(&mut self, inner: &Expr) -> Result<TypedOperand, LoweringError> {
@@ -3279,7 +3351,9 @@ impl<'a> MirLowerer<'a> {
             return None;
         }
         if self.addressed_locals.contains(&id) {
-            return Some((MirOperand::Local(self.take_through_address(id, ty)), ty.clone()));
+            let taken = self.take_through_address(id, ty);
+            self.builder.note_lent_take(taken, id);
+            return Some((MirOperand::Local(taken), ty.clone()));
         }
         let held = self.builder.is_param(id)
             && self.meta(name).is_some_and(|m| {
@@ -3312,6 +3386,7 @@ impl<'a> MirLowerer<'a> {
                 MirOperand::Constant(MirConst::Int(rask_layout::size_of(ty, self.ctx.target()) as i64)),
             ],
         }));
+        self.builder.note_lent_take(dst, id);
         Some((MirOperand::Local(dst), ty.clone()))
     }
 
@@ -3614,7 +3689,7 @@ impl<'a> MirLowerer<'a> {
             let stand_in_sig: Option<super::FuncSig> = (self.ctx.stand_in
                 && func.name().is_some() && !self.holds_a_value(func)
                 && self.callee_sig(expr.id).is_none())
-            .then(|| self.fn_type_sig(func.id))
+            .then(|| self.fn_type_sig(func.id, Some(expr.id)))
             .flatten();
             // The builtin `drop` has no call target and no checked type, but
             // it is declared `drop(take ptr: Heap)`: `drop(*hh)` moves the
@@ -3659,6 +3734,8 @@ impl<'a> MirLowerer<'a> {
                 arg_operands.push(op);
                 arg_mir_types.push(mir_ty);
             }
+            let lent: Vec<_> = args.iter().zip(arg_operands.iter().cloned()).collect();
+            self.guard_disjoint_views(&lent);
 
             // Non-ident callees (field access, returned functions) and module
             // consts holding a function: lower the callee expression and emit
@@ -5248,6 +5325,9 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn lower_index(&mut self, expr: &Expr, object: &Expr, index: &Expr) -> Result<TypedOperand, LoweringError> {
+            if let Some(elem) = self.view_elem_of(object) {
+                return self.lower_view_index(object, index, &elem);
+            }
             let (obj_op, obj_ty) = self.lower_expr(object)?;
             let idx_op = self.lower_index_of(object, index)?;
 
@@ -5264,6 +5344,7 @@ impl<'a> MirLowerer<'a> {
                         base: obj_op,
                         index: idx_op,
                         elem_size,
+                        inline: elem.stored_inline_in_array(),
                     },
                 }));
                 // The array still holds the element: handing it on, or a
@@ -5963,18 +6044,12 @@ impl<'a> MirLowerer<'a> {
             // `T or ErrEnum` routes to the err side (tag 1) instead of
             // falling through to 0 like the bare `pattern_tag` does — and a
             // variant of that error enum tests both layers.
-            let test = self.emit_is_test(expr, &val, &val_ty, niche, pattern)?;
-            let matches = test.matches;
-
             let then_block = self.builder.create_block();
             let else_block = self.builder.create_block();
             let merge_block = self.builder.create_block();
 
-            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-                cond: MirOperand::Local(matches),
-                then_block,
-                else_block,
-            }));
+            let test = self.emit_is_test(expr, &val, &val_ty, niche, pattern, else_block)?;
+            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: then_block }));
 
             // Then block: bind payload, evaluate body
             self.builder.switch_to_block(then_block);
@@ -6898,6 +6973,8 @@ impl<'a> MirLowerer<'a> {
             let mut holds = Vec::new();
             let mut array_holds = Vec::new();
             let mut part_holds = Vec::new();
+            let mut cuts: Vec<(&Expr, MirOperand)> = Vec::new();
+            let mut elements: Vec<(&Expr, LocalId)> = Vec::new();
             for binding in bindings {
                 // An element of a value this frame can't write is read-only,
                 // as the checker binds it.
@@ -6975,6 +7052,9 @@ impl<'a> MirLowerer<'a> {
                             self.read_only_withs.insert(local);
                         }
                         let slot = self.bind_element_in_place(local, collection.clone(), at.clone(), map);
+                        if !map {
+                            elements.push((&binding.source, slot));
+                        }
                         placed.push(PlacedElement { collection, at, by_slot: map, slot });
                     }
                     (None, Some((addr, elem_ty))) => {
@@ -6988,6 +7068,7 @@ impl<'a> MirLowerer<'a> {
                         }
                         let slot = self.offset_address(addr, MirOperand::Constant(MirConst::Int(0)));
                         self.bind_place(local, slot);
+                        elements.push((&binding.source, slot));
                         let none = MirOperand::Constant(MirConst::Int(0));
                         placed.push(PlacedElement { collection: none.clone(), at: none, by_slot: true, slot });
                     }
@@ -7002,9 +7083,15 @@ impl<'a> MirLowerer<'a> {
                             dst: local,
                             rvalue: MirRValue::Use(val),
                         }));
+                        if matches!(self.checked_type_of(&binding.source), Some(Type::ArrayView(_))) {
+                            self.builder.note_writable_view(local);
+                            cuts.push((&binding.source, MirOperand::Local(local)));
+                        }
                     }
                 }
             }
+            let names: Vec<&str> = bindings.iter().map(|b| b.name.as_str()).collect();
+            self.guard_with_cuts_disjoint(&cuts, &elements, &names);
             self.emit_with_alias_check(&placed);
             let opened = placed.len();
             self.open_with_elements.extend(placed);
@@ -7679,6 +7766,15 @@ impl<'a> MirLowerer<'a> {
             return Ok(Some(r));
         }
 
+        if method == rask_ast::operators::SLICE_METHOD {
+            if let Some(r) = self.lower_view_cut(expr, object, args)? {
+                return Ok(Some(r));
+            }
+        }
+        if let Some(r) = self.lower_view_method(object, method, args)? {
+            return Ok(Some(r));
+        }
+
         // `io.IoError.NotFound("x")` — a payload-carrying variant reached
         // through the module that exports its enum, which is the spelling IM1
         // asks for. The `module.Type.method()` flattening below turned it into
@@ -7952,7 +8048,7 @@ impl<'a> MirLowerer<'a> {
         if let Some(array) = write_back {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::reading("rask_vec_copy_back"),
+                func: FunctionRef::reading("rask_vec_copy_back").writing_into(1),
                 args: vec![view, array],
             }));
         }
@@ -8160,7 +8256,7 @@ impl<'a> MirLowerer<'a> {
             let aliased = self
                 .ctx
                 .type_defs
-                .alias_target_name_at(name, object.span);
+                .alias_head_name_at(name, object.span);
             let name = match &aliased {
                 _ if declared || self.locals.contains_key(name) => name,
                 Some(target) => target.as_str(),
@@ -8615,6 +8711,8 @@ impl<'a> MirLowerer<'a> {
             all_args.push(op);
             arg_types.push(ty);
         }
+        let lent: Vec<_> = args.iter().zip(all_args[1..].iter().cloned()).collect();
+        self.guard_disjoint_views(&lent);
 
         // A union receiver has no single target — the member it holds decides.
         // Switch on the member index and call that member's own method.
@@ -9132,6 +9230,19 @@ impl<'a> MirLowerer<'a> {
 
         let result_local = self.builder.alloc_temp(ret_ty.clone());
         let container_edge = program.is_none().then(|| self.container_edge_call(&final_name, &final_args)).flatten();
+        // A container of links stored whole — `m.insert(1, [b, c].to_vec())`,
+        // `v.push(w.filter(…))` — carries edges nothing recorded, since it was
+        // never bound to a name (#3042). Recorded before the call: the records
+        // name the container itself, which the store hands over unchanged.
+        if program.is_none() {
+            if let Some((func, value)) = self.stored_container_registration(&final_name, &final_args, args) {
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: None,
+                    func: FunctionRef::runtime(func.to_string()),
+                    args: vec![value],
+                }));
+            }
+        }
         let mut func = self.ctx.call_ref(callee_of(&final_name)).with_abi(abi);
         func.shape = shape.or(func.shape);
         // A method the compiler provides for every type (`clone`, `hash`, `eq`,
@@ -9344,13 +9455,42 @@ impl<'a> MirLowerer<'a> {
         let stored = declared.extended_type_params.checked_sub(1)?;
         let (param_index, _) = declared.slot_params().find(|&(_, t)| t == stored)?;
         let value = args.get(param_index + 1)?;
+        // `Link<T>?` too: a `none` registers nothing, and a delete removes
+        // an entry naming the node either way (mem.racks/RK15).
         let is_link = match value {
-            MirOperand::Local(id) => {
-                matches!(self.builder.local_type(*id), Some(MirType::Link(_)))
-            }
+            MirOperand::Local(id) => match self.builder.local_type(*id) {
+                Some(MirType::Link(_)) => true,
+                Some(MirType::Option(inner)) => matches!(*inner, MirType::Link(_)),
+                _ => false,
+            },
             _ => false,
         };
         is_link.then(|| (func, vec![container.clone(), value.clone()]))
+    }
+
+    /// What records the edges inside a container stored whole into another
+    /// one: the stored argument of a `push`/`insert`-like method, when its type
+    /// is a container that holds links.
+    fn stored_container_registration(
+        &self,
+        name: &str,
+        final_args: &[MirOperand],
+        args: &[CallArg],
+    ) -> Option<(&'static str, MirOperand)> {
+        let MirOperand::Local(container_id) = final_args.first()? else { return None };
+        if !matches!(self.builder.local_type(*container_id)?, MirType::Container(_)) {
+            return None;
+        }
+        let declared = rask_stdlib::mir_metadata::lookup(name)?;
+        if !declared.takes_self {
+            return None;
+        }
+        let stored = declared.extended_type_params.checked_sub(1)?;
+        let (param_index, _) = declared.slot_params().find(|&(_, t)| t == stored)?;
+        let value = final_args.get(param_index + 1)?;
+        let ty = self.ctx.lookup_raw_type(args.get(param_index)?.expr.id)?.into_owned();
+        let func = self.ctx.container_link_registration(&ty)?;
+        Some((func, value.clone()))
     }
 
     /// `Enum.from_value(n)` on a fieldless enum → `Enum?`.
@@ -10378,15 +10518,22 @@ impl<'a> MirLowerer<'a> {
         if matches!(self.ctx.call_targets.get(&call).as_deref(), Some(rask_check::Callee::Free(_))) {
             return Ok(None);
         }
-        if let Some(target) = self.ctx.operator_targets.get(&call) {
-            // OR12: `@builtin` is the conformance saying the arithmetic is the
-            // compiler's — `instant - instant` is a machine subtraction on two
-            // nanosecond counts. Everything else is a call, and the checker
-            // already decided which.
-            if !target.builtin {
-                return Ok(None);
-            }
-        }
+        // OR12: `@builtin` is the conformance saying the arithmetic is the
+        // compiler's — `instant - instant` is a machine subtraction on two
+        // nanosecond counts. Everything else is a call, and the checker
+        // already decided which.
+        let builtin = match self.ctx.operator_targets.get(&call) {
+            Some(target) if !target.builtin => return Ok(None),
+            Some(_) => true,
+            None => false,
+        };
+        // On a `@runtime_scalar` type (`Duration`, `Instant`) the builtin pair
+        // is the scalar's wrapping instruction: time.md says nanosecond
+        // arithmetic wraps rather than traps.
+        let wraps = builtin && match self.ctx.lookup_raw_type(object.id).as_deref() {
+            Some(rask_types::Type::Named(id)) => self.ctx.type_defs.get(*id).is_some_and(|d| d.runtime_scalar().is_some()),
+            _ => false,
+        };
         // `a + b` desugars to `a.add(b)`, so a method call here may be either.
         // Whether it is the machine instruction is a question about the
         // receiver's type: if that type declares a method of this name with a
@@ -10419,7 +10566,12 @@ impl<'a> MirLowerer<'a> {
                 return self.lower_scalar_lane_operator(bin, obj_op, &arg.expr).map(Some);
             }
         }
-        let skip_binop = {
+        // A builtin operator is the instruction whatever the receiver declares.
+        // The checker records its `@builtin` stub as the declaration the call
+        // resolved to, so asking whether the type declares the method answers
+        // yes, and `d1 + d2` on two `Duration`s became a call to
+        // `Duration_add$Duration`, a function nothing emits (#3074).
+        let skip_binop = !builtin && {
             use rask_types::Type;
             match self.ctx.lookup_raw_type(object.id).as_deref() {
                 Some(
@@ -10477,6 +10629,13 @@ impl<'a> MirLowerer<'a> {
         // Skip for SIMD types and raw pointers — they use method dispatch.
         if !skip_binop {
         if let Some(mir_binop) = operator_method_to_binop(method) {
+            use crate::operand::BinOp;
+            let mir_binop = match mir_binop {
+                BinOp::Add if wraps => BinOp::WrappingAdd,
+                BinOp::Sub if wraps => BinOp::WrappingSub,
+                BinOp::Mul if wraps => BinOp::WrappingMul,
+                op => op,
+            };
             if args.len() == 1 {
                 let (rhs, rhs_ty) = self.lower_expr(&args[0].expr)?;
                 // `a == v` is `a.eq(v)` after desugaring, so the optional/bare
@@ -10610,6 +10769,7 @@ impl<'a> MirLowerer<'a> {
                     base: base.clone(),
                     index: MirOperand::Constant(MirConst::Int(i as i64)),
                     elem_size,
+                    inline: false,
                 },
             }));
             MirOperand::Local(lane)
@@ -10649,6 +10809,7 @@ impl<'a> MirLowerer<'a> {
                         base: vector.clone(),
                         index: MirOperand::Constant(MirConst::Int(i as i64)),
                         elem_size,
+                        inline: false,
                     },
                 }));
                 MirOperand::Local(lane)
@@ -10796,6 +10957,7 @@ impl<'a> MirLowerer<'a> {
                     base: mask.clone(),
                     index: MirOperand::Constant(MirConst::Int(i as i64)),
                     elem_size: size,
+                    inline: false,
                 },
             }));
             let out = self.builder.alloc_temp(elem.clone());
@@ -10856,6 +11018,7 @@ impl<'a> MirLowerer<'a> {
                         base: obj_op.clone(),
                         index: MirOperand::Constant(MirConst::Int(i as i64)),
                         elem_size,
+                        inline: false,
                     },
                 }));
                 MirOperand::Local(lane)
@@ -11057,6 +11220,7 @@ impl<'a> MirLowerer<'a> {
                     base: vec_op.clone(),
                     index: MirOperand::Constant(MirConst::Int(i as i64)),
                     elem_size,
+                    inline: false,
                 },
             }));
             let out = self.builder.alloc_temp(out_elem.clone());
@@ -11512,9 +11676,10 @@ impl<'a> MirLowerer<'a> {
         val_ty: &MirType,
         niche: Option<i64>,
         pattern: &rask_ast::expr::Pattern,
+        fail: crate::BlockId,
     ) -> Result<PatternTest, LoweringError> {
         let checked = self.ctx.lookup_raw_type(scrutinee.id);
-        self.emit_is_test_typed(checked.as_deref(), val, val_ty, niche, pattern)
+        self.emit_is_test_typed(checked.as_deref(), val, val_ty, niche, pattern, fail)
     }
 
     /// `emit_is_test` for a value that isn't an expression, a struct's field,
@@ -11527,37 +11692,35 @@ impl<'a> MirLowerer<'a> {
         val_ty: &MirType,
         niche: Option<i64>,
         pattern: &rask_ast::expr::Pattern,
+        fail: crate::BlockId,
     ) -> Result<PatternTest, LoweringError> {
+        let unbound = PatternTest { flat_payload: None };
         // `n is 3`, `n is 1..5`, `n is MAX` on a plain value: no tag, just the
         // value compared. This used to fall through to the tag test, which
         // read a tag out of an integer and crashed.
         if !matches!(val_ty, MirType::Option(_) | MirType::Result { .. }) {
             if let Some(matches) = self.emit_value_matches(val, pattern)? {
-                return Ok(PatternTest { matches, flat_payload: None });
+                self.pass_or(matches, fail);
+                return Ok(unbound);
             }
         }
         // A tuple has no tag: its parts are the test. This fell through to
         // the tag test, which read a tag out of the tuple, so `t is (3, 10)`
         // was never true.
-        // A variant nested inside a variant can't be one flat expression: the
-        // inner tag means nothing until the outer one has passed, so it's
-        // tested with branches and the answer collected in a bool (#1645).
+        // A variant nested inside a variant: the inner tag means nothing
+        // until the outer one has passed (#1645).
         if matches!(pattern.kind, rask_ast::expr::PatternKind::Tuple(_))
             || (matches!(val_ty, MirType::Enum(_)) && self.has_nested_variant(pattern))
         {
-            let matches = self.collect_branch_test(|this, fail| {
-                this.emit_subpattern_test(val, val_ty, checked, pattern, fail)
-            })?;
-            return Ok(PatternTest { matches, flat_payload: None });
+            self.emit_subpattern_test(val, val_ty, checked, pattern, fail)?;
+            return Ok(unbound);
         }
         // A union member or a variant inside a `T or E`: the side tag, then
         // the member index, then the variant tag, each read only once the
         // one above it held.
         if let Some(path) = self.deep_result_path(pattern, val_ty) {
-            let matches = self.collect_branch_test(|this, fail| {
-                this.emit_result_path_test(val, val_ty, checked, &path, pattern, fail)
-            })?;
-            return Ok(PatternTest { matches, flat_payload: None });
+            self.emit_result_path_test(val, val_ty, checked, &path, pattern, fail)?;
+            return Ok(unbound);
         }
         let tag = self.emit_option_tag(val, niche);
         if let (MirType::Result { ok, .. }, Some(want)) = (val_ty, self.flat_leaf_named(pattern, val_ty)?) {
@@ -11567,20 +11730,20 @@ impl<'a> MirLowerer<'a> {
             };
             let (inner, leaf) = self.emit_flat_leaf(val, ok);
             let matches = self.emit_eq_const(leaf, want as i64);
-            return Ok(PatternTest { matches, flat_payload: Some((inner, payload_ty)) });
+            self.pass_or(matches, fail);
+            return Ok(PatternTest { flat_payload: Some((inner, payload_ty)) });
         }
         let expected = self.pattern_tag_in_type_context(pattern, val_ty)?;
-        let mut matches = self.emit_eq_const(tag, expected);
+        let matches = self.emit_eq_const(tag, expected);
+        self.pass_or(matches, fail);
         // A literal or range inside the variant's pattern has to match too:
-        // `s is Sq(0)` isn't true of every `Sq` (#1532). Reading a field of a
-        // variant the value doesn't hold reads payload bytes nobody uses, and
-        // the tag test already says no.
+        // `s is Sq(0)` isn't true of every `Sq` (#1532).
         for (field, wanted) in self.tested_variant_fields(val, val_ty, checked, pattern) {
             if let Some(ok) = self.emit_value_matches(&field, &wanted)? {
-                matches = self.emit_and(matches, ok);
+                self.pass_or(ok, fail);
             }
         }
-        Ok(PatternTest { matches, flat_payload: None })
+        Ok(unbound)
     }
 
     /// Run a test that branches to `fail` when it doesn't hold, and collect
@@ -12146,51 +12309,53 @@ impl<'a> MirLowerer<'a> {
             return Ok(MirOperand::Local(dst));
         }
         let decl = self.ctx.node_types.get(&object.id).map(std::borrow::Cow::into_owned);
-        self.debug_render_value(obj_op, obj_ty, decl.as_ref(), 0)
+        self.debug_render_value(obj_op, obj_ty, decl.as_ref(), &no_links())
     }
 
-    /// Derived `Debug` for a struct or enum: the layout, rendered.
+    /// Derived `Debug` for a struct or enum: the layout, written into `sink`.
     ///
     /// `Point(x: 1, y: 2)` for a struct, `Shape.Circle(1.5)` for an enum
     /// variant with a payload, `Shape.Empty` for one without. Strings and chars
     /// come out quoted, which is the whole reason `{:debug}` exists next to
     /// `{}` (std.fmt/G2, G4).
     ///
-    /// Compile-time expansion, not a runtime call. Nothing has to be emitted
-    /// per type and nothing has to walk a descriptor at runtime — the field
-    /// names are constants and each field's renderer is picked by its own type.
+    /// The field names are constants and each field is written by its own
+    /// type; a struct or enum field is held back in the sink for its type's
+    /// renderer (`debug_defer`).
     ///
-    /// `depth` stops a struct that contains itself through a box from expanding
-    /// forever; past the limit the nested value renders as `…`.
+    /// `links` counts the links followed to get here (`debug_emit`).
+    /// `false` when the type has no layout.
     fn lower_derived_debug(
         &mut self,
+        sink: &MirOperand,
         obj_op: &MirOperand,
         obj_ty: &MirType,
         decl: Option<&rask_types::Type>,
-        depth: u32,
-    ) -> Result<Option<MirOperand>, LoweringError> {
-        let lit = |this: &mut Self, text: &str| {
-            let _ = this;
-            MirOperand::Constant(MirConst::String(text.to_string()))
-        };
-
+        links: &MirOperand,
+    ) -> Result<bool, LoweringError> {
         match obj_ty {
             MirType::Struct(id) => {
                 let Some(layout) = self.ctx.struct_layouts.get(id.id as usize).cloned() else {
-                    return Ok(None);
+                    return Ok(false);
                 };
                 let name = self.written_layout_name(&layout.name, layout.key.as_ref());
                 // A generic struct's field declared as a type parameter has
                 // only a placeholder in the layout; the checker's type says
                 // what it holds.
                 let instantiated = decl.and_then(|d| self.struct_fields_of(d));
-                let mut parts: Vec<MirOperand> = Vec::new();
-                parts.push(lit(self, &format!("{}(", name)));
-                for (i, f) in layout.fields.iter().enumerate() {
-                    if i > 0 {
-                        parts.push(lit(self, ", "));
+                let mut pending = format!("{}(", name);
+                // Declaration order, read from each field's layout slot:
+                // `@layout(Rask)` sorts the slots by alignment (#2922).
+                let ordered: Vec<(usize, rask_layout::FieldLayout)> = layout
+                    .fields_in_declaration_order()
+                    .into_iter()
+                    .map(|(i, f)| (i, f.clone()))
+                    .collect();
+                for (n, (i, f)) in ordered.iter().enumerate() {
+                    if n > 0 {
+                        pending.push_str(", ");
                     }
-                    parts.push(lit(self, &format!("{}: ", f.name)));
+                    pending.push_str(&format!("{}: ", f.name));
                     let field_decl = instantiated
                         .as_ref()
                         .and_then(|fs| fs.iter().find(|(n, _)| *n == f.name))
@@ -12202,26 +12367,22 @@ impl<'a> MirLowerer<'a> {
                         self.ctx.type_to_mir(&f.ty)
                     };
                     let field = self.builder.alloc_temp(field_ty.clone());
-                    let f = f.clone();
-                    self.read_layout_field(field, obj_op.clone(), i as u32, &f, &field_ty, f.offset);
-                    parts.push(self.debug_render_value(
-                        &MirOperand::Local(field), &field_ty, Some(&field_decl), depth,
-                    )?);
+                    self.read_layout_field(field, obj_op.clone(), *i as u32, f, &field_ty, f.offset);
+                    self.debug_flush(sink, &mut pending);
+                    self.debug_emit(sink, &MirOperand::Local(field), &field_ty, Some(&field_decl), links)?;
                 }
-                parts.push(lit(self, ")"));
-                Ok(Some(self.concat_all(parts)))
+                pending.push(')');
+                self.debug_flush(sink, &mut pending);
+                Ok(true)
             }
             MirType::Enum(id) => {
                 let Some(layout) = self.ctx.enum_layouts.get(id.id as usize).cloned() else {
-                    return Ok(None);
+                    return Ok(false);
                 };
-                // One block per variant, each building its own string, joined by
-                // a phi-free write into a shared slot — the same shape the union
-                // method dispatch uses.
-                // The tag at its own width: a word read took the payload's
-                // first bytes along with it.
+                // One block per variant, each writing its own text. The tag at
+                // its own width: a word read took the payload's first bytes
+                // along with it.
                 let tag = self.emit_enum_tag(obj_op.clone());
-                let result = self.builder.alloc_temp(MirType::Buffer);
                 let merge = self.builder.create_block();
                 let arms: Vec<crate::BlockId> =
                     layout.variants.iter().map(|_| self.builder.create_block()).collect();
@@ -12241,20 +12402,15 @@ impl<'a> MirLowerer<'a> {
                 let name = self.written_layout_name(&layout.name, layout.key.as_ref());
                 for (vi, variant) in layout.variants.iter().enumerate() {
                     self.builder.switch_to_block(arms[vi]);
-                    let mut parts: Vec<MirOperand> = Vec::new();
-                    if variant.fields.is_empty() {
-                        parts.push(lit(self, &format!("{}.{}", name, variant.name)));
-                    } else {
-                        parts.push(lit(
-                            self,
-                            &format!("{}.{}(", name, variant.name),
-                        ));
+                    let mut pending = format!("{}.{}", name, variant.name);
+                    if !variant.fields.is_empty() {
+                        pending.push('(');
                         for (fi, f) in variant.fields.iter().enumerate() {
                             if fi > 0 {
-                                parts.push(lit(self, ", "));
+                                pending.push_str(", ");
                             }
                             if !rask_ast::decl::is_positional_field_name(&f.name) {
-                                parts.push(lit(self, &format!("{}: ", f.name)));
+                                pending.push_str(&format!("{}: ", f.name));
                             }
                             // A payload declared as a type parameter has only a
                             // placeholder in the shared layout: read it at the
@@ -12277,27 +12433,34 @@ impl<'a> MirLowerer<'a> {
                                     access: FieldAccess::for_field(&field_ty, f.size),
                                 },
                             }));
-                            parts.push(self.debug_render_value(
-                                &MirOperand::Local(field), &field_ty, Some(&field_decl), depth,
-                            )?);
+                            self.debug_flush(sink, &mut pending);
+                            self.debug_emit(sink, &MirOperand::Local(field), &field_ty, Some(&field_decl), links)?;
                         }
-                        parts.push(lit(self, ")"));
+                        pending.push(')');
                     }
-                    let text = self.concat_all(parts);
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: result,
-                        rvalue: MirRValue::Use(text),
-                    }));
+                    self.debug_flush(sink, &mut pending);
                     self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                         target: merge,
                     }));
                 }
 
                 self.builder.switch_to_block(merge);
-                Ok(Some(MirOperand::Local(result)))
+                Ok(true)
             }
-            _ => Ok(None),
+            _ => Ok(false),
         }
+    }
+
+    /// The field a struct reads as (type.reads-as/RA1): its index in the
+    /// layout, and the field.
+    fn reads_as_field(&self, ty: &MirType) -> Option<(usize, rask_layout::FieldLayout)> {
+        let MirType::Struct(id) = ty else { return None };
+        let layout = self.ctx.struct_layouts.get(id.id as usize)?;
+        let key = layout.key.as_ref()?;
+        let Some(rask_types::TypeDef::Struct { reads_as: Some(name), .. }) = self.ctx.type_defs.get(key.id) else {
+            return None;
+        };
+        layout.fields.iter().enumerate().find(|(_, f)| &f.name == name).map(|(i, f)| (i, f.clone()))
     }
 
     /// The `debug` a struct or enum writes for itself
@@ -12306,7 +12469,11 @@ impl<'a> MirLowerer<'a> {
     /// own `debug`. Without one, a layout made for a type with no type
     /// arguments still names it.
     fn own_debug(&self, ty: &MirType, decl: Option<&rask_types::Type>) -> Option<crate::FuncId> {
-        if !matches!(ty, MirType::Struct(_) | MirType::Enum(_)) || self.ctx.own_debugs.is_empty() {
+        if self.ctx.own_debugs.is_empty() {
+            return None;
+        }
+        // A newtype is laid out as what it wraps, which can be anything.
+        if !matches!(ty, MirType::Struct(_) | MirType::Enum(_)) && !decl.is_some_and(|d| self.is_newtype(d)) {
             return None;
         }
         let decl = match decl {
@@ -12334,9 +12501,11 @@ impl<'a> MirLowerer<'a> {
         key.map_or_else(|| layout_name.to_string(), |k| self.ctx.type_defs.written_type_name(k.id))
     }
 
-    /// One value inside a derived Debug: quoted for a string or char, recursive
-    /// for a nested struct, enum or tuple, elementwise for a Vec, and `…` for
-    /// anything the renderer can't reach.
+    /// `{:debug}` text for a value. A scalar or a string renders with one
+    /// call. Anything that can hold a struct or enum is written into a sink
+    /// (`rask_debug_open`), which holds each nested struct or enum back and
+    /// renders it a level at a time, so a value as deep as a long list
+    /// renders without a native frame per level (#2921).
     ///
     /// `decl` is the checked type when the caller has it. A Vec is `Ptr` by the
     /// time MIR sees it, so the element type only survives here — without it a
@@ -12348,9 +12517,94 @@ impl<'a> MirLowerer<'a> {
         op: &MirOperand,
         ty: &MirType,
         decl: Option<&rask_types::Type>,
-        depth: u32,
+        links: &MirOperand,
     ) -> Result<MirOperand, LoweringError> {
-        const MAX_DEPTH: u32 = 4;
+        match self.debug_newtype(op, ty, decl) {
+            Some(NewtypeDebug::Own(text)) => return Ok(text),
+            Some(NewtypeDebug::Wraps(wraps)) => return self.debug_render_value(op, ty, Some(&wraps), links),
+            None => {}
+        }
+        if let Some((field, field_ty, field_decl)) = self.debug_read_through(op, ty, decl) {
+            return self.debug_render_value(&MirOperand::Local(field), &field_ty, Some(&field_decl), links);
+        }
+        if let Some(text) = self.debug_leaf(op, ty, decl) {
+            return Ok(text);
+        }
+        let sink = self.builder.alloc_temp(MirType::I64);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(sink),
+            func: FunctionRef::reading("rask_debug_open"),
+            args: vec![],
+        }));
+        let sink = MirOperand::Local(sink);
+        self.debug_emit(&sink, op, ty, decl, links)?;
+        let text = self.builder.alloc_temp(MirType::Buffer);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(text),
+            func: FunctionRef::borrowing("rask_debug_close").writing_string(),
+            args: vec![sink],
+        }));
+        Ok(MirOperand::Local(text))
+    }
+
+    /// A newtype renders through its own `debug`, else as what it wraps: its
+    /// bytes are the wrapped value's, so only the checked type changes.
+    /// `None` when `decl` isn't a newtype.
+    fn debug_newtype(
+        &mut self,
+        op: &MirOperand,
+        ty: &MirType,
+        decl: Option<&rask_types::Type>,
+    ) -> Option<NewtypeDebug> {
+        let decl = decl.filter(|d| self.is_newtype(d))?;
+        if let Some(own) = self.own_debug(ty, Some(decl)) {
+            let dst = self.builder.alloc_temp(MirType::Buffer);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(dst),
+                func: self.ctx.call_func(own),
+                args: vec![op.clone()],
+            }));
+            return Some(NewtypeDebug::Own(MirOperand::Local(dst)));
+        }
+        self.ctx.type_defs.newtype_wraps(decl).map(NewtypeDebug::Wraps)
+    }
+
+    /// A struct that reads as one of its fields renders as that field
+    /// (type.reads-as/RA2): `{s.trim():debug}` reads through to the text, and
+    /// a slice held anywhere else renders the same way. Its own `debug` wins
+    /// (std.fmt/G3). The field, read out, with its MIR and checked types.
+    fn debug_read_through(
+        &mut self,
+        op: &MirOperand,
+        ty: &MirType,
+        decl: Option<&rask_types::Type>,
+    ) -> Option<(crate::LocalId, MirType, rask_types::Type)> {
+        if self.own_debug(ty, decl).is_some() {
+            return None;
+        }
+        let (i, f) = self.reads_as_field(ty)?;
+        let field_decl = if f.is_type_param {
+            decl.and_then(|d| self.struct_fields_of(d))
+                .and_then(|fs| fs.into_iter().find(|(n, _)| *n == f.name))
+                .map_or_else(|| f.ty.clone(), |(_, t)| t)
+        } else {
+            f.ty.clone()
+        };
+        let field_ty = self.ctx.type_to_mir(&field_decl);
+        let field = self.builder.alloc_temp(field_ty.clone());
+        self.read_layout_field(field, op.clone(), i as u32, &f, &field_ty, f.offset);
+        Some((field, field_ty, field_decl))
+    }
+
+    /// The text of a value that holds nothing rendered on its own: a scalar,
+    /// a string, a type with its own `debug`, a Vec the runtime reads a slot
+    /// at a time. `None` for anything that holds values rendered in turn.
+    fn debug_leaf(
+        &mut self,
+        op: &MirOperand,
+        ty: &MirType,
+        decl: Option<&rask_types::Type>,
+    ) -> Option<MirOperand> {
         let call = |this: &mut Self, func: FunctionRef, args: Vec<MirOperand>| {
             let dst = this.builder.alloc_temp(MirType::Buffer);
             this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
@@ -12360,18 +12614,18 @@ impl<'a> MirLowerer<'a> {
             }));
             MirOperand::Local(dst)
         };
-        let elided = |_: &mut Self| MirOperand::Constant(MirConst::String("…".to_string()));
+        let elided = || MirOperand::Constant(MirConst::String("…".to_string()));
 
-        match ty {
+        Some(match ty {
             // Text renders quoted, bytes as the literal that makes it
             // (std.bytes/BY6). The buffer is the same either way; the checker
             // says which.
             MirType::Buffer => {
                 let text = decl.is_none_or(|d| self.ctx.is_text(d));
                 let render = if text { "rask_string_debug" } else { "rask_bytes_debug" };
-                Ok(call(self, FunctionRef::borrowing(render).writing_string(), vec![op.clone()]))
+                call(self, FunctionRef::borrowing(render).writing_string(), vec![op.clone()])
             }
-            MirType::Char => Ok(call(self, FunctionRef::borrowing("rask_char_debug").writing_string(), vec![op.clone()])),
+            MirType::Char => call(self, FunctionRef::borrowing("rask_char_debug").writing_string(), vec![op.clone()]),
             // A box renders through the `debug` its vtable holds: the boxed
             // type's own, or the one the compiler writes for it. Rendering the
             // box itself has nothing to read, and printed `…` (#2407).
@@ -12381,7 +12635,7 @@ impl<'a> MirLowerer<'a> {
                     .interface_methods
                     .get(interface_name)
                     .and_then(|ms| ms.iter().position(|m| m == "debug"));
-                let Some(idx) = slot else { return Ok(elided(self)) };
+                let Some(idx) = slot else { return Some(elided()) };
                 let obj = match op {
                     MirOperand::Local(id) => *id,
                     other => {
@@ -12404,103 +12658,184 @@ impl<'a> MirLowerer<'a> {
                     taken: vec![],
                     takes_receiver: false,
                 }));
-                Ok(MirOperand::Local(dst))
+                MirOperand::Local(dst)
             }
             // A type that writes its own `debug` renders through it, here as
             // when it is the whole value (std.fmt/G3, G6). Monomorphization
             // queued the body for every type a derived debug reaches (#2420).
             MirType::Struct(_) | MirType::Enum(_) if self.own_debug(ty, decl).is_some() => {
                 let own = self.own_debug(ty, decl).expect("checked by the guard");
-                Ok(call(self, self.ctx.call_func(own), vec![op.clone()]))
+                call(self, self.ctx.call_func(own), vec![op.clone()])
             }
-            MirType::Struct(_) | MirType::Enum(_) if depth + 1 < MAX_DEPTH => {
-                Ok(self
-                    .lower_derived_debug(op, ty, decl, depth + 1)?
-                    .unwrap_or_else(|| MirOperand::Constant(MirConst::String("…".to_string()))))
-            }
-            MirType::Struct(_) | MirType::Enum(_) => Ok(elided(self)),
-            MirType::Tuple(fields) if depth + 1 < MAX_DEPTH => {
-                self.debug_render_tuple(op, fields, decl, depth + 1)
-            }
-            MirType::Tuple(_) => Ok(elided(self)),
-            // An array's length is part of its type, so the elements unroll at
-            // compile time — no runtime helper, no loop, and it works for an
-            // element the helper can't read (a tuple, a struct). `[1, 2, 3]`
-            // used to render as a bare `…` on native and `[1, 2, 3]` on the
-            // interpreter.
-            MirType::Array { elem, len } | MirType::SimdVector { elem, lanes: len } if depth + 1 < MAX_DEPTH => {
-                self.debug_render_array(op, elem, *len, decl, depth + 1)
-            }
-            MirType::Array { .. } | MirType::SimdVector { .. } => {
-                Ok(MirOperand::Constant(MirConst::String("[…]".to_string())))
-            }
+            MirType::Struct(_)
+            | MirType::Enum(_)
+            | MirType::Tuple(_)
+            | MirType::Array { .. }
+            | MirType::SimdVector { .. }
+            | MirType::Option(_)
+            | MirType::Result { .. }
+            | MirType::Union(_)
+            | MirType::Link(_)
+            | MirType::Heap(_) => return None,
             // A Vec, or anything else that reached MIR as a bare pointer. The
             // element kind decides how the runtime reads a slot, and when the
             // element isn't one of those kinds there is nothing honest to print
             // element by element — `[…]` says that, where the old fallthrough
             // said `609538720`.
-            MirType::Ptr | MirType::Container(_) => match decl.and_then(|d| self.debug_vec_elem_kind(d)) {
-                Some(kind) => Ok(call(
-                    self,
-                    FunctionRef::borrowing("rask_vec_debug").writing_string(),
-                    vec![op.clone(), MirOperand::Constant(MirConst::Int(kind))],
-                )),
-                None => {
-                    // A Vec whose elements the runtime can't read a slot at a
-                    // time — of structs, of tuples, of Vecs. Walk it here
-                    // instead, one element per iteration through the same
-                    // renderer a struct field goes through.
-                    if depth + 1 < MAX_DEPTH {
-                        if let Some(elem_ty) = decl.and_then(|d| self.vec_elem_of_checker_type(d)) {
-                            let elem_decl = decl.and_then(|d| self.vec_elem_decl(d));
-                            // An element that lives in its slot — a struct, an
-                            // enum, a tuple — or one that is itself a container,
-                            // which reaches MIR as a bare pointer and renders
-                            // through this same path one level down.
-                            let walkable = elem_ty.passed_by_address()
-                                || matches!(
-                                    elem_decl.and_then(|d| self.ctx.lang_of(d)),
-                                    Some(rask_types::LangItem::Vec | rask_types::LangItem::Map)
-                                );
-                            if walkable {
-                                return self.debug_render_vec_loop(
-                                    op, &elem_ty, elem_decl, depth + 1,
-                                );
-                            }
-                        }
-                    }
-                    // A Map, walked through the (key, value) pairs
-                    // `Map_entries` builds.
-                    if depth + 1 < MAX_DEPTH {
-                        if let Some((k, v)) = decl.and_then(|d| self.map_kv_of_checker_type(d)) {
-                            return self.debug_render_map_loop(op, &k, &v, decl, depth + 1);
-                        }
-                    }
-                    // Shape without contents, when the shape is at least known
-                    // — a Map whose key or value type didn't survive to here,
-                    // or one nested past the depth cap.
-                    let shape = match decl.and_then(|d| self.ctx.lang_of(d)) {
-                        Some(rask_types::LangItem::Vec) => Some("[…]"),
-                        Some(rask_types::LangItem::Map) => Some("{…}"),
-                        _ => None,
-                    };
-                    match shape {
-                        Some(text) => Ok(MirOperand::Constant(MirConst::String(text.to_string()))),
-                        None => Ok(elided(self)),
-                    }
+            MirType::Ptr | MirType::Container(_) => {
+                if let Some(kind) = decl.and_then(|d| self.debug_vec_elem_kind(d)) {
+                    return Some(call(
+                        self,
+                        FunctionRef::borrowing("rask_vec_debug").writing_string(),
+                        vec![op.clone(), MirOperand::Constant(MirConst::Int(kind))],
+                    ));
                 }
-            },
-            // A wrapper costs no depth: only a nominal type can contain itself,
-            // so the count is taken where a struct or enum is entered.
+                if decl.and_then(|d| self.debug_vec_walk(d)).is_some()
+                    || decl.and_then(|d| self.map_kv_of_checker_type(d)).is_some()
+                {
+                    return None;
+                }
+                // Shape without contents, when the shape is at least known:
+                // a Map whose key or value type didn't survive to here.
+                match decl.and_then(|d| self.ctx.lang_of(d)) {
+                    Some(rask_types::LangItem::Vec) => MirOperand::Constant(MirConst::String("[…]".to_string())),
+                    Some(rask_types::LangItem::Map) => MirOperand::Constant(MirConst::String("{…}".to_string())),
+                    _ => elided(),
+                }
+            }
+            MirType::I64 | MirType::I32 | MirType::I16 | MirType::I8 => {
+                call(self, FunctionRef::borrowing("rask_i64_to_string").writing_string(), vec![op.clone()])
+            }
+            MirType::U64 | MirType::U32 | MirType::U16 | MirType::U8 => {
+                call(self, FunctionRef::borrowing("rask_u64_to_string").writing_string(), vec![op.clone()])
+            }
+            MirType::I128 => call(self, FunctionRef::borrowing("rask_i128_to_string").writing_string(), vec![op.clone()]),
+            MirType::U128 => call(self, FunctionRef::borrowing("rask_u128_to_string").writing_string(), vec![op.clone()]),
+            MirType::F64 => call(self, FunctionRef::borrowing("rask_f64_to_string").writing_string(), vec![op.clone()]),
+            MirType::F32 => call(self, FunctionRef::borrowing("rask_f32_to_string").writing_string(), vec![op.clone()]),
+            MirType::Bool => call(self, FunctionRef::borrowing("rask_bool_to_string").writing_string(), vec![op.clone()]),
+            // Handles, slices, function pointers. Each is a machine word or a
+            // fat pointer with no rendering of its own; printing the word was
+            // the bug, so say nothing instead.
+            _ => elided(),
+        })
+    }
+
+    /// A Vec whose elements the runtime can't read a slot at a time — of
+    /// structs, of tuples, of Vecs — walked here instead, one element per
+    /// iteration: its element's MIR and checked types.
+    ///
+    /// An element that lives in its slot — a struct, an enum, a tuple — a box
+    /// or link, one word that renders as what it points at (`Link<T>?` too,
+    /// the same word with null for none), or one that is itself a container,
+    /// which reaches MIR as a bare pointer and renders through the same path
+    /// one level down.
+    fn debug_vec_walk<'t>(&self, decl: &'t rask_types::Type) -> Option<(MirType, Option<&'t rask_types::Type>)> {
+        if self.debug_vec_elem_kind(decl).is_some() {
+            return None;
+        }
+        let elem_ty = self.vec_elem_of_checker_type(decl)?;
+        let elem_decl = self.vec_elem_decl(decl);
+        let walkable = elem_ty.passed_by_address()
+            || elem_decl.is_some_and(|d| self.is_newtype(d))
+            || matches!(elem_ty, MirType::Heap(_) | MirType::Link(_))
+            || matches!(&elem_ty, MirType::Option(inner) if inner.niche_none().is_some())
+            || matches!(
+                elem_decl.and_then(|d| self.ctx.lang_of(d)),
+                Some(rask_types::LangItem::Vec | rask_types::LangItem::Map)
+            );
+        walkable.then_some((elem_ty, elem_decl))
+    }
+
+    /// Write `text` into the sink.
+    fn debug_put(&mut self, sink: &MirOperand, text: MirOperand) {
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::borrowing("rask_debug_text"),
+            args: vec![sink.clone(), text],
+        }));
+    }
+
+    /// Write the literal text gathered so far, as one call.
+    fn debug_flush(&mut self, sink: &MirOperand, pending: &mut String) {
+        if !pending.is_empty() {
+            let text = std::mem::take(pending);
+            self.debug_put(sink, MirOperand::Constant(MirConst::String(text)));
+        }
+    }
+
+    /// Write a value's `{:debug}` text into `sink` (`debug_render_value`).
+    fn debug_emit(
+        &mut self,
+        sink: &MirOperand,
+        op: &MirOperand,
+        ty: &MirType,
+        decl: Option<&rask_types::Type>,
+        links: &MirOperand,
+    ) -> Result<(), LoweringError> {
+        // A rack can link back to a node already printed, so following links
+        // stops after this many; owned values can't cycle and render whole.
+        const MAX_LINKS: i64 = 4;
+
+        match self.debug_newtype(op, ty, decl) {
+            Some(NewtypeDebug::Own(text)) => {
+                self.debug_put(sink, text);
+                return Ok(());
+            }
+            Some(NewtypeDebug::Wraps(wraps)) => {
+                let decl = decl.expect("only a checked type is a newtype");
+                let key: super::DebugKey = (ty.clone(), Some(self.ctx.type_defs.resolve_type_names(decl)));
+                if self.debug_newtypes_open.contains(&key) {
+                    return self.debug_defer_newtype(sink, op, &key, &wraps, links);
+                }
+                self.debug_newtypes_open.push(key);
+                let done = self.debug_emit(sink, op, ty, Some(&wraps), links);
+                self.debug_newtypes_open.pop();
+                return done;
+            }
+            None => {}
+        }
+        if let Some((field, field_ty, field_decl)) = self.debug_read_through(op, ty, decl) {
+            return self.debug_emit(sink, &MirOperand::Local(field), &field_ty, Some(&field_decl), links);
+        }
+        if let Some(text) = self.debug_leaf(op, ty, decl) {
+            self.debug_put(sink, text);
+            return Ok(());
+        }
+        match ty {
+            MirType::Struct(_) | MirType::Enum(_) => self.debug_defer(sink, op, ty, decl, links),
+            MirType::Tuple(fields) => self.debug_emit_tuple(sink, op, fields, decl, links),
+            // An array's length is part of its type, so the elements unroll at
+            // compile time — no runtime helper, no loop, and it works for an
+            // element the helper can't read (a tuple, a struct). `[1, 2, 3]`
+            // used to render as a bare `…` on native and `[1, 2, 3]` on the
+            // interpreter.
+            MirType::Array { elem, len } | MirType::SimdVector { elem, lanes: len } => {
+                self.debug_emit_array(sink, op, elem, *len, decl, links)
+            }
+            MirType::Ptr | MirType::Container(_) => {
+                let decl = decl.expect("debug_leaf renders a container with no checked type");
+                if let Some((elem_ty, elem_decl)) = self.debug_vec_walk(decl) {
+                    return self.debug_emit_vec_loop(sink, op, &elem_ty, elem_decl, links);
+                }
+                // A Map, walked through the (key, value) pairs `Map_entries`
+                // builds.
+                let (k, v) = self
+                    .map_kv_of_checker_type(decl)
+                    .expect("debug_leaf renders a container it can't walk");
+                self.debug_emit_map(sink, op, &k, &v, Some(decl), links)
+            }
             MirType::Option(_) | MirType::Result { .. } | MirType::Union(_) => {
-                self.debug_render_wrapper(op, ty, decl, depth)
+                self.debug_emit_wrapper(sink, op, ty, decl, links)
             }
             // A link is the node's address (mem.racks/RK2), so it renders as
-            // the node — what the interpreter prints. A cycle through `next`
-            // stops at the depth cap like a box that contains itself.
-            // A node with its own `debug` renders through it, as it would on
-            // its own.
-            MirType::Link(sid) if depth + 1 < MAX_DEPTH => {
+            // the node, as the interpreter prints it. A rack can link back to
+            // a node already printed, so after `MAX_LINKS` links in a row the
+            // node renders as `…`. The count is a runtime value: the node's
+            // renderer is one function, called at every depth.
+            // A node with its own `debug` renders through it, and one that
+            // reads as a field as that field, as it would on its own.
+            MirType::Link(sid) => {
                 let node = MirType::Struct(*sid);
                 let node_decl = decl.and_then(|d| match d {
                     rask_types::Type::Generic { args, .. } | rask_types::Type::UnresolvedGeneric { args, .. } => {
@@ -12508,48 +12843,257 @@ impl<'a> MirLowerer<'a> {
                     }
                     _ => None,
                 });
-                if let Some(own) = self.own_debug(&node, node_decl) {
-                    return Ok(call(self, self.ctx.call_func(own), vec![op.clone()]));
+                if self.own_debug(&node, node_decl).is_some() || self.reads_as_field(&node).is_some() {
+                    return self.debug_emit(sink, op, &node, node_decl, links);
                 }
-                Ok(self
-                    .lower_derived_debug(op, &node, decl, depth + 1)?
-                    .unwrap_or_else(|| MirOperand::Constant(MirConst::String("…".to_string()))))
+                let next = self.builder.alloc_temp(MirType::I64);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: next,
+                    rvalue: MirRValue::BinaryOp {
+                        op: crate::operand::BinOp::Add,
+                        left: links.clone(),
+                        right: MirOperand::Constant(MirConst::Int(1)),
+                    },
+                }));
+                let follow = self.builder.alloc_temp(MirType::Bool);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: follow,
+                    rvalue: MirRValue::BinaryOp {
+                        op: crate::operand::BinOp::Lt,
+                        left: MirOperand::Local(next),
+                        right: MirOperand::Constant(MirConst::Int(MAX_LINKS)),
+                    },
+                }));
+                let node_block = self.builder.create_block();
+                let cut_block = self.builder.create_block();
+                let merge = self.builder.create_block();
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(follow),
+                    then_block: node_block,
+                    else_block: cut_block,
+                }));
+                self.builder.switch_to_block(node_block);
+                self.debug_defer(sink, op, &node, node_decl, &MirOperand::Local(next))?;
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge }));
+                self.builder.switch_to_block(cut_block);
+                self.debug_put(sink, MirOperand::Constant(MirConst::String("…".to_string())));
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge }));
+                self.builder.switch_to_block(merge);
+                Ok(())
             }
-            MirType::Link(_) => Ok(elided(self)),
-            MirType::I64 | MirType::I32 | MirType::I16 | MirType::I8 => {
-                Ok(call(self, FunctionRef::borrowing("rask_i64_to_string").writing_string(), vec![op.clone()]))
+            // A box renders as what it holds (std.fmt/G6), so a list built of
+            // `Heap<List>` prints every cell.
+            MirType::Heap(inner) => {
+                let inner_decl = decl.and_then(|d| match d {
+                    rask_types::Type::Generic { args, .. } | rask_types::Type::UnresolvedGeneric { args, .. } => {
+                        args.first().map(|rask_types::GenericArg::Type(t)| t.as_ref())
+                    }
+                    _ => None,
+                });
+                // An aggregate is passed by its address, which the box is.
+                // Anything else is read out of the block.
+                if inner.passed_by_address() {
+                    return self.debug_emit(sink, op, inner, inner_decl, links);
+                }
+                let value = self.builder.alloc_temp((**inner).clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: value,
+                    rvalue: MirRValue::Deref(op.clone()),
+                }));
+                self.debug_emit(sink, &MirOperand::Local(value), inner, inner_decl, links)
             }
-            MirType::U64 | MirType::U32 | MirType::U16 | MirType::U8 => {
-                Ok(call(self, FunctionRef::borrowing("rask_u64_to_string").writing_string(), vec![op.clone()]))
-            }
-            MirType::I128 => Ok(call(self, FunctionRef::borrowing("rask_i128_to_string").writing_string(), vec![op.clone()])),
-            MirType::U128 => Ok(call(self, FunctionRef::borrowing("rask_u128_to_string").writing_string(), vec![op.clone()])),
-            MirType::F64 => Ok(call(self, FunctionRef::borrowing("rask_f64_to_string").writing_string(), vec![op.clone()])),
-            MirType::F32 => Ok(call(self, FunctionRef::borrowing("rask_f32_to_string").writing_string(), vec![op.clone()])),
-            MirType::Bool => Ok(call(self, FunctionRef::borrowing("rask_bool_to_string").writing_string(), vec![op.clone()])),
-            // Handles, links, slices, interface objects, function pointers, SIMD
-            // lanes. Each is a machine word or a fat pointer with no rendering
-            // of its own; printing the word was the bug, so say nothing instead.
-            _ => Ok(elided(self)),
+            _ => unreachable!("debug_leaf renders {ty:?}"),
         }
+    }
+
+    /// A struct or enum without a `debug` of its own, held back in the sink
+    /// for its type's renderer (`debug_render_function`, one per type) with a
+    /// copy of its bytes. The sink renders it after the text before it, a
+    /// level at a time, so a type that holds itself (`Expr.Call(string,
+    /// Vec<Expr>)`) renders as deep as the value goes (#2897) without a
+    /// native frame per level (#2921). The value it points into lives until
+    /// the text is done, so the copy only borrows.
+    fn debug_defer(
+        &mut self,
+        sink: &MirOperand,
+        op: &MirOperand,
+        ty: &MirType,
+        decl: Option<&rask_types::Type>,
+        links: &MirOperand,
+    ) -> Result<(), LoweringError> {
+        let key: super::DebugKey = (ty.clone(), decl.map(|d| self.ctx.type_defs.resolve_type_names(d)));
+        let id = match self.debug_renderers.iter().find(|(k, _)| *k == key).map(|(_, f)| *f) {
+            Some(id) => id,
+            None => self.debug_render_function(&key)?,
+        };
+        let render = self.builder.alloc_temp(MirType::I64);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: render,
+            rvalue: MirRValue::FuncAddr(crate::Callee::Func(id)),
+        }));
+        let size = rask_layout::size_of(ty, self.ctx.target()) as i64;
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::borrowing("rask_debug_defer"),
+            args: vec![
+                sink.clone(),
+                MirOperand::Local(render),
+                op.clone(),
+                MirOperand::Constant(MirConst::Int(size)),
+                links.clone(),
+            ],
+        }));
+        Ok(())
+    }
+
+    /// `func(value: borrow T, links: i64, sink)`, `T`'s derived rendering
+    /// written into `sink`; `links` counts the links followed to reach the
+    /// value. Registered before its body is lowered, so the body's own `T`s
+    /// refer to it.
+    fn debug_render_function(&mut self, key: &super::DebugKey) -> Result<crate::FuncId, LoweringError> {
+        let (ty, decl) = key;
+        let name = format!("{}__debug_{}", self.parent_name, self.closure_counter);
+        self.closure_counter += 1;
+        let id = self.ctx.fresh_func();
+        self.debug_renderers.push((key.clone(), id));
+        let mut wb = crate::builder::BlockBuilder::new(id, name, MirType::Void);
+        let param = wb.add_param("__value".to_string(), ty.clone(), rask_ast::ty::ParamMode::Borrow);
+        let links = wb.add_param("__links".to_string(), MirType::I64, rask_ast::ty::ParamMode::Borrow);
+        let sink = wb.add_param("__sink".to_string(), MirType::I64, rask_ast::ty::ParamMode::Borrow);
+        let saved = std::mem::replace(&mut self.builder, wb);
+        let done = self.lower_derived_debug(
+            &MirOperand::Local(sink),
+            &MirOperand::Local(param),
+            ty,
+            decl.as_ref(),
+            &MirOperand::Local(links),
+        );
+        let mut wb = std::mem::replace(&mut self.builder, saved);
+        if !done? {
+            return Err(LoweringError::InvalidConstruct(format!("{{:debug}}: no layout for {ty:?}")));
+        }
+        wb.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: None }));
+        self.synthesized_functions.push(wb.finish());
+        Ok(id)
+    }
+
+    /// A newtype that holds itself (`type Tree = Vec<Tree>`), held back in
+    /// the sink for its renderer like a struct is (`debug_defer`), so it
+    /// renders as deep as the value goes without a native frame per level.
+    /// The sink hands a renderer the address of its copy, so a value that
+    /// isn't passed by address is put in a slot and the slot's address given.
+    fn debug_defer_newtype(
+        &mut self,
+        sink: &MirOperand,
+        op: &MirOperand,
+        key: &super::DebugKey,
+        wraps: &rask_types::Type,
+        links: &MirOperand,
+    ) -> Result<(), LoweringError> {
+        let ty = &key.0;
+        let id = self.debug_newtype_function(key, wraps)?;
+        let addr = if ty.passed_by_address() {
+            op.clone()
+        } else {
+            let slot = self.builder.alloc_temp(ty.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: slot,
+                rvalue: MirRValue::Use(op.clone()),
+            }));
+            let addr = self.builder.alloc_temp(MirType::Ptr);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: addr,
+                rvalue: MirRValue::Ref(slot),
+            }));
+            MirOperand::Local(addr)
+        };
+        let render = self.builder.alloc_temp(MirType::I64);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: render,
+            rvalue: MirRValue::FuncAddr(crate::Callee::Func(id)),
+        }));
+        let size = rask_layout::size_of(ty, self.ctx.target()) as i64;
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::borrowing("rask_debug_defer"),
+            args: vec![
+                sink.clone(),
+                MirOperand::Local(render),
+                addr,
+                MirOperand::Constant(MirConst::Int(size)),
+                links.clone(),
+            ],
+        }));
+        Ok(())
+    }
+
+    /// `func(value, links: i64, sink)` for a newtype that holds itself,
+    /// writing it as what it wraps (`debug_newtypes_open`). `value` is the
+    /// address of the sink's copy: the value itself when it is passed by
+    /// address, else read out of it.
+    fn debug_newtype_function(
+        &mut self,
+        key: &super::DebugKey,
+        wraps: &rask_types::Type,
+    ) -> Result<crate::FuncId, LoweringError> {
+        if let Some(id) = self.debug_newtype_renderers.iter().find(|(k, _)| k == key).map(|(_, f)| *f) {
+            return Ok(id);
+        }
+        let ty = &key.0;
+        let name = format!("{}__debug_{}", self.parent_name, self.closure_counter);
+        self.closure_counter += 1;
+        let id = self.ctx.fresh_func();
+        self.debug_newtype_renderers.push((key.clone(), id));
+        let mut wb = crate::builder::BlockBuilder::new(id, name, MirType::Void);
+        let by_address = ty.passed_by_address();
+        let param_ty = if by_address { ty.clone() } else { MirType::Ptr };
+        let param = wb.add_param("__value".to_string(), param_ty, rask_ast::ty::ParamMode::Borrow);
+        let links = wb.add_param("__links".to_string(), MirType::I64, rask_ast::ty::ParamMode::Borrow);
+        let sink = wb.add_param("__sink".to_string(), MirType::I64, rask_ast::ty::ParamMode::Borrow);
+        let saved = std::mem::replace(&mut self.builder, wb);
+        let value = if by_address {
+            param
+        } else {
+            let value = self.builder.alloc_temp(ty.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: value,
+                rvalue: MirRValue::Deref(MirOperand::Local(param)),
+            }));
+            value
+        };
+        let open = std::mem::replace(&mut self.debug_newtypes_open, vec![key.clone()]);
+        let done = self.debug_emit(
+            &MirOperand::Local(sink),
+            &MirOperand::Local(value),
+            ty,
+            Some(wraps),
+            &MirOperand::Local(links),
+        );
+        self.debug_newtypes_open = open;
+        let mut wb = std::mem::replace(&mut self.builder, saved);
+        done?;
+        wb.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: None }));
+        self.synthesized_functions.push(wb.finish());
+        Ok(id)
     }
 
     /// `2.5`, `none`, `3`, `Fault.Bad` — a wrapper renders as what it holds
     /// (fmt/G6): a present optional as its payload, an absent one as `none`, a
     /// result as whichever side it is. The tag picks a block and each block
-    /// renders its payload through `debug_render_value`, so a struct, a Vec or
-    /// another wrapper inside reads as it does anywhere else. A union err side
-    /// is the same shape one level down: the member index picks the block.
+    /// writes its payload through `debug_emit`, so a struct, a Vec or another
+    /// wrapper inside reads as it does anywhere else. A union err side is the
+    /// same shape one level down: the member index picks the block.
     ///
     /// A niche option (`Link<T>?`) is one word with no tag: the null address
     /// is `none`, and the link itself has no rendering.
-    fn debug_render_wrapper(
+    fn debug_emit_wrapper(
         &mut self,
+        sink: &MirOperand,
         op: &MirOperand,
         ty: &MirType,
         decl: Option<&rask_types::Type>,
-        depth: u32,
-    ) -> Result<MirOperand, LoweringError> {
+        links: &MirOperand,
+    ) -> Result<(), LoweringError> {
         let lit = |text: &str| MirOperand::Constant(MirConst::String(text.to_string()));
 
         if let MirType::Option(inner) = ty {
@@ -12563,7 +13107,6 @@ impl<'a> MirLowerer<'a> {
                         right: MirOperand::Constant(MirConst::Int(none_word)),
                     },
                 }));
-                let result = self.builder.alloc_temp(MirType::Buffer);
                 let none_block = self.builder.create_block();
                 let some_block = self.builder.create_block();
                 let merge = self.builder.create_block();
@@ -12573,10 +13116,7 @@ impl<'a> MirLowerer<'a> {
                     else_block: some_block,
                 }));
                 self.builder.switch_to_block(none_block);
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: result,
-                    rvalue: MirRValue::Use(lit("none")),
-                }));
+                self.debug_put(sink, lit("none"));
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge }));
                 self.builder.switch_to_block(some_block);
                 // Under the link's own type: codegen places a `Field` on an
@@ -12586,14 +13126,10 @@ impl<'a> MirLowerer<'a> {
                     dst: link,
                     rvalue: MirRValue::Use(op.clone()),
                 }));
-                let node = self.debug_render_value(&MirOperand::Local(link), inner, None, depth)?;
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: result,
-                    rvalue: MirRValue::Use(node),
-                }));
+                self.debug_emit(sink, &MirOperand::Local(link), inner, None, links)?;
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge }));
                 self.builder.switch_to_block(merge);
-                return Ok(MirOperand::Local(result));
+                return Ok(());
             }
         }
 
@@ -12626,11 +13162,10 @@ impl<'a> MirLowerer<'a> {
                 .enumerate()
                 .map(|(i, m)| (i as u64, String::new(), Some((m.clone(), decl_member(i)))))
                 .collect(),
-            _ => unreachable!("debug_render_wrapper on a non-wrapper {ty:?}"),
+            _ => unreachable!("debug_emit_wrapper on a non-wrapper {ty:?}"),
         };
 
         let tag = self.emit_enum_tag(op.clone());
-        let result = self.builder.alloc_temp(MirType::Buffer);
         let merge = self.builder.create_block();
         let blocks: Vec<crate::BlockId> = arms.iter().map(|_| self.builder.create_block()).collect();
         let cases: Vec<(u64, crate::BlockId)> =
@@ -12644,25 +13179,21 @@ impl<'a> MirLowerer<'a> {
 
         for ((_, empty, payload), block) in arms.into_iter().zip(blocks) {
             self.builder.switch_to_block(block);
-            let text = match payload {
-                None => lit(&empty),
+            match payload {
+                None => self.debug_put(sink, lit(&empty)),
                 Some((payload_ty, payload_decl)) => {
                     let slot = self.builder.alloc_temp(payload_ty.clone());
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                         dst: slot,
                         rvalue: self.payload_field(op.clone(), ty, &payload_ty),
                     }));
-                    self.debug_render_value(&MirOperand::Local(slot), &payload_ty, payload_decl, depth)?
+                    self.debug_emit(sink, &MirOperand::Local(slot), &payload_ty, payload_decl, links)?;
                 }
-            };
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: result,
-                rvalue: MirRValue::Use(text),
-            }));
+            }
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge }));
         }
         self.builder.switch_to_block(merge);
-        Ok(MirOperand::Local(result))
+        Ok(())
     }
 
     /// The checked element type of a `Vec<T>`, for handing down to the
@@ -12684,18 +13215,15 @@ impl<'a> MirLowerer<'a> {
     /// Elements are read with `rask_vec_get`, which hands back the address of the
     /// element in place for anything that lives in its slot — nothing is copied
     /// out, so nothing needs releasing afterwards.
-    fn debug_render_vec_loop(
+    fn debug_emit_vec_loop(
         &mut self,
+        sink: &MirOperand,
         vec_op: &MirOperand,
         elem_ty: &MirType,
         elem_decl: Option<&rask_types::Type>,
-        depth: u32,
-    ) -> Result<MirOperand, LoweringError> {
-        let acc = self.builder.alloc_temp(MirType::Buffer);
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-            dst: acc,
-            rvalue: MirRValue::Use(MirOperand::Constant(MirConst::String("[".to_string()))),
-        }));
+        links: &MirOperand,
+    ) -> Result<(), LoweringError> {
+        self.debug_put(sink, MirOperand::Constant(MirConst::String("[".to_string())));
 
         let len = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
@@ -12753,11 +13281,10 @@ impl<'a> MirLowerer<'a> {
         }));
 
         self.builder.switch_to_block(sep);
-        let with_sep = self.concat_into(acc, MirOperand::Constant(MirConst::String(", ".to_string())));
-        let _ = with_sep;
+        self.debug_put(sink, MirOperand::Constant(MirConst::String(", ".to_string())));
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: elem_block }));
 
-        // elem: read it in place, render it, append, step.
+        // elem: read it in place, write it, step.
         self.builder.switch_to_block(elem_block);
         let elem = self.builder.alloc_temp(elem_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
@@ -12765,10 +13292,7 @@ impl<'a> MirLowerer<'a> {
             func: crate::runtime_ops::vec_index(),
             args: vec![vec_op.clone(), MirOperand::Local(idx)],
         }));
-        let rendered = self.debug_render_value(
-            &MirOperand::Local(elem), elem_ty, elem_decl, depth,
-        )?;
-        self.concat_into(acc, rendered);
+        self.debug_emit(sink, &MirOperand::Local(elem), elem_ty, elem_decl, links)?;
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: idx,
             rvalue: MirRValue::BinaryOp {
@@ -12780,23 +13304,10 @@ impl<'a> MirLowerer<'a> {
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: head }));
 
         self.builder.switch_to_block(exit);
-        self.concat_into(acc, MirOperand::Constant(MirConst::String("]".to_string())));
-        Ok(MirOperand::Local(acc))
+        self.debug_put(sink, MirOperand::Constant(MirConst::String("]".to_string())));
+        Ok(())
     }
 
-    /// `acc = concat(acc, part)`, in place, for building a string across blocks.
-    fn concat_into(&mut self, acc: crate::LocalId, part: MirOperand) {
-        let joined = self.builder.alloc_temp(MirType::Buffer);
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-            dst: Some(joined),
-            func: FunctionRef::reading("rask_string_concat").writing_string(),
-            args: vec![MirOperand::Local(acc), part],
-        }));
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-            dst: acc,
-            rvalue: MirRValue::Use(MirOperand::Local(joined)),
-        }));
-    }
 
     /// A folded `Map` const: the entries out of the blob and into a real map.
     ///
@@ -12947,16 +13458,159 @@ impl<'a> MirLowerer<'a> {
     ///
     /// `Map_entries` hands back a Vec of `(key, value)` pairs laid out the way
     /// codegen lays out a tuple, so the pair is read with the same field
-    /// projection `debug_render_tuple` uses.
-    fn debug_render_map_loop(
+    /// projection `debug_emit_tuple` uses.
+    ///
+    /// With a key the runtime can sort, the entries are sorted first and
+    /// written straight into the caller's sink, so a value that holds a map
+    /// that holds such a value (`Tr { kids: Map<i64, Tr> }`) is held back on
+    /// the sink's work stack like any other part, as deep as it goes (#2999).
+    /// It used to be rendered to text through a sink of its own, one native
+    /// frame per level, and overflowed the stack around 2000 levels.
+    ///
+    /// A key sorted by its rendered text needs each whole entry as text before
+    /// anything is written, so those entries still render through their own
+    /// sinks (`debug_map_text`).
+    fn debug_emit_map(
         &mut self,
+        sink: &MirOperand,
         map_op: &MirOperand,
         key_ty: &MirType,
         val_ty: &MirType,
         decl: Option<&rask_types::Type>,
-        depth: u32,
-    ) -> Result<MirOperand, LoweringError> {
-        let (key_decl, val_decl) = match decl.and_then(|d| self.ctx.lang_args(d, rask_types::LangItem::Map)) {
+        links: &MirOperand,
+    ) -> Result<(), LoweringError> {
+        let Some(key_kind) = Self::debug_elem_kind(key_ty) else {
+            let text = self.debug_map_text(map_op, key_ty, val_ty, decl, links)?;
+            self.debug_put(sink, text);
+            return Ok(());
+        };
+        let (key_decl, val_decl) = self.debug_map_args(decl);
+        let entries = self.emit_map_entries(map_op.clone(), key_ty, val_ty);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::like("rask_vec_sort_scalar", "Vec_sort"),
+            args: vec![
+                MirOperand::Local(entries),
+                MirOperand::Constant(MirConst::Int(key_kind)),
+                MirOperand::Constant(MirConst::Int(rask_layout::size_of(key_ty, self.ctx.target()) as i64)),
+            ],
+        }));
+        let len = self.builder.alloc_temp(MirType::I64);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(len),
+            func: FunctionRef::native("Vec_len".to_string()),
+            args: vec![MirOperand::Local(entries)],
+        }));
+        let idx = self.builder.alloc_temp(MirType::I64);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: idx,
+            rvalue: MirRValue::Use(MirOperand::Constant(MirConst::Int(0))),
+        }));
+        self.debug_put(sink, MirOperand::Constant(MirConst::String("Map {".to_string())));
+
+        let head = self.builder.create_block();
+        let body = self.builder.create_block();
+        let first = self.builder.create_block();
+        let sep = self.builder.create_block();
+        let entry = self.builder.create_block();
+        let exit = self.builder.create_block();
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: head }));
+
+        self.builder.switch_to_block(head);
+        let more = self.builder.alloc_temp(MirType::Bool);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: more,
+            rvalue: MirRValue::BinaryOp {
+                op: crate::operand::BinOp::Lt,
+                left: MirOperand::Local(idx),
+                right: MirOperand::Local(len),
+            },
+        }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+            cond: MirOperand::Local(more),
+            then_block: body,
+            else_block: exit,
+        }));
+
+        // `Map { 1: a, 2: b }`: a space before the first entry, a comma
+        // before the rest.
+        self.builder.switch_to_block(body);
+        let not_first = self.builder.alloc_temp(MirType::Bool);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: not_first,
+            rvalue: MirRValue::BinaryOp {
+                op: crate::operand::BinOp::Gt,
+                left: MirOperand::Local(idx),
+                right: MirOperand::Constant(MirConst::Int(0)),
+            },
+        }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+            cond: MirOperand::Local(not_first),
+            then_block: sep,
+            else_block: first,
+        }));
+        self.builder.switch_to_block(first);
+        self.debug_put(sink, MirOperand::Constant(MirConst::String(" ".to_string())));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: entry }));
+        self.builder.switch_to_block(sep);
+        self.debug_put(sink, MirOperand::Constant(MirConst::String(", ".to_string())));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: entry }));
+
+        self.builder.switch_to_block(entry);
+        let (key_slot, val_slot) = self.debug_map_pair(entries, idx, key_ty, val_ty);
+        self.debug_emit(sink, &MirOperand::Local(key_slot), key_ty, key_decl, links)?;
+        self.debug_put(sink, MirOperand::Constant(MirConst::String(": ".to_string())));
+        self.debug_emit(sink, &MirOperand::Local(val_slot), val_ty, val_decl, links)?;
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: idx,
+            rvalue: MirRValue::BinaryOp {
+                op: crate::operand::BinOp::Add,
+                left: MirOperand::Local(idx),
+                right: MirOperand::Constant(MirConst::Int(1)),
+            },
+        }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: head }));
+
+        // An empty map is `Map {}`, a filled one ends ` }`.
+        self.builder.switch_to_block(exit);
+        let filled_end = self.builder.create_block();
+        let merge = self.builder.create_block();
+        let filled = self.builder.alloc_temp(MirType::Bool);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: filled,
+            rvalue: MirRValue::BinaryOp {
+                op: crate::operand::BinOp::Gt,
+                left: MirOperand::Local(len),
+                right: MirOperand::Constant(MirConst::Int(0)),
+            },
+        }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+            cond: MirOperand::Local(filled),
+            then_block: filled_end,
+            else_block: merge,
+        }));
+        self.builder.switch_to_block(filled_end);
+        self.debug_put(sink, MirOperand::Constant(MirConst::String(" ".to_string())));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge }));
+        self.builder.switch_to_block(merge);
+        self.debug_put(sink, MirOperand::Constant(MirConst::String("}".to_string())));
+
+        // A held-back value is a copy of its bytes, and whatever those bytes
+        // point at is the map's own, so the pairs' Vec can go now.
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::releasing("rask_vec_free"),
+            args: vec![MirOperand::Local(entries)],
+        }));
+        Ok(())
+    }
+
+    /// The checked key and value types of a Map.
+    fn debug_map_args<'t>(
+        &self,
+        decl: Option<&'t rask_types::Type>,
+    ) -> (Option<&'t rask_types::Type>, Option<&'t rask_types::Type>) {
+        match decl.and_then(|d| self.ctx.lang_args(d, rask_types::LangItem::Map)) {
             Some(args) => {
                 let at = |i: usize| match args.get(i) {
                     Some(rask_types::GenericArg::Type(t)) => Some(&**t),
@@ -12965,7 +13619,59 @@ impl<'a> MirLowerer<'a> {
                 (at(0), at(1))
             }
             None => (None, None),
-        };
+        }
+    }
+
+    /// Entry `idx` of the `(key, value)` pairs `Map_entries` builds, read
+    /// into a key slot and a value slot.
+    fn debug_map_pair(
+        &mut self,
+        entries: crate::LocalId,
+        idx: crate::LocalId,
+        key_ty: &MirType,
+        val_ty: &MirType,
+    ) -> (crate::LocalId, crate::LocalId) {
+        let pair_ty = MirType::Tuple(vec![key_ty.clone(), val_ty.clone()]);
+        let pair = self.builder.alloc_temp(pair_ty);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(pair),
+            func: crate::runtime_ops::vec_index(),
+            args: vec![MirOperand::Local(entries), MirOperand::Local(idx)],
+        }));
+        let key_slot = self.builder.alloc_temp(key_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: key_slot,
+            rvalue: MirRValue::Field {
+                base: MirOperand::Local(pair),
+                field_index: 0,
+                byte_offset: Some(0),
+                access: FieldAccess::for_field(key_ty, rask_layout::size_of(key_ty, self.ctx.target())),
+            },
+        }));
+        let val_slot = self.builder.alloc_temp(val_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: val_slot,
+            rvalue: MirRValue::Field {
+                base: MirOperand::Local(pair),
+                field_index: 1,
+                byte_offset: Some(rask_layout::tuple_offsets(&[key_ty.clone(), val_ty.clone()], self.ctx.target())[1]),
+                access: FieldAccess::for_field(val_ty, rask_layout::size_of(val_ty, self.ctx.target())),
+            },
+        }));
+        (key_slot, val_slot)
+    }
+
+    /// A map whose key the runtime can't sort (a struct, a tuple), as text:
+    /// each entry rendered through its own sink, then sorted by that text.
+    fn debug_map_text(
+        &mut self,
+        map_op: &MirOperand,
+        key_ty: &MirType,
+        val_ty: &MirType,
+        decl: Option<&rask_types::Type>,
+        links: &MirOperand,
+    ) -> Result<MirOperand, LoweringError> {
+        let (key_decl, val_decl) = self.debug_map_args(decl);
 
         let entries = self.emit_map_entries(map_op.clone(), key_ty, val_ty);
 
@@ -12984,24 +13690,6 @@ impl<'a> MirLowerer<'a> {
             func: FunctionRef::native("Vec_len".to_string()),
             args: vec![MirOperand::Local(entries)],
         }));
-
-        // Sort by key where the runtime can read one — every scalar and
-        // string, which is every key a map is normally keyed by. A key it
-        // can't read (a struct, a tuple) has no ordering to sort on, so those
-        // entries are sorted by their rendered text at the end instead: still
-        // one fixed order, just not the key's.
-        let key_kind = Self::debug_elem_kind(key_ty);
-        if let Some(kind) = key_kind {
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                dst: None,
-                func: FunctionRef::like("rask_vec_sort_scalar", "Vec_sort"),
-                args: vec![
-                    MirOperand::Local(entries),
-                    MirOperand::Constant(MirConst::Int(kind)),
-                    MirOperand::Constant(MirConst::Int(rask_layout::size_of(key_ty, self.ctx.target()) as i64)),
-                ],
-            }));
-        }
 
         let idx = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -13031,39 +13719,12 @@ impl<'a> MirLowerer<'a> {
         }));
 
         self.builder.switch_to_block(body);
-        let pair_ty = MirType::Tuple(vec![key_ty.clone(), val_ty.clone()]);
-        let pair = self.builder.alloc_temp(pair_ty);
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-            dst: Some(pair),
-            func: crate::runtime_ops::vec_index(),
-            args: vec![MirOperand::Local(entries), MirOperand::Local(idx)],
-        }));
-
-        let key_slot = self.builder.alloc_temp(key_ty.clone());
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-            dst: key_slot,
-            rvalue: MirRValue::Field {
-                base: MirOperand::Local(pair),
-                field_index: 0,
-                byte_offset: Some(0),
-                access: FieldAccess::for_field(key_ty, rask_layout::size_of(key_ty, self.ctx.target())),
-            },
-        }));
-        let val_slot = self.builder.alloc_temp(val_ty.clone());
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-            dst: val_slot,
-            rvalue: MirRValue::Field {
-                base: MirOperand::Local(pair),
-                field_index: 1,
-                byte_offset: Some(rask_layout::tuple_offsets(&[key_ty.clone(), val_ty.clone()], self.ctx.target())[1]),
-                access: FieldAccess::for_field(val_ty, rask_layout::size_of(val_ty, self.ctx.target())),
-            },
-        }));
+        let (key_slot, val_slot) = self.debug_map_pair(entries, idx, key_ty, val_ty);
 
         let key_text =
-            self.debug_render_value(&MirOperand::Local(key_slot), key_ty, key_decl, depth)?;
+            self.debug_render_value(&MirOperand::Local(key_slot), key_ty, key_decl, links)?;
         let val_text =
-            self.debug_render_value(&MirOperand::Local(val_slot), val_ty, val_decl, depth)?;
+            self.debug_render_value(&MirOperand::Local(val_slot), val_ty, val_decl, links)?;
         let entry = self.concat_all(vec![
             key_text,
             MirOperand::Constant(MirConst::String(": ".to_string())),
@@ -13085,13 +13746,11 @@ impl<'a> MirLowerer<'a> {
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: head }));
 
         self.builder.switch_to_block(exit);
-        if key_kind.is_none() {
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                dst: None,
-                func: FunctionRef::like("rask_vec_sort_str", "Vec_sort"),
-                args: vec![MirOperand::Local(rendered)],
-            }));
-        }
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::like("rask_vec_sort_str", "Vec_sort"),
+            args: vec![MirOperand::Local(rendered)],
+        }));
         let joined = self.builder.alloc_temp(MirType::Buffer);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(joined),
@@ -13158,23 +13817,23 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// `(1, "x", true)` — positional, so no field names.
-    fn debug_render_tuple(
+    fn debug_emit_tuple(
         &mut self,
+        sink: &MirOperand,
         op: &MirOperand,
         fields: &[MirType],
         decl: Option<&rask_types::Type>,
-        depth: u32,
-    ) -> Result<MirOperand, LoweringError> {
+        links: &MirOperand,
+    ) -> Result<(), LoweringError> {
         let decl_fields = match decl {
             Some(rask_types::Type::Tuple(ts)) if ts.len() == fields.len() => Some(ts),
             _ => None,
         };
-        let mut parts: Vec<MirOperand> =
-            vec![MirOperand::Constant(MirConst::String("(".to_string()))];
+        let mut pending = String::from("(");
         let mut offset: u32 = 0;
         for (i, fty) in fields.iter().enumerate() {
             if i > 0 {
-                parts.push(MirOperand::Constant(MirConst::String(", ".to_string())));
+                pending.push_str(", ");
             }
             let size = rask_layout::size_of(fty, self.ctx.target());
             let slot = self.builder.alloc_temp(fty.clone());
@@ -13188,31 +13847,29 @@ impl<'a> MirLowerer<'a> {
                 },
             }));
             let fdecl = decl_fields.and_then(|ts| ts.get(i));
-            parts.push(self.debug_render_value(
-                &MirOperand::Local(slot),
-                fty,
-                fdecl,
-                depth,
-            )?);
+            self.debug_flush(sink, &mut pending);
+            self.debug_emit(sink, &MirOperand::Local(slot), fty, fdecl, links)?;
             offset += size;
         }
-        parts.push(MirOperand::Constant(MirConst::String(")".to_string())));
-        Ok(self.concat_all(parts))
+        pending.push_str(")");
+        self.debug_flush(sink, &mut pending);
+        Ok(())
     }
 
-    /// `[1, 2, 3]` — every element rendered, up to a cap.
+    /// `[1, 2, 3]` — every element written, up to a cap.
     ///
-    /// A long array would otherwise unroll into as many render calls as it has
+    /// A long array would otherwise unroll into as many writes as it has
     /// elements, so past `MAX_SHOWN` the rest is one ellipsis. That's the same
     /// bargain a debugger makes.
-    fn debug_render_array(
+    fn debug_emit_array(
         &mut self,
+        sink: &MirOperand,
         op: &MirOperand,
         elem: &MirType,
         len: u32,
         decl: Option<&rask_types::Type>,
-        depth: u32,
-    ) -> Result<MirOperand, LoweringError> {
+        links: &MirOperand,
+    ) -> Result<(), LoweringError> {
         const MAX_SHOWN: u32 = 32;
         let elem_decl = match decl {
             Some(rask_types::Type::Array { elem, .. }) => Some(&**elem),
@@ -13220,11 +13877,10 @@ impl<'a> MirLowerer<'a> {
         };
         let shown = len.min(MAX_SHOWN);
         let size = rask_layout::size_of(elem, self.ctx.target());
-        let mut parts: Vec<MirOperand> =
-            vec![MirOperand::Constant(MirConst::String("[".to_string()))];
+        let mut pending = String::from("[");
         for i in 0..shown {
             if i > 0 {
-                parts.push(MirOperand::Constant(MirConst::String(", ".to_string())));
+                pending.push_str(", ");
             }
             let slot = self.builder.alloc_temp(elem.clone());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -13236,24 +13892,26 @@ impl<'a> MirLowerer<'a> {
                     access: FieldAccess::for_field(elem, size),
                 },
             }));
-            parts.push(self.debug_render_value(
-                &MirOperand::Local(slot),
-                elem,
-                elem_decl,
-                depth,
-            )?);
+            self.debug_flush(sink, &mut pending);
+            self.debug_emit(sink, &MirOperand::Local(slot), elem, elem_decl, links)?;
         }
         if len > shown {
-            parts.push(MirOperand::Constant(MirConst::String(", …".to_string())));
+            pending.push_str(", …");
         }
-        parts.push(MirOperand::Constant(MirConst::String("]".to_string())));
-        Ok(self.concat_all(parts))
+        pending.push_str("]");
+        self.debug_flush(sink, &mut pending);
+        Ok(())
     }
 
     /// The `RASK_DEBUG_ELEM_*` code for a `Vec<T>` whose element the runtime
     /// can read on its own, or `None` when it can't — a Vec of structs, of
     /// Vecs, of tuples. Kept next to the C `switch` it feeds.
     fn debug_vec_elem_kind(&self, decl: &rask_types::Type) -> Option<i64> {
+        // A newtype element renders through its own `debug` or as what it
+        // wraps, one element at a time (`debug_newtype`).
+        if self.vec_elem_decl(decl).is_some_and(|d| self.is_newtype(d)) {
+            return None;
+        }
         let kind = Self::debug_elem_kind(&self.vec_elem_of_checker_type(decl)?)?;
         // The runtime renders a buffer slot as quoted text. Bytes aren't
         // text, so their elements are walked and each renders as itself.
@@ -14005,6 +14663,7 @@ impl<'a> MirLowerer<'a> {
                     base: obj_op.clone(),
                     index: MirOperand::Constant(MirConst::Int(i as i64)),
                     elem_size,
+                    inline: elem_ty.stored_inline_in_array(),
                 },
             }));
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
@@ -14490,15 +15149,7 @@ impl<'a> MirLowerer<'a> {
         }
         let niche = self.option_niche(scrutinee, &val_ty);
         let is_niche = niche.is_some();
-        let test = self.emit_is_test(scrutinee, &val, &val_ty, niche, pattern)?;
-        let bind_block = self.builder.create_block();
-        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-            cond: MirOperand::Local(test.matches),
-            then_block: bind_block,
-            else_block: on_false,
-        }));
-
-        self.builder.switch_to_block(bind_block);
+        let test = self.emit_is_test(scrutinee, &val, &val_ty, niche, pattern, on_false)?;
         let payload_ty = self.tested_bind_type(scrutinee, pattern, &val_ty, is_niche)?;
         self.bind_tested_pattern(&test, pattern, scrutinee, val, payload_ty, is_niche, &val_ty);
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: on_true }));
@@ -14551,7 +15202,8 @@ impl<'a> MirLowerer<'a> {
     /// dropped as soon as it's made, a block's last value unless the block
     /// hands it on. A bare name is a variable, owed where it was bound, and
     /// a field of one (`p.b`) is owed by its owner, field by field.
-    /// The local an `if`/`match` joins its arms' values in is a join: each
+    /// The local an `if`/`match` joins its arms' values in, or a `loop` its
+    /// `break` values, is a join: each
     /// arm's value pays its debt by moving there (`check::moves`), even when
     /// the other arms diverge. When the value is linear the join owes a
     /// consume of its own and pays by moving on. A statement's value is noted

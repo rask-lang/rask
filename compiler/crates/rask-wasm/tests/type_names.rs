@@ -12,6 +12,7 @@ const FILES: &[&str] = &[
     "t_module_named_variant_literal_shadowed",
     "t_type_alias_structured_targets",
     "t_program_types_named_like_stdlib_in_interp",
+    "t_newtype_named_like_stdlib_enum",
 ];
 
 #[test]
@@ -22,4 +23,38 @@ fn the_playground_tells_same_named_types_apart() {
         let report = rask_wasm::Playground::new().run_tests(&source);
         assert!(report.is_ok(), "{name}: {report:?}");
     }
+}
+
+/// A newtype over a type with its own `encode` is written the way that
+/// `encode` says. Native gets this wrong unless the program also encodes the
+/// wrapped type directly (#2972); move this into the suite once it doesn't.
+#[test]
+fn a_newtype_keeps_the_encode_of_the_type_it_wraps() {
+    let source = r#"
+import json
+
+struct Port {
+    v: i64
+}
+
+Port implements Encode {
+    func encode(self) -> string {
+        return "p{self.v}"
+    }
+}
+
+type Socket = Port
+
+struct Cfg {
+    w: Socket
+    ws: Vec<Socket>
+}
+
+func main() {
+    println(json.encode(Socket(Port(v: 2))))
+    println(json.encode(Cfg(w: Socket(Port(v: 3)), ws: [Socket(Port(v: 4))])))
+}
+"#;
+    let out = rask_wasm::Playground::new().run(source);
+    assert_eq!(out.as_deref(), Ok("\"p2\"\n{\"w\":\"p3\",\"ws\":[\"p4\"]}\n"));
 }

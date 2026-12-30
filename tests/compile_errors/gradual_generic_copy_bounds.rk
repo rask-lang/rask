@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual GC18/GC23: a generic function with an untyped parameter is
+// copied per call, and its body still has only what `T`'s bounds give it.
+// A copy at `Pt` must not make `a.x` fine on an unbounded `T`.
+
+struct Pt { x: i64 }
+
+func getx<T>(a: T, b) -> i64 {
+    // ERROR: `T` has no field `x`, whatever the call passes [E0312]
+    return a.x + b
+}
+
+func biggest<T: Comparable>(a: T, b) -> T {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+// The call misses `biggest`'s bound: that is the error, said once. The
+// copy failing inside at `U` adds nothing.
+func outer<U>(x: U, y: U) -> U {
+    // ERROR: `U` does not implement `Comparable` [E0333]
+    return biggest(x, y)
+}
+
+func first<T>(a: T, b) -> T {
+    return a
+}
+
+func put<T>(take a: T, mutate xs) {
+    xs.push(a)
+}
+
+func main() {
+    println("{getx(Pt(x: 4), 1)}")
+    println("{outer(3, 9)}")
+    // A written type argument pins `T` for the call.
+    // ERROR: `5` is not a `string` [E0308]
+    let s = first<string>(5, 0)
+    mut v: Vec<string> = Vec.new()
+    // ERROR: `"x"` is not an `i64` [E0308]
+    put<i64>("x", mutate v)
+}

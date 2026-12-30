@@ -178,7 +178,7 @@ impl LayoutCache {
     /// (`@runtime_scalar(i64)`). Returns whether `def` was one, in which case
     /// there is nothing to lay out.
     pub fn note_declared_size(&mut self, id: TypeId, def: &TypeDef) -> bool {
-        let TypeDef::Struct { attrs, .. } = def else { return false };
+        let TypeDef::Struct { .. } = def else { return false };
         if let Some(handle) = def.runtime_handle() {
             if handle.niche {
                 self.niches.insert(id);
@@ -194,11 +194,7 @@ impl LayoutCache {
             self.insert(LayoutKey::of(id), (w, w));
             return true;
         }
-        let scalar = attrs
-            .iter()
-            .find(|a| a.is("runtime_scalar"))
-            .and_then(|a| a.positional()?.ident().map(primitive_or_named));
-        match scalar.and_then(|t| t.scalar_bytes()) {
+        match def.runtime_scalar().and_then(|t| t.scalar_bytes()) {
             Some(n) => {
                 self.insert(LayoutKey::of(id), (n, n));
                 true
@@ -585,6 +581,8 @@ fn size_align_in(ty: &Type, cache: &LayoutCache, on_unknown: &mut dyn Unknown) -
             None => return on_unknown.unknown(format_args!("array length `{len}` is not known yet"), w),
         },
         Type::Fn { .. } => (w, w), // Function pointer
+        // type.arrays/AR3: the first element's address and the count.
+        Type::ArrayView(_) => (2 * w, w),
         Type::Named(id) => match cache.get(&LayoutKey::of(*id)) {
             Some(found) => found,
             None => return on_unknown.unknown(format_args!("no layout for type #{}", id.0), w),
@@ -680,29 +678,6 @@ fn align_up_u64(val: u64, align: u64) -> u64 {
     val.div_ceil(align) * align
 }
 
-fn primitive_or_named(name: &str) -> Type {
-    match name {
-        "bool" => Type::Bool,
-        "i8" => Type::I8,
-        "i16" => Type::I16,
-        "i32" => Type::I32,
-        "i64" => Type::I64,
-        "isize" => Type::Isize,
-        "i128" => Type::I128,
-        "u8" => Type::U8,
-        "u16" => Type::U16,
-        "u32" => Type::U32,
-        "u64" => Type::U64,
-        "usize" => Type::Usize,
-        "u128" => Type::U128,
-        "f32" => Type::F32,
-        "f64" => Type::F64,
-        "char" => Type::Char,
-        "string" => Type::String,
-        "bytes" => Type::Bytes,
-        name => Type::UnresolvedNamed(name.to_string()),
-    }
-}
 
 
 /// Build a substitution map from type param names to concrete types.
@@ -783,6 +758,7 @@ pub fn substitute_inside(ty: &Type, subst: &std::collections::HashMap<&str, &Typ
         // `Two<*T, string>` inside `Wrap<T>` is `Two<*i64, string>` in
         // `Wrap<i64>`; left as `*T` it named no instance (#2444).
         Type::RawPtr(inner) => Type::RawPtr(Box::new(go(inner))),
+        Type::ArrayView(elem) => Type::ArrayView(Box::new(go(elem))),
         Type::Fn { params, ret } => Type::Fn {
             params: params.iter().map(|p| rask_types::FnParam { mode: p.mode, ty: go(&p.ty) }).collect(),
             ret: Box::new(go(ret)),
@@ -1336,6 +1312,7 @@ fn type_arg_key(
         // length is part of the key.
         Type::Array { elem, len } => format!("arr{}${}", len, type_arg_key(elem, type_names)?),
         Type::SimdVector { elem, lanes } => format!("simd{}${}", lanes, type_arg_key(elem, type_names)?),
+        Type::ArrayView(elem) => format!("view${}", type_arg_key(elem, type_names)?),
         // A `comptime N` argument: `Buf<4>` and `Buf<2>` are different instances.
         Type::Len(n) => format!("len{n}"),
         // A closure argument. The arity goes in the key because the parameters
@@ -1432,6 +1409,31 @@ mod tests {
     use super::*;
     use rask_ast::ty::TypeExpr;
     use rask_types::FnParam;
+
+    fn primitive_or_named(name: &str) -> Type {
+        match name {
+            "bool" => Type::Bool,
+            "i8" => Type::I8,
+            "i16" => Type::I16,
+            "i32" => Type::I32,
+            "i64" => Type::I64,
+            "isize" => Type::Isize,
+            "i128" => Type::I128,
+            "u8" => Type::U8,
+            "u16" => Type::U16,
+            "u32" => Type::U32,
+            "u64" => Type::U64,
+            "usize" => Type::Usize,
+            "u128" => Type::U128,
+            "f32" => Type::F32,
+            "f64" => Type::F64,
+            "char" => Type::Char,
+            "string" => Type::String,
+            "bytes" => Type::Bytes,
+            name => Type::UnresolvedNamed(name.to_string()),
+        }
+    }
+
     /// The user types these tests declare, each with a fixed id, as the
     /// checker would hand them over.
     const USER_TYPES: &[&str] = &["Wide", "Color", "Inner", "Small", "Medium", "Large", "Big"];
@@ -1471,6 +1473,7 @@ mod tests {
                 ret: Box::new(field_type(ret)),
             },
             TypeExpr::RawPtr(inner) => Type::RawPtr(Box::new(field_type(inner))),
+            TypeExpr::ArrayView(elem) => Type::ArrayView(Box::new(field_type(elem))),
             // A fat pointer. Left as the name "any Shape" it sized right only by a
             // spelling check, and `any Shape?` became an option of a one-word
             // name: eight bytes short of the fat pointer stored in it (#1308).

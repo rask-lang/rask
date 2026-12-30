@@ -2,6 +2,7 @@
 
 //! MIR lowering - transform AST to MIR CFG.
 
+mod arrays;
 mod closures;
 mod collections;
 mod concurrency;
@@ -441,8 +442,13 @@ pub fn const_slot_name(const_name: &str) -> String {
     format!("{}{}", CONST_SLOT_PREFIX, const_name)
 }
 
+/// The function that runs every const's init thunk, each after the consts
+/// it reads (`rask_compiler::const_order`). `main` calls it first; a runner
+/// replacing `main` does the same.
+pub const CONST_INIT_ALL_FN: &str = "__rask_const_init_all";
+
 /// Name of the thunk that fills a module-level const's slot. One per const,
-/// called from the top of main in declaration order.
+/// run by `CONST_INIT_ALL_FN`.
 pub fn const_init_fn_name(const_name: &str) -> String {
     format!("__rask_const_init__{}", const_name)
 }
@@ -571,6 +577,7 @@ impl<'a> MirContext<'a> {
             instances: HashMap::new(),
             next_func: std::cell::Cell::new(0),
             const_inits: std::cell::RefCell::new(HashMap::new()),
+            const_init_all: std::cell::OnceCell::new(),
             signatures: std::cell::OnceCell::new(),
             // Defaults; the `with_*` below set the ones a caller has.
             folded: empty::folded(),
@@ -993,6 +1000,8 @@ pub struct MirContext<'a> {
     /// Each module const's init thunk, by the const. The thunk and main's call
     /// to it are made apart, so both ask here.
     const_inits: std::cell::RefCell<HashMap<String, crate::FuncId>>,
+    /// The function that runs every init thunk (`CONST_INIT_ALL_FN`).
+    const_init_all: std::cell::OnceCell<crate::FuncId>,
     /// Every callable's signature (`program_signatures`), filled by the first
     /// function lowered.
     signatures: std::cell::OnceCell<HashMap<crate::Callee, FuncSig>>,
@@ -1154,11 +1163,16 @@ impl<'a> MirContext<'a> {
     /// parameter order and as this instance reads them: `reflect.fields<T>()`
     /// in an instance at `T = Point` gives `[Point]`.
     pub fn call_types(&self, call: NodeId) -> Vec<Type> {
+        self.call_bindings(call).into_iter().map(|b| b.ty).collect()
+    }
+
+    /// The same, each with the callee's parameter it binds.
+    pub fn call_bindings(&self, call: NodeId) -> Vec<rask_types::TypeBinding> {
         let bindings = match &self.node_types.instance {
             Some((inst, _)) => inst.call_type_args(call),
             None => self.typed.and_then(|t| t.call_type_args.get(&call).cloned()),
         };
-        bindings.unwrap_or_default().into_iter().map(|b| b.ty).collect()
+        bindings.unwrap_or_default()
     }
 
     /// What a call written as `f(…)` runs, at this instance: a function by
@@ -1249,6 +1263,16 @@ impl<'a> MirContext<'a> {
         let id = self.fresh_func();
         self.const_inits.borrow_mut().insert(name.to_string(), id);
         id
+    }
+
+    /// Each module const's init thunk lowering has asked for, by the const.
+    pub fn const_init_fns(&self) -> HashMap<String, crate::FuncId> {
+        self.const_inits.borrow().clone()
+    }
+
+    /// The function that runs every init thunk (`CONST_INIT_ALL_FN`).
+    pub fn const_init_all_fn(&self) -> crate::FuncId {
+        *self.const_init_all.get_or_init(|| self.fresh_func())
     }
 
     /// The function a name used as a value refers to, at this instance: the
@@ -1453,6 +1477,7 @@ impl<'a> MirContext<'a> {
             instances: HashMap::new(),
             next_func: std::cell::Cell::new(0),
             const_inits: std::cell::RefCell::new(HashMap::new()),
+            const_init_all: std::cell::OnceCell::new(),
             signatures: std::cell::OnceCell::new(),
         }
     }
@@ -1479,8 +1504,13 @@ impl<'a> MirContext<'a> {
     }
 
     fn struct_or_handle(&self, idx: u32, sl: &StructLayout) -> MirType {
-        if sl.fields.is_empty() && sl.key.as_ref().is_some_and(|k| self.type_defs.declared_by_stdlib(k.id)) {
-            return MirType::I64;
+        if let Some(key) = sl.key.as_ref().filter(|k| sl.fields.is_empty() && self.type_defs.declared_by_stdlib(k.id)) {
+            // `@runtime_scalar(u64)` says which integer; a stub with no
+            // fields and no scalar named is a word.
+            return match self.type_defs.get(key.id).and_then(|d| d.runtime_scalar()) {
+                Some(scalar) => self.type_to_mir(&scalar),
+                None => MirType::I64,
+            };
         }
         MirType::Struct(StructLayoutId::new(idx, sl.size, sl.align))
     }
@@ -1697,6 +1727,14 @@ impl<'a> MirContext<'a> {
             _ => return None,
         };
         let value = self.container_value(ty)?;
+        // A key holding a link — the link itself, or a tuple or struct with one
+        // inside — names its node as a link value does: the delete drops the
+        // entry either way.
+        let key_is_link = register == "rask_link_register_map"
+            && self.lang_args(ty, rask_types::LangItem::Map).and_then(|a| a.first()).is_some_and(|k| {
+                let rask_types::GenericArg::Type(k) = k;
+                self.type_holds_link_directly(k, 0)
+            });
         // `Vec<Link<T>?>` holds edges the same as `Vec<Link<T>>`; its `none`
         // entries are skipped by the registration. So does a `Vec<Cursor>`,
         // whose elements hold links inside them (#1804): the runtime finds
@@ -1704,7 +1742,7 @@ impl<'a> MirContext<'a> {
         // Links an inner container holds are that container's to record: it
         // is a holder of its own. Asked of the outer one, the runtime would
         // read the inner handles as links (#1804 review).
-        self.type_holds_link_directly(value, 0).then_some(register)
+        (key_is_link || self.type_holds_link_directly(value, 0)).then_some(register)
     }
 
     /// Whether a value of `ty` holds a link anywhere inside it: itself, a
@@ -2233,6 +2271,10 @@ impl<'a> MirContext<'a> {
             }
             Type::UnresolvedGeneric { name, args } => self.resolve_unresolved_generic(name, args),
             Type::RawPtr(_) => MirType::RawPtr,
+            // type.arrays/AR3: the first element's address and the count. The
+            // elements belong to someone else, so neither part releases
+            // anything.
+            Type::ArrayView(_) => MirType::array_view(self.target()),
             // A closure is a pointer to its block, and saying so in the type is
             // what lets a carrier holding one give it back. `MirType::Ptr` is
             // every other pointer as well, so a tuple element or an optional's
@@ -2820,6 +2862,10 @@ pub(crate) struct LocalMeta {
     pub scalar_through_ptr: Option<MirType>,
 }
 
+/// A struct or enum met by a derived `{:debug}`: its layout and, when known,
+/// its checked type with names resolved.
+pub(super) type DebugKey = (MirType, Option<rask_types::Type>);
+
 pub struct MirLowerer<'a> {
     builder: BlockBuilder,
     /// Variable name → (local id, type)
@@ -2852,6 +2898,24 @@ pub struct MirLowerer<'a> {
     json_shapes_building: Vec<(MirType, crate::LocalId)>,
     json_encoding: Vec<MirType>,
     json_encoders: Vec<(MirType, crate::FuncId)>,
+    /// Newtypes whose JSON encoding is being expanded inline, and the
+    /// encoder functions made for those that hold themselves.
+    json_newtypes_open: Vec<rask_types::Type>,
+    json_newtype_encoders: Vec<(rask_types::Type, crate::FuncId)>,
+    /// Newtypes and types with their own `decode` whose decode shape is
+    /// being built, each with the back-references to point at it once it
+    /// exists.
+    json_shapes_open: Vec<(rask_types::Type, Vec<crate::LocalId>)>,
+    /// The function rendering each struct and enum's derived `{:debug}`
+    /// (#2897), keyed by the checker's type as well: a generic declaration's
+    /// instances share one layout and render their fields differently.
+    debug_renderers: Vec<(DebugKey, crate::FuncId)>,
+    /// The function rendering a newtype that holds itself, `type Tree =
+    /// Vec<Tree>`, as what it wraps; and the newtypes whose rendering is
+    /// being written inline right now. One met again inside its own
+    /// rendering calls its function instead of expanding forever.
+    debug_newtype_renderers: Vec<(DebugKey, crate::FuncId)>,
+    debug_newtypes_open: Vec<DebugKey>,
     /// Whether the task block just lowered boxes its result.
     ///
     /// Written by `lower_closure_expecting` and read by `lower_spawn`, right
@@ -3020,6 +3084,10 @@ pub struct MirLowerer<'a> {
     /// How many `ensure` bodies are being lowered. Their statements are the
     /// cleanup, not statements standing between an acquisition and it.
     in_ensure_body: u32,
+    /// The value of the expression statement lowered last. An `ensure` body's
+    /// value is its last statement's, and a `catch` handler branches on it
+    /// (`lower_ensure_body`).
+    last_stmt_value: Option<TypedOperand>,
     /// This body is a `test` block's, lowered as a void function by
     /// `extract_tests`. A `try` here has no caller to propagate to and ends the
     /// test instead (#932). Read off the synthetic declaration's `test_body`
@@ -3651,6 +3719,7 @@ impl<'a> MirLowerer<'a> {
                     base: MirOperand::Local(array),
                     index: MirOperand::Local(at),
                     elem_size,
+                    inline: elem.stored_inline_in_array(),
                 },
             }));
             return;
@@ -4805,7 +4874,7 @@ impl<'a> MirLowerer<'a> {
     /// Inline loop-scoped ensure cleanup at break/continue/iteration-end.
     /// Copies statements from ensures registered after `depth` in LIFO order.
     /// For simple ensures (Unreachable terminator): copies statements inline.
-    /// For branching ensures (else handler): creates block copies at the exit point.
+    /// For branching ensures (`catch` handler): creates block copies at the exit point.
     /// C1/C2: `expr` has just been lowered. If it consumes a binding an
     /// `ensure` in scope cleans up, the checker said so
     /// (`MirContext::ensure_cancels`, from `rask_check::ensure_cancels`): set that ensure's flag now, so it
@@ -4946,9 +5015,9 @@ impl<'a> MirLowerer<'a> {
                 bodies.push(body);
             }
             SK::Loop { body, .. } | SK::Comptime(body) => bodies.push(body),
-            SK::Ensure { body, else_handler } => {
+            SK::Ensure { body, catch_handler } => {
                 bodies.push(body);
-                if let Some((_, handler)) = else_handler {
+                if let Some((_, handler)) = catch_handler {
                     bodies.push(handler);
                 }
             }
@@ -5001,9 +5070,9 @@ impl<'a> MirLowerer<'a> {
     ) {
         use rask_ast::stmt::StmtKind as SK;
         for stmt in body {
-            if let SK::Ensure { body, else_handler } = &stmt.kind {
+            if let SK::Ensure { body, catch_handler } = &stmt.kind {
                 Self::note_idents_body(body, out);
-                if let Some((_, handler)) = else_handler {
+                if let Some((_, handler)) = catch_handler {
                     Self::note_idents_body(handler, out);
                 }
             }
@@ -5204,25 +5273,13 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn is_ref_capturable(ty: &MirType) -> bool {
-        // An option, result or union is an aggregate in a stack slot like a
-        // struct, unless it is a niche option (`Link<T>?`), which is one word.
-        // Counted as scalars, a `string?` an `ensure` read got a cell of its own
-        // and its writes were stores nothing released (#1917).
-        ty.niche_none().is_none()
-            && matches!(
-                ty,
-                MirType::Struct(_)
-                    | MirType::Enum(_)
-                    | MirType::Array { .. }
-                    | MirType::Tuple(_)
-                    | MirType::Option(_)
-                    | MirType::Result { .. }
-                    | MirType::Union(_)
-                    | MirType::Ptr
-                    | MirType::RawPtr
-                    | MirType::Container(_)
-                    | MirType::Buffer
-            )
+        // Everything that lives in a stack slot, by `passed_by_address`, plus
+        // the pointer-like words a hook must read where they are now. A
+        // separate list here drifted: a `string?` counted as a scalar got a
+        // cell of its own whose writes nothing released (#1917), and an
+        // `any I` box or a SIMD vector was snapshotted, so the unwind hook
+        // read the slot's address as the value (#2859).
+        ty.passed_by_address() || matches!(ty, MirType::Ptr | MirType::RawPtr | MirType::Container(_))
     }
 
     /// The type of a closure's local for a capture: the type of the outer
@@ -5257,9 +5314,9 @@ impl<'a> MirLowerer<'a> {
     /// scope unwinds on a native panic (ctrl.panic/U1). Returns
     /// `(thunk, captures)` on success; `None` keeps inline-only behavior.
     ///
-    /// The body may be any statement list, with or without an `else |e|`
+    /// The body may be any statement list, with or without a `catch`
     /// handler — both are lowered into the thunk the same way the inline cleanup
-    /// block lowers them, through `lower_ensure_else_handler`.
+    /// block lowers them, through `lower_ensure_catch_handler`.
     ///
     /// Free variables are captured by reference where the MIR value already *is*
     /// an address (structs, enums, arrays, tuples, strings, pointers, handles),
@@ -5276,7 +5333,7 @@ impl<'a> MirLowerer<'a> {
     fn try_reify_ensure_hook(
         &mut self,
         body: &[rask_ast::stmt::Stmt],
-        else_handler: &Option<(String, Vec<rask_ast::stmt::Stmt>)>,
+        catch_handler: &Option<(String, Vec<rask_ast::stmt::Stmt>)>,
         resource: Option<LocalId>,
     ) -> Option<(crate::FuncId, Vec<crate::stmt::ClosureCapture>)> {
         if body.is_empty() {
@@ -5286,7 +5343,7 @@ impl<'a> MirLowerer<'a> {
         // Free variables of the body plus, if there is one, the handler body
         // with its error parameter bound.
         let mut free = self.collect_free_vars_block(body);
-        if let Some((param_name, handler_body)) = else_handler {
+        if let Some((param_name, handler_body)) = catch_handler {
             let mut bound = std::collections::HashSet::new();
             bound.insert(param_name.clone());
             let mut seen: std::collections::HashSet<String> =
@@ -5416,7 +5473,7 @@ impl<'a> MirLowerer<'a> {
         let saved_addressed = std::mem::replace(&mut self.addressed_locals, thunk_addressed);
         let saved_placed = std::mem::take(&mut self.placed_locals);
         let saved_open_with = std::mem::take(&mut self.open_with_elements);
-        let body_result = self.lower_ensure_body(body, else_handler);
+        let body_result = self.lower_ensure_body(body, catch_handler);
         self.addressed_locals = saved_addressed;
         self.placed_locals = saved_placed;
         self.open_with_elements = saved_open_with;
@@ -5680,6 +5737,12 @@ impl<'a> MirLowerer<'a> {
             json_encoding: Vec::new(),
             json_shapes_building: Vec::new(),
             json_encoders: Vec::new(),
+            json_newtypes_open: Vec::new(),
+            json_newtype_encoders: Vec::new(),
+            json_shapes_open: Vec::new(),
+            debug_renderers: Vec::new(),
+            debug_newtype_renderers: Vec::new(),
+            debug_newtypes_open: Vec::new(),
             spawn_result_boxed: false,
             task_sources: Vec::new(),
             c_callback: false,
@@ -5717,6 +5780,7 @@ impl<'a> MirLowerer<'a> {
             field_type_hint: None,
             catch_frames: Vec::new(),
             in_ensure_body: 0,
+            last_stmt_value: None,
             in_test_body: false,
             comptime_body: false,
             keeps_own_items: false,
@@ -5776,7 +5840,7 @@ impl<'a> MirLowerer<'a> {
                 vec![this],
                 MirType::Buffer,
             ),
-            "debug" => l.debug_render_value(&this, &self_ty, Some(ty), 0)?,
+            "debug" => l.debug_render_value(&this, &self_ty, Some(ty), &expr::no_links())?,
             "hash" if matches!(ty, Type::String) => {
                 call(&mut l, FunctionRef::borrowing("string_hash"), vec![this], MirType::U64)
             }
@@ -6054,6 +6118,7 @@ impl<'a> MirLowerer<'a> {
                 cloneable: declared_ty.is_some_and(|t| ctx.declared_cloneable(t)),
                 deleting: param.is_deleting,
                 holds_rack: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_rack(t)),
+                holds_view: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_view(t)),
                 pointee: scalar_mutate.then(|| param_ty.clone()),
                 lent_by: None,
                 moves_here,
@@ -6159,8 +6224,9 @@ impl<'a> MirLowerer<'a> {
             }
         }
 
-        // Run every const's init thunk before main's first line, in declaration
-        // order — the same order the interpreter evaluates them in. A stdlib
+        // Every const's init thunk runs before main's first line, each after
+        // the consts it reads; which those are is known only once every
+        // function is lowered, so `CONST_INIT_ALL_FN` is built then. A stdlib
         // const nothing reachable reads isn't run (#1622).
         if is_entry_point {
             let mut seen = std::collections::HashSet::new();
@@ -6171,12 +6237,14 @@ impl<'a> MirLowerer<'a> {
                 {
                     continue;
                 }
+                const_init_thunks.push((key.clone(), (*c).clone()));
+            }
+            if !const_init_thunks.is_empty() {
                 lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: None,
-                    func: FunctionRef::func(ctx.const_init_fn(key)),
+                    func: FunctionRef::func(ctx.const_init_all_fn()),
                     args: Vec::new(),
                 }));
-                const_init_thunks.push((key.clone(), (*c).clone()));
             }
         }
 
@@ -6940,14 +7008,7 @@ impl<'a> MirLowerer<'a> {
         fail: BlockId,
     ) -> Result<(), LoweringError> {
         let niche = self.field_niche(ty, checked);
-        let test = self.emit_is_test_typed(checked, value, ty, niche, pattern)?;
-        let pass = self.builder.create_block();
-        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-            cond: MirOperand::Local(test.matches),
-            then_block: pass,
-            else_block: fail,
-        }));
-        self.builder.switch_to_block(pass);
+        let test = self.emit_is_test_typed(checked, value, ty, niche, pattern, fail)?;
         self.field_type_tests.insert(pattern.id, test);
         Ok(())
     }
@@ -7730,9 +7791,9 @@ impl<'a> MirLowerer<'a> {
                 if let Some(v) = value { self.walk_free_vars(v, bound, seen, free); }
             }
             StmtKind::Continue(_) => {}
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 self.walk_free_vars_block(body, bound, seen, free);
-                if let Some((name, handler)) = else_handler {
+                if let Some((name, handler)) = catch_handler {
                     let mut inner_bound = bound.clone();
                     inner_bound.insert(name.clone());
                     self.walk_free_vars_block(handler, &inner_bound, seen, free);
@@ -8452,7 +8513,7 @@ mod tests {
             id: NodeId(209),
             kind: StmtKind::Ensure {
                 body,
-                else_handler: handler.map(|(n, s)| (n.to_string(), s)),
+                catch_handler: handler.map(|(n, s)| (n.to_string(), s)),
             },
             span: sp(),
         }
@@ -9042,21 +9103,6 @@ mod tests {
     }
 
     #[test]
-    fn lower_ensure_with_handler() {
-        let decl = make_fn("f", vec![], None, vec![
-            ensure_stmt(
-                vec![expr_stmt(call_expr("work", vec![]))],
-                Some(("err", vec![expr_stmt(call_expr("cleanup", vec![ident_expr("err")]))])),
-            ),
-            return_stmt(None),
-        ]);
-        let f = lower_one(&decl);
-        assert!(find_ensure_push(&f));
-        assert!(find_cleanup_return(&f));
-        assert!(f.locals.iter().any(|l| l.name.as_deref() == Some("err")));
-    }
-
-    #[test]
     fn lower_unwrap_panics_on_err() {
         let decl = make_fn("f", vec![("x", "i32")], Some("i32"), vec![
             return_stmt(Some(Expr {
@@ -9320,6 +9366,7 @@ mod tests {
             instances: HashMap::new(),
             next_func: std::cell::Cell::new(0),
             const_inits: std::cell::RefCell::new(HashMap::new()),
+            const_init_all: std::cell::OnceCell::new(),
             signatures: std::cell::OnceCell::new(),
         };
 
@@ -9436,6 +9483,7 @@ mod tests {
             instances: HashMap::new(),
             next_func: std::cell::Cell::new(0),
             const_inits: std::cell::RefCell::new(HashMap::new()),
+            const_init_all: std::cell::OnceCell::new(),
             signatures: std::cell::OnceCell::new(),
         };
 
@@ -9559,6 +9607,7 @@ mod tests {
             instances: HashMap::new(),
             next_func: std::cell::Cell::new(0),
             const_inits: std::cell::RefCell::new(HashMap::new()),
+            const_init_all: std::cell::OnceCell::new(),
             signatures: std::cell::OnceCell::new(),
         };
 

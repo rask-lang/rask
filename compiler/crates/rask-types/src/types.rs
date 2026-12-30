@@ -202,6 +202,9 @@ pub enum Type {
     Var(TypeVarId),
     /// Raw pointer type (*T)
     RawPtr(Box<Type>),
+    /// `[T]`: a pointer to a run of elements someone else owns, and their
+    /// count (type.arrays/AR3).
+    ArrayView(Box<Type>),
     /// A length standing where a type argument goes: what `comptime N: usize`
     /// is bound to at a call. `total([1, 2, 3])` binds `N` to `Len(3)`, and
     /// `[i64; N]` read at that binding is `[i64; 3]`.
@@ -333,7 +336,7 @@ impl Type {
         }
         match self {
             Type::Result { ok, err } => ok.contains(pred) || err.contains(pred),
-            Type::RawPtr(inner) | Type::Heap(inner) => inner.contains(pred),
+            Type::RawPtr(inner) | Type::Heap(inner) | Type::ArrayView(inner) => inner.contains(pred),
             Type::Array { elem, len } => {
                 elem.contains(pred) || matches!(len, ArrayLen::Of(t) if t.contains(pred))
             }
@@ -475,6 +478,7 @@ impl Type {
             Type::Result { ok, err } => {
                 ok.mentions_type_param(is_param) || err.mentions_type_param(is_param)
             }
+            Type::ArrayView(elem) => elem.mentions_type_param(is_param),
             _ => false,
         }
     }
@@ -564,6 +568,7 @@ impl Type {
             },
             Type::Union(members) => TypeExpr::Union(members.iter().map(w).collect()),
             Type::RawPtr(inner) => TypeExpr::RawPtr(Box::new(w(inner))),
+            Type::ArrayView(elem) => TypeExpr::ArrayView(Box::new(w(elem))),
             Type::InterfaceObject { decl: Some(id), args, .. } => TypeExpr::Any(Box::new(TypeExpr::Declared {
                 id: id.0,
                 name: name_of(*id),
@@ -661,6 +666,7 @@ impl fmt::Display for Type {
             // `*(u8?)`: written bare, the `?` would be the pointer's.
             Type::RawPtr(inner) if matches!(**inner, Type::Result { .. }) => write!(f, "*({})", inner),
             Type::RawPtr(inner) => write!(f, "*{}", inner),
+            Type::ArrayView(elem) => write!(f, "[{}]", elem),
             Type::SimdVector { elem, lanes: ArrayLen::Known(n) } if elem.is_simd_lane() => write!(f, "{}x{}", elem, n),
             Type::SimdVector { elem, lanes } => write!(f, "Lanes<{}, {}>", elem, lanes),
             Type::InterfaceObject { interface_name, args, .. } => {

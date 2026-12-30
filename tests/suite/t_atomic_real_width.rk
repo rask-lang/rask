@@ -56,3 +56,23 @@ test "a small struct payload" {
     assert got.a == 7
     assert got.b == 9
 }
+
+// A bool's fetches are logical: the cell stays 0 or 1. Nand used to
+// complement the whole byte, so `true` nand `true` stored 0xFE, which read
+// as true while `!` of it was also true (#3051).
+test "a bool's fetches keep it a bool" {
+    let b: Atomic<bool> = Atomic.new(true)
+    assert b.fetch_nand(true) == true
+    let now = b.load()
+    assert now == false
+    assert !now
+    assert b.fetch_nand(true) == false
+    assert b.load() == true
+    assert b.fetch_nand(false) == true
+    assert b.load() == true
+    assert b.fetch_xor(true) == true
+    assert b.load() == false
+    assert b.fetch_or(true) == false
+    assert b.fetch_and(false) == true
+    assert b.load() == false
+}

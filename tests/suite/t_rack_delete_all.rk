@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `rack.delete_all` deletes two held links that may name one node
+// (mem.racks/RK25, #2730).
+//
+//     r.delete(a)
+//     r.delete(b)     // E0328: `b` may name the node `a` named
+//
+// A second `delete` can't be checked: `a == b` would free the node twice.
+// `delete_all([a, b])` deletes each node once, and nulls every edge into
+// the ones it deletes, as `delete` does.
+import memory.Rack
+import memory.Link
+
+struct Ent {
+    name: string
+    next: Link<Ent>?
+}
+
+func hit(deleting r: Rack<Ent>, a: Link<Ent>, b: Link<Ent>) {
+    r.delete_all([a, b])
+}
+
+test "two different nodes both go" {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(name: "a", next: none))
+    let b = r.insert(Ent(name: "b", next: none))
+    r.insert(Ent(name: "c", next: none))
+    hit(deleting r, a, b)
+    assert r.len() == 1
+    for n in r.nodes() {
+        assert n.name == "c"
+    }
+}
+
+test "one node named twice is deleted once" {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(name: "a", next: none))
+    r.insert(Ent(name: "b", next: a))
+    hit(deleting r, a, a)
+    assert r.len() == 1
+    for n in r.nodes() {
+        assert n.name == "b"
+        assert n.next is none
+    }
+}
+
+test "every node at once" {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(name: "a", next: none))
+    r.insert(Ent(name: "b", next: a))
+    r.insert(Ent(name: "c", next: a))
+    r.delete_all(r.nodes())
+    assert r.is_empty()
+}
+
+test "an empty list deletes nothing" {
+    mut r: Rack<Ent> = Rack.new()
+    r.insert(Ent(name: "a", next: none))
+    r.delete_all(Vec.new())
+    assert r.len() == 1
+}

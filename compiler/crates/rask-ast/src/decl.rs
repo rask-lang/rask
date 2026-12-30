@@ -300,6 +300,7 @@ impl FnDecl {
             stages_elements: has("stages_elements"),
             moves_out: has("moves_out"),
             places_node: has("places_node"),
+            finds_node: has("finds_node"),
             crosses_task: has("crosses_task"),
             eager_callback: has("eager_callback"),
             deferred_callback: has("deferred_callback"),
@@ -365,6 +366,10 @@ pub struct DeclaredEffects {
     /// `Staged.insert`). The call carries the node type's layout with it: its
     /// size, where its links are and what it owns.
     pub places_node: bool,
+    /// Hands back a link to a node already in its receiver
+    /// (`Rack.corresponding`). The link points into that rack, so only
+    /// what happens to that rack can kill it.
+    pub finds_node: bool,
     /// Hands what it is given to whatever task holds the other end
     /// (`Sender.send`). A rack in it leaves no link to its nodes behind
     /// (mem.racks/RK24): the channel cuts it as it takes it, and the caller's
@@ -436,6 +441,7 @@ impl DeclaredEffects {
         stages_elements: false,
         moves_out: false,
         places_node: false,
+        finds_node: false,
         crosses_task: false,
         eager_callback: false,
         deferred_callback: false,

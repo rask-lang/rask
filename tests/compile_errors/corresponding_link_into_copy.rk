@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A link from `copy.corresponding(a)` points into `copy`. A delete from
+// `copy` can free its node; a delete from the original rack can't (#3036).
+
+import memory.Rack
+
+struct Kid {
+    y: i64
+}
+
+func delete_from_original_is_fine() -> i64? {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    let copy = r.snapshot()
+    let a2 = try copy.corresponding(a)
+    r.delete(b)
+    return a2.y
+}
+
+func delete_from_copy_kills_it() -> i64? {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut copy = r.snapshot()
+    let a2 = try copy.corresponding(a)
+    let b2 = try copy.corresponding(b)
+    copy.delete(b2)
+    return a2.y                     // ERROR: may name a deleted node [E0328]
+}
+
+func main() {}

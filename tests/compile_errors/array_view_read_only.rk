@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: writing through a `[T]` (E1023, E1024, type.arrays/AR6).
+//
+// A `[T]` cut with `v[a..b]`, bound with `let` or passed plainly reads the
+// elements where they sit; it can't write them. A `take` `[T]` parameter would
+// own elements a view never owns. The fix: write through the Vec, or take a
+// `mutate` `[T]` parameter.
+
+func zero_first(s: [i64]) {
+    // ERROR: this writes through a `[T]`, which is read-only [E1023]
+    s[0] = 7
+}
+
+func bump_all(v: Vec<i64>) {
+    // ERROR: `for mutate` over a `[T]`, which is read-only [E1023]
+    for mutate x in v[..2] {
+        x += 1
+    }
+}
+
+// ERROR: a `take` parameter can't be a `[T]` [E1024]
+func eat(take s: [i64]) {
+    println(s.len())
+}
+
+struct Cell {
+    n: i64
+}
+
+// A `mut` binding of a view can be rebound, but still not written through.
+func rebound_still_read_only(v: Vec<Vec<i64>>) {
+    mut vs = v[..]
+    // ERROR: this writes through a `[T]`, which is read-only [E1023]
+    vs[0].push(9)
+}
+
+func with_over_view(c: Vec<Cell>) {
+    mut cs = c[..]
+    // ERROR: `with` over an element of a `[T]`, which is read-only [E1023]
+    with cs[0] as e {
+        e.n = 7
+    }
+}
+
+func copied_still_read_only(xs: [i64]) {
+    mut r = xs
+    // ERROR: a `mut` copy of a read-only `[T]` is read-only too [E1023]
+    fill(mutate r)
+}
+
+func fill(mutate xs: [i64]) {
+    xs[0] = 99
+}
+
+// THE FIX: write through the Vec.
+func the_fix(mutate v: Vec<i64>) {
+    v[0] = 7
+    for mutate x in v {
+        x += 1
+    }
+}
+
+func main() {
+    mut v: Vec<i64> = [1, 2, 3]
+    zero_first(v)
+    bump_all(v)
+    eat(v)
+    rebound_still_read_only(Vec.from([Vec.from([1])]))
+    with_over_view(Vec.from([Cell(n: 1)]))
+    copied_still_read_only(v)
+    the_fix(mutate v)
+}

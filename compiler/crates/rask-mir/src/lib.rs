@@ -51,6 +51,7 @@ pub mod bitfields;
 pub mod link_holders;
 pub mod lower;
 mod const_free;
+mod const_init;
 mod callee_keeps;
 pub mod frees;
 pub mod own_names;
@@ -66,6 +67,7 @@ pub fn expect_text_site(call: rask_ast::Span) -> i64 {
 }
 pub use closures::optimize_all_closures;
 pub use const_free::{add_const_free, CONST_FREE_FN};
+pub use const_init::build_const_init_all;
 
 /// The runtime call lowering makes to ask whether a resource was consumed on
 /// the path just taken. The drop pass finds the flag by this symbol.
@@ -73,7 +75,7 @@ pub const RESOURCE_IS_CONSUMED: &str = "rask_resource_is_consumed";
 pub use transform::clone_elision::elide_clones;
 pub use transform::string_append::optimize_string_concat;
 pub use transform::pass::{MirPass, PassManager, PipelineResult};
-pub use function::{BlockId, SeqBody, BorrowedCapture, BorrowingTask, CarryingTask, ChainBinding, FieldDebt, OwedPayload, ElementLoss, LossHolder, FreedBy, HandleCopy, CopiedKind, InstanceOf, LentReplacement, PlainTake, DeclaredParam, DropPosition, DroppedPart, MixedJoin, FieldMove, HandDrop, InlinedParam, Hold, HoldForm, LentEntry, LinearWrite, Through, LoopItem, MirBlock, Part, View, ViewKind, WithValue, MirFunction, MirLocal, Position, Scope, StmtWindow, BoxRefused, RefusedBox, TaskBoundVar, Owed, WindowKind};
+pub use function::{BlockId, SeqBody, BorrowedCapture, BorrowingTask, CarryingTask, ChainBinding, FieldDebt, OwedPayload, ElementLoss, LossHolder, FreedBy, HandleCopy, CopiedKind, InstanceOf, LentReplacement, PlainTake, DeclaredParam, DropPosition, DroppedPart, MixedJoin, FieldMove, HandDrop, InlinedParam, Hold, HoldForm, LentEntry, LinearWrite, Through, LoopItem, MirBlock, Part, View, ViewKind, WithValue, MirFunction, MirLocal, Locals, Position, Scope, StmtWindow, BoxRefused, RefusedBox, TaskBoundVar, Owed, WindowKind};
 
 pub use transform::inline::{InlineRegion, InlineSites};
 pub use operand::{BinOp, Callee, FieldAccess, FuncId, FunctionRef, LocalId, MirConst, MirOperand, MirRValue, NodesGone, UnaryOp};

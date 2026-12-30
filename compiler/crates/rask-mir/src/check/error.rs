@@ -33,8 +33,9 @@ pub enum MoveReason {
     /// A `Link<T>` killed by a delete that named no node: `clear`, or a call
     /// to something declared `deleting`. Its node may well be alive, but which
     /// nodes went can't be known from here, so every local link into the rack
-    /// is dead (mem.parameters/PM9).
-    LinkRevoked,
+    /// is dead (mem.parameters/PM9). Set when the use is itself a second
+    /// delete, which `delete_all` replaces (mem.racks/RK25).
+    LinkRevoked(Option<crate::check::RevokedBy>),
     /// A `Link<T>` into a rack that moved to another task. The node lives
     /// on over there, but this side can't reach it any more.
     LinkRackLeft,
@@ -46,6 +47,7 @@ pub enum MoveReason {
     /// A `Link<T>` into a rack moved into a container, which then freed an
     /// element taken out at an index or key that may be the rack's.
     LinkElementFreed,
+    LinkOwnerDeleted,
     /// A `Link<T>` moved into another name the ordinary way. Nothing was deleted —
     /// links are affine among locals so that two names for one node can't drift
     /// apart, and this is that rule firing, not a use after free.
@@ -58,7 +60,7 @@ pub enum MoveReason {
 impl MoveReason {
     /// The value is a `Link<T>` that died without moving: E0328, not E0300.
     pub fn ends_link(&self) -> bool {
-        matches!(self, Self::LinkDeleted | Self::LinkRevoked | Self::LinkRackLeft | Self::LinkRackFreed | Self::LinkRackOutOfScope | Self::LinkElementFreed)
+        matches!(self, Self::LinkDeleted | Self::LinkRevoked(_) | Self::LinkRackLeft | Self::LinkRackFreed | Self::LinkRackOutOfScope | Self::LinkElementFreed | Self::LinkOwnerDeleted)
     }
 }
 
@@ -402,6 +404,8 @@ pub enum OwnershipErrorKind {
     /// with the other side and writes through a link or a rack, or stores a link.
     SharedGraphWrite {
         what: String,
+        /// The code beside the task frees the rack.
+        freed: bool,
     },
 
     /// mem.racks/RK20: a function a `Staged` buffer keeps captured a link or a
@@ -751,6 +755,8 @@ pub enum OwnershipErrorKind {
         pointee: String,
         loss: PointerLoss,
         lost_at: Span,
+        /// A `[T]`'s pointer, not one the program took (type.arrays/AR5).
+        view: bool,
     },
 
     /// mem.unsafe/PT2: a pointer into this frame going somewhere that
@@ -758,6 +764,8 @@ pub enum OwnershipErrorKind {
     PointerEscapes {
         pointee: String,
         into: PointerSink,
+        /// A `[T]`'s pointer, not one the program took (type.arrays/AR4).
+        view: bool,
     },
 
     /// mem.unsafe/PT4: a write through a pointer into something a `with` or
@@ -772,6 +780,15 @@ pub enum OwnershipErrorKind {
     /// pointer to a variable that holds a live one.
     InitOverLive {
         pointee: String,
+    },
+
+    /// arrays/AR8: a call writes an array through a `mutate` argument while
+    /// another argument views it from inside a struct or tuple, or a closure
+    /// argument may change it.
+    ArgReadsWritten {
+        written: String,
+        reader: Option<String>,
+        closure: bool,
     },
 
     /// LP14: structural mutation during `for mutate`
@@ -806,6 +823,7 @@ pub enum OwnershipErrorKind {
         name: String,
         points_at: Option<String>,
         via: ClosureEscape,
+        limiter: Limiter,
     },
 
     /// MC1 / S5: `changed` written, resized or lent `mutate` while `holder`,
@@ -1050,6 +1068,8 @@ pub enum KeptWhole {
     /// What a `Heap` holds, a value that has to be consumed: `ty` names it.
     /// Nothing takes it back out of the box (mem.heap), so it can't be used up.
     HeapResource { ty: String },
+    /// A node a link reaches: the rack owns it for its whole life.
+    Node,
     /// Anything else this frame doesn't own outright.
     Other,
 }
@@ -1066,6 +1086,8 @@ pub enum PointerLoss {
     Replaced,
     /// Its block ended.
     OutOfScope,
+    /// Its elements were written under a `[T]` (type.arrays/AR5).
+    Written,
 }
 
 /// Where a pointer into this frame was going (mem.unsafe/PT2).
@@ -1078,6 +1100,8 @@ pub enum PointerSink {
     Place(String),
     /// Into a task, as this capture.
     Task(String),
+    /// To another task, through a channel.
+    Sent,
 }
 
 /// How a link escapes its rack's scope. Drives the E0379 copy.
@@ -1151,4 +1175,19 @@ pub enum ClosureEscape {
     /// Stored in a `mutate` parameter: the caller's variable, which outlives
     /// the call.
     Caller,
+    /// Carried by a task whose handle leaves its block, or sent on a channel:
+    /// another task may run it after this frame is gone (CV3, conc.async/S5).
+    Task,
+}
+
+/// What the variable limiting a closure is to this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Limiter {
+    /// One of its own, freed by it.
+    Own,
+    /// A parameter lent for the call.
+    Lent,
+    /// A closure parameter lent for the call: the value is its clone, which
+    /// points wherever it does, maybe into the caller's frame (CV2).
+    LentClosure,
 }

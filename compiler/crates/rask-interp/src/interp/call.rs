@@ -182,7 +182,7 @@ impl Interpreter {
             // borrows share the caller's storage by design. A `take` copies too:
             // a moved value's source is dead, but a copyable one's caller still
             // has it, and `p.x = 50` reached the caller's `b` (#1757).
-            let arg = if param.is_mutate || (param.name == "self" && !param.is_take) {
+            let arg = if param.is_mutate || (param.name == "self" && !self.param_is_take(func, param)) {
                 arg
             } else {
                 arg.copy_on_bind()
@@ -417,7 +417,7 @@ impl Interpreter {
         let mut first_panic: Option<RuntimeDiagnostic> = None;
         for scheduled in ensures.iter().rev() {
             let ensure_stmt = scheduled.stmt;
-            if let StmtKind::Ensure { body, else_handler } = &ensure_stmt.kind {
+            if let StmtKind::Ensure { body, catch_handler } = &ensure_stmt.kind {
                 if self.cancelled_ensures.contains(&ensure_stmt.id) {
                     continue;
                 }
@@ -438,7 +438,7 @@ impl Interpreter {
                         if let Value::Enum { name, variant, fields, .. } = &value {
                             if name == "Result" && variant == "Err" {
                                 let err_val = fields.first().cloned().unwrap_or(Value::Unit);
-                                self.handle_ensure_error(err_val, else_handler);
+                                self.handle_ensure_error(err_val, catch_handler);
                             }
                         }
                     }
@@ -463,7 +463,7 @@ impl Interpreter {
                     }
                     Err(diag) if matches!(&diag.error, RuntimeError::TryError(_)) => {
                         if let RuntimeError::TryError(val) = diag.error {
-                            self.handle_ensure_error(val, else_handler);
+                            self.handle_ensure_error(val, catch_handler);
                         }
                     }
                     // Anything else is the interpreter failing, not the
@@ -480,15 +480,21 @@ impl Interpreter {
         first_panic
     }
 
-    /// Report a panic that fired during unwind and was contained (E3). The first
-    /// panic remains the task's panic; this one goes to stderr and continues.
     /// Is this parameter `mutate`? Written, or a bare `self` the checker
     /// inferred as `mutate` (GC9), which binds the same way.
     fn param_is_mutate(&self, func: &FnDecl, param: &rask_ast::decl::Param) -> bool {
         param.is_mutate
-            || (param.name == "self" && !param.is_take && self.mutate_self_fns.contains(&func.id))
+            || (param.name == "self" && !self.param_is_take(func, param) && self.mutate_self_fns.contains(&func.id))
     }
 
+    /// Is this parameter `take`? Written, or a bare `self` the checker
+    /// inferred as `take` (GC9).
+    pub(crate) fn param_is_take(&self, func: &FnDecl, param: &rask_ast::decl::Param) -> bool {
+        param.is_take || (param.name == "self" && self.take_self_fns.contains(&func.id))
+    }
+
+    /// Report a panic that fired during unwind and was contained (E3). The first
+    /// panic remains the task's panic; this one goes to stderr and continues.
     fn report_secondary_panic(&self, diag: &RuntimeDiagnostic) {
         let msg = match &diag.error {
             RuntimeError::Panic(m) => m.clone(),
@@ -548,8 +554,8 @@ impl Interpreter {
         }
     }
 
-    fn handle_ensure_error(&mut self, error_value: Value, else_handler: &Option<(String, Vec<Stmt>)>) {
-        if let Some((name, handler)) = else_handler {
+    fn handle_ensure_error(&mut self, error_value: Value, catch_handler: &Option<(String, Vec<Stmt>)>) {
+        if let Some((name, handler)) = catch_handler {
             self.env.push_scope();
             self.env.define(name.clone(), error_value);
             let _ = self.exec_ensure_body(handler);

@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual GC18: a generic function with an untyped parameter is copied
+// per call, and the copy is checked with `T` meaning the call's type. When
+// it was checked once, `xs.push(a)` made `xs` a `Vec<T>` with `T` the
+// function's own parameter, and a caller's `Vec<i64>` couldn't meet it:
+// "expected `i64`, found `T`" (#2961).
+
+func put<T>(take a: T, mutate xs) {
+    xs.push(a)
+}
+
+// The reverse: the written `Vec<T>` settles `T`, and the closure's type
+// comes from the call.
+func each<T>(xs: Vec<T>, f) {
+    for x in xs {
+        f(x)
+    }
+}
+
+// A bound still holds in the copy.
+func biggest<T: Comparable>(a: T, b) -> T {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+// Called from a generic caller, the copy is generic over the caller's `U`.
+func relay<U>(take u: U, mutate ys: Vec<U>) {
+    put(u, mutate ys)
+}
+
+// A written type argument is the only source of `T` (#3039 review).
+func mk<T>(n) -> Vec<T> {
+    mut v: Vec<T> = Vec.new()
+    return v
+}
+
+// A caller's names that the callee also uses: inside the copy the
+// callee's `T` is the `i64`, the caller's is the caller's own (#3039
+// review: both were one name, and the copy ran with the wrong types).
+func second<T, U>(take a: T, take b: U, k) -> U {
+    let _q = k
+    return b
+}
+
+func relay_same<T>(take b: T) -> T {
+    return second(7, b, 1)
+}
+
+func put2<T, U>(take a: T, take b: U, mutate xs, mutate ys) {
+    xs.push(a)
+    ys.push(b)
+}
+
+func relay_swapped<U, T>(take a: U, take b: T, mutate xs: Vec<U>, mutate ys: Vec<T>) {
+    put2(a, b, mutate xs, mutate ys)
+}
+
+// Both leave out their return, and the copy's `T` is the caller's renamed:
+// the call's type came back as the copy's `T1`, and `wrap_caller("abc")`
+// printed the string's bytes as a number (#3136 review).
+func wrap_both<T>(take a: T, k) {
+    mut out: Vec<T> = Vec.new()
+    out.push(a)
+    let _q = k
+    return out
+}
+
+func wrap_caller<T>(take t: T) {
+    return wrap_both(t, 0)
+}
+
+// A length-generic caller of a length-generic copy: the copy needs the
+// caller's `N` and its own (#3136 review: lowering panicked).
+func len_plus<comptime N: usize>(a: [i64; N], x) -> usize {
+    return N + x
+}
+
+func len_outer<comptime N: usize>(a: [i64; N]) -> usize {
+    return len_plus(a, 100)
+}
+
+// A written `comptime` value from a caller generic over a type.
+func tagged<comptime N: i64>(take x) -> i64 {
+    let _x = x
+    return N
+}
+
+func tag_outer<M>(take n: M) -> i64 {
+    return tagged<3>(n)
+}
+
+// A `comptime` value stays a parameter of every copy (#3039 review).
+func rep<comptime N: i64>(x) -> i64 {
+    return N + x
+}
+
+test "the untyped parameter meets the call's T" {
+    mut v: Vec<i64> = Vec.new()
+    put(7, mutate v)
+    put(8, mutate v)
+    assert v[0] + v[1] == 15
+    mut s: Vec<string> = Vec.new()
+    put("x", mutate s)
+    put<string>("y", mutate s)
+    assert s.len() == 2
+    assert s[1] == "y"
+}
+
+test "a closure parameter next to a written Vec<T>" {
+    mut total = 0
+    each(Vec.from([1, 2, 3]), |n| total += n)
+    assert total == 6
+    mut joined = ""
+    each(Vec.from(["a", "b"]), |w| joined = "{joined}{w}")
+    assert joined == "ab"
+}
+
+test "bounds hold in each copy" {
+    assert biggest(3, 4) == 4
+    assert biggest("b", "a") == "b"
+}
+
+test "a generic caller passes its own type parameter" {
+    mut v: Vec<i64> = Vec.new()
+    relay(9, mutate v)
+    mut s: Vec<string> = Vec.new()
+    relay("z", mutate s)
+    assert v[0] == 9
+    assert s[0] == "z"
+}
+
+test "a written type argument reaches the copy" {
+    let v = mk<i64>(3)
+    assert v.len() == 0
+}
+
+test "a caller's T beside the callee's T" {
+    assert relay_same("str") == "str"
+    assert relay_same(2.5) == 2.5
+    mut xs: Vec<i64> = Vec.new()
+    mut ys: Vec<string> = Vec.new()
+    relay_swapped(5, "s", mutate xs, mutate ys)
+    assert xs[0] == 5
+    assert ys[0] == "s"
+}
+
+test "a comptime value in a copy" {
+    assert rep<3>(4) == 7
+    assert rep<5>(4) == 9
+}
+
+test "a renamed caller T in a left-out return" {
+    let s = wrap_caller("abc")
+    assert s[0] == "abc"
+    let f = wrap_caller(2.5)
+    assert f[0] == 2.5
+}
+
+test "a length-generic caller" {
+    let a3: [i64; 3] = [1, 2, 3]
+    let a5: [i64; 5] = [1, 2, 3, 4, 5]
+    assert len_outer(a3) == 103
+    assert len_outer(a5) == 105
+}
+
+test "a written comptime value from a generic caller" {
+    assert tag_outer("s") == 3
+    assert tag_outer(1.5) == 3
+}

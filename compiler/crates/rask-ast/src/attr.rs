@@ -213,6 +213,8 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer, &[Site])] = &[
     // The last argument is a node going into a rack's storage, so the call
     // carries the node type's layout (mem.racks)
     ("places_node", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    // Hands back a link to a node already in its receiver (`corresponding`)
+    ("finds_node", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // What it is given goes to another task (mem.racks/RK24)
     ("crosses_task", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // The C call's arguments in order, when it takes facts about a type
@@ -236,8 +238,9 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer, &[Site])] = &[
     ("releases", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // Stdlib declarations: a one-word value the runtime owns the storage of
     ("handle", ArgForm::Exprs, Writer::Stdlib, STRUCT),
-    // Stdlib declarations: a value the runtime holds as this scalar, with no
-    // fields for the compiler to lay out (`Duration` is an `i64` of nanoseconds)
+    // Stdlib declarations: a value the runtime holds as this integer, with no
+    // fields for the compiler to lay out (`Duration` is a `u64` of nanoseconds),
+    // whose `@builtin` operators wrap
     ("runtime_scalar", ArgForm::Exprs, Writer::Stdlib, STRUCT),
     // Stdlib declarations: one the compiler needs by identity (`LangItem`)
     ("lang", ArgForm::Exprs, Writer::Stdlib, TYPE),

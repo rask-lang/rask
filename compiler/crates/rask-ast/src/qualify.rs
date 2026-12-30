@@ -312,9 +312,9 @@ fn bound_by_statements(decl: &Decl, out: &mut HashSet<String>) {
                     body(b, out);
                 }
                 StmtKind::Comptime(b) => body(b, out),
-                StmtKind::Ensure { body: b, else_handler } => {
+                StmtKind::Ensure { body: b, catch_handler } => {
                     body(b, out);
-                    if let Some((param, handler)) = else_handler {
+                    if let Some((param, handler)) = catch_handler {
                         out.insert(param.clone());
                         body(handler, out);
                     }

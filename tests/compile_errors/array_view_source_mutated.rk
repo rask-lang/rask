@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a `[T]` used after its array was handed to a `mutate`
+// parameter or changed in place by a method (E1021, type.arrays/AR5).
+//
+// A `[T]` reads the elements where they sit. A callee given the array (or one
+// of its elements) as `mutate` may write it, grow it or sort it, so the view
+// may no longer read what it did.
+
+func grow(mutate v: Vec<i64>) {
+    v.push(4)
+}
+
+func zero(mutate a: [i64; 3]) {
+    a[0] = 0
+}
+
+struct Cell {
+    n: i64
+}
+
+func bump(mutate c: Cell) {
+    c.n += 100
+}
+
+func fill(mutate xs: [i64]) {
+    xs[0] = 7
+}
+
+// A writable `[T]` handed in writes the run it was cut from (AR6).
+func part_given_as_mutate() {
+    mut v = Vec.from([1, 2, 3, 4])
+    let s = v[..2]
+    fill(mutate v[2..])
+    // ERROR: `s` views part of `v`, which was written before `s` was done [E1021]
+    println(s[0])
+}
+
+// A read-only cut of a writable parameter ends when the parameter is written.
+func read_cut_of_writable(mutate xs: [i64]) {
+    let r = xs[..1]
+    fill(mutate xs)
+    // ERROR: `r` views part of `xs`, which was written before `r` was done [E1021]
+    println(r[0])
+}
+
+func inner_grown() {
+    mut vv: Vec<Vec<i64>> = Vec.new()
+    vv.push(Vec.from([1, 2, 3]))
+    let s = vv[0][..]
+    grow(mutate vv[0])
+    // ERROR: `s` views part of `vv`, which changed before `s` was done [E1021]
+    println(s[0])
+}
+
+func fixed_given_as_mutate() {
+    mut a: [i64; 3] = [1, 2, 3]
+    let s = a[..]
+    zero(mutate a)
+    // ERROR: `s` views part of `a`, which was written before `s` was done [E1021]
+    println(s[0])
+}
+
+func fixed_sorted() {
+    mut a: [i64; 3] = [3, 2, 1]
+    let s = a[..]
+    a.sort()
+    // ERROR: `s` views part of `a`, which was written before `s` was done [E1021]
+    println(s[0])
+}
+
+func element_given_as_mutate() {
+    mut v = Vec.from([Cell(n: 1), Cell(n: 2)])
+    let s = v[..]
+    bump(mutate v[0])
+    // ERROR: `s` views part of `v`, which was written before `s` was done [E1021]
+    println(s[0].n)
+}
+
+// THE FIX: finish with the view before the call.
+func the_fix() {
+    mut a: [i64; 3] = [3, 2, 1]
+    let s = a[..]
+    println(s[0])
+    a.sort()
+    zero(mutate a)
+}
+
+func main() {
+    inner_grown()
+    fixed_given_as_mutate()
+    fixed_sorted()
+    element_given_as_mutate()
+    part_given_as_mutate()
+    mut w = Vec.from([1, 2])
+    read_cut_of_writable(mutate w)
+    the_fix()
+}

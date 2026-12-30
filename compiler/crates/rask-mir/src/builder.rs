@@ -2,7 +2,7 @@
 
 //! BlockBuilder - helper for CFG construction during lowering.
 
-use crate::{BlockId, LocalId, MirBlock, MirFunction, MirLocal, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, MirType};
+use crate::{BlockId, LocalId, MirBlock, Locals, MirFunction, MirLocal, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, MirType};
 use rask_ast::Span;
 
 pub struct BlockBuilder {
@@ -15,6 +15,9 @@ pub struct BlockBuilder {
     /// Answers built from an element where its collection keeps it, with no
     /// viewing call to say so: a pick over a fixed array or an `enumerate`.
     lent_answers: std::collections::HashSet<LocalId>,
+    /// Values a read took out of a borrowed name's slot (`a` of `with v[0] as
+    /// a`, read by address): still the borrowed name's value, not a new one.
+    lent_takes: std::collections::HashSet<LocalId>,
     /// As a sequence loop's body, `SeqBody::lenders`, for a body nested in
     /// this one to ask.
     seq_lenders: Vec<(LocalId, crate::check::Lender)>,
@@ -59,6 +62,8 @@ impl BlockBuilder {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             field_addrs: Default::default(),
+            array_views: Default::default(),
+            writable_views: Default::default(),
             parts: Default::default(),
             frees: Default::default(),
             hand_drops: Default::default(),
@@ -66,6 +71,7 @@ impl BlockBuilder {
             mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
+            handle_temps: Default::default(),
             branch_results: Default::default(),
             held_joins: Default::default(),
             moving_parts: Default::default(),
@@ -84,6 +90,8 @@ impl BlockBuilder {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -94,7 +102,7 @@ impl BlockBuilder {
             lends_from: None,
             params: Vec::new(),
             ret_ty,
-            locals: Vec::new(),
+            locals: Locals::new(),
             blocks: vec![MirBlock {
                 id: entry_block,
                 statements: Vec::new(),
@@ -117,6 +125,7 @@ impl BlockBuilder {
             next_block_id: 1,
             current_span: Span::new(0, 0),
             lent_answers: Default::default(),
+            lent_takes: Default::default(),
             seq_lenders: Vec::new(),
             own_copies: Default::default(),
             open_holds: Vec::new(),
@@ -261,9 +270,7 @@ impl BlockBuilder {
     /// Give an existing local a name. Used when a binding takes over a temp
     /// rather than copying out of it, so the dump still shows the source name.
     pub fn name_local(&mut self, id: LocalId, name: String) {
-        if let Some(local) = self.function.locals.iter_mut().find(|l| l.id == id) {
-            local.name = Some(name);
-        }
+        self.function.locals.set_name(id, Some(name));
         self.note_scope(id);
     }
 
@@ -313,9 +320,7 @@ impl BlockBuilder {
         for d in self.function.field_debts.iter_mut().filter(|d| d.owner == from) {
             d.owner = to;
         }
-        if let Some(l) = self.function.locals.iter_mut().find(|l| l.id == from) {
-            l.name = None;
-        }
+        self.function.locals.set_name(from, None);
         self.function.local_scopes.remove(&from);
     }
 
@@ -384,6 +389,10 @@ impl BlockBuilder {
         self.function.taking_temps.insert(local);
     }
 
+    pub fn note_handle_temp(&mut self, local: LocalId) {
+        self.function.handle_temps.insert(local);
+    }
+
     pub fn note_branch_result(&mut self, local: LocalId) {
         self.function.branch_results.insert(local);
     }
@@ -418,10 +427,13 @@ impl BlockBuilder {
                 {
                     return Some(None);
                 }
-                // A borrowed name (a parameter, a loop item, a `with` alias)
-                // is no new value: this join only ever borrows, which the
-                // move check judges by the name.
-                crate::MirRValue::Use(crate::MirOperand::Local(v)) if self.lent(*v) => return None,
+                // A borrowed name (a parameter, a loop item, a `with` alias),
+                // or the value a read took out of one's slot, is no new
+                // value: this join only ever borrows, which the move check
+                // judges by the name.
+                crate::MirRValue::Use(crate::MirOperand::Local(v)) if self.lent(*v) || self.lent_takes.contains(v) => {
+                    return None
+                }
                 crate::MirRValue::Use(crate::MirOperand::Local(v)) => {
                     self.view(*v).filter(|w| w.held_where_read()).or_else(|| self.held_join_view(*v, &live))
                 }
@@ -483,6 +495,17 @@ impl BlockBuilder {
         self.function.views.insert(local, view);
     }
 
+    /// `local` holds a `[T]`.
+    pub fn note_array_view(&mut self, local: LocalId, source: Option<LocalId>) {
+        let at = self.function.array_views.entry(local).or_default();
+        *at = at.or(source);
+    }
+
+    /// `local` is a `[T]` a `with` binds, which writes its source's elements.
+    pub fn note_writable_view(&mut self, local: LocalId) {
+        self.function.writable_views.insert(local);
+    }
+
     /// The function's declaration says its result points into parameter `i`.
     pub fn note_lends_from(&mut self, i: usize) {
         self.function.lends_from = Some(i);
@@ -525,6 +548,13 @@ impl BlockBuilder {
     /// `local` holds an element where its collection keeps it.
     pub fn note_lent_answer(&mut self, local: LocalId) {
         self.lent_answers.insert(local);
+    }
+
+    /// `local` is the value a read took out of borrowed name `from`'s slot.
+    pub fn note_lent_take(&mut self, local: LocalId, from: LocalId) {
+        if self.lent(from) {
+            self.lent_takes.insert(local);
+        }
     }
 
     /// Does `local` read what one of the call's arguments still holds: made
@@ -574,6 +604,16 @@ impl BlockBuilder {
     /// `local` holds a `Local` box, or something with one inside.
     pub fn note_local_box(&mut self, local: LocalId) {
         self.function.local_boxes.insert(local);
+    }
+
+    /// `local`'s checked type holds a rack (`rack_locals`).
+    pub fn note_rack_local(&mut self, local: LocalId) {
+        self.function.rack_locals.insert(local);
+    }
+
+    /// `local`'s checked type is or holds a link or a rack (`graph_locals`).
+    pub fn note_graph_local(&mut self, local: LocalId) {
+        self.function.graph_locals.insert(local);
     }
 
     pub fn note_carrying_task(&mut self, closure: LocalId, at: rask_ast::Span, sources: Vec<(u32, LocalId)>) {
@@ -786,8 +826,7 @@ impl BlockBuilder {
 
     /// Look up the MIR type of a local by its ID.
     pub fn local_type(&self, id: LocalId) -> Option<MirType> {
-        self.function.locals.iter()
-            .find(|l| l.id == id)
+        self.function.locals.get(id)
             .map(|l| l.ty.clone())
     }
 
@@ -797,9 +836,7 @@ impl BlockBuilder {
     /// destination local before the body is lowered, but the body's type isn't
     /// known until after.
     pub fn set_local_type(&mut self, id: LocalId, ty: MirType) {
-        if let Some(local) = self.function.locals.iter_mut().find(|l| l.id == id) {
-            local.ty = ty;
-        }
+        self.function.locals.set_ty(id, ty);
     }
 
     /// Set the current source span. Subsequent push_stmt/terminate calls
@@ -957,18 +994,6 @@ impl BlockBuilder {
     /// A block's terminator, as written so far.
     pub fn block_terminator(&self, block: BlockId) -> MirTerminator {
         self.function.blocks[block.0 as usize].terminator.clone()
-    }
-
-    /// Get the destination local of the last Call statement in the current block.
-    /// Used to check the result of an ensure body's cleanup call.
-    pub fn last_call_dst(&self) -> Option<LocalId> {
-        let block = &self.function.blocks[self.current_block.0 as usize];
-        for stmt in block.statements.iter().rev() {
-            if let MirStmtKind::Call { dst, .. } = &stmt.kind {
-                return *dst;
-            }
-        }
-        None
     }
 
     /// Check if the current block still has the default Unreachable terminator.

@@ -535,7 +535,16 @@ impl TypeChecker {
             if subst.contains_key(name.as_str()) {
                 continue;
             }
-            let bound = written.next().unwrap_or_else(|| self.ctx.fresh_var());
+            let bound = match written.next() {
+                Some(arg) => match self.method_arg_kind(method_sig, name, &arg, span) {
+                    Some(err) => {
+                        self.errors.push(err);
+                        Type::Error
+                    }
+                    None => arg,
+                },
+                None => self.ctx.fresh_var(),
+            };
             subst.insert(name.as_str(), bound);
         }
         self.note_method_type_args(call_node, method_sig, span, &subst);
@@ -582,9 +591,17 @@ impl TypeChecker {
             }
         }
 
-        let ret_ty = self.project_method_type(method_sig, &method_sig.ret, &subst, span);
-        let ret_substituted = Self::substitute_type_params(&ret_ty, &subst);
-        let ret_substituted = self.freshen_free_type_params(&ret_substituted, &mut method_params);
+        // A return the checker infers sits behind a variable, and
+        // substitution matches names: applied first, as for a free function.
+        // Still open, the call waits for the body to settle it (#3027).
+        let declared_ret = self.ctx.apply(&method_sig.ret);
+        let ret_substituted = if matches!(declared_ret, Type::Var(_)) && !subst.is_empty() {
+            self.open_generic_return(declared_ret, &subst, span)
+        } else {
+            let ret_ty = self.project_method_type(method_sig, &declared_ret, &subst, span);
+            let ret_substituted = Self::substitute_type_params(&ret_ty, &subst);
+            self.freshen_free_type_params(&ret_substituted, &mut method_params)
+        };
         if self.settle_call_value(&ret_substituted, ret, call_node, span)? {
             progress = true;
         }
@@ -616,6 +633,27 @@ impl TypeChecker {
             }
         }
         self.unify(actual, ret, span)
+    }
+
+    /// A number written for a method's type parameter, `p.mk<4>()`, or a
+    /// type for its `comptime` length, `p.len<i64>()`. Bound as written,
+    /// lowering met a length where a value's type goes, or a type with no
+    /// length, and crashed (#3021).
+    fn method_arg_kind(&self, method_sig: &MethodSig, param: &str, arg: &Type, span: Span) -> Option<TypeError> {
+        let is_length = match arg {
+            Type::Len(_) => true,
+            Type::UnresolvedNamed(n) => self.is_length_param(n),
+            Type::Var(_) | Type::Error => return None,
+            _ => false,
+        };
+        let wants_length = method_sig.lengths.iter().any(|l| l == param);
+        (is_length != wants_length).then(|| TypeError::TypeArgKind {
+            name: method_sig.name.clone(),
+            param: param.to_string(),
+            wants_length,
+            found: self.fmt_ty(arg),
+            span,
+        })
     }
 
     fn note_method_type_args(
@@ -932,18 +970,24 @@ impl TypeChecker {
     }
 
     /// Put a method call off until its receiver settles, remembering the
-    /// generic scope it was written in (`deferred_method_scopes`).
+    /// generic scope it was written in.
     pub(super) fn defer_method(&mut self, constraint: TypeConstraint) {
         if let TypeConstraint::HasMethod { call_node: Some(node), .. } = &constraint {
-            if !self.types.type_param_scope.is_empty() && !self.deferred_method_scopes.contains_key(node) {
-                let scope = GenericScope {
-                    params: self.types.type_param_scope.clone(),
-                    bounds: self.current_type_param_bounds.clone(),
-                };
-                self.deferred_method_scopes.insert(*node, std::rc::Rc::new(scope));
-            }
+            self.remember_scope(*node);
         }
         self.deferred_methods.push(constraint);
+    }
+
+    /// Record the generic scope `node` was written in, for a retry that runs
+    /// after the checker has left it (`deferred_scopes`).
+    pub(super) fn remember_scope(&mut self, node: NodeId) {
+        if !self.types.type_param_scope.is_empty() && !self.deferred_scopes.contains_key(&node) {
+            let scope = GenericScope {
+                params: self.types.type_param_scope.clone(),
+                bounds: self.current_type_param_bounds.clone(),
+            };
+            self.deferred_scopes.insert(node, std::rc::Rc::new(scope));
+        }
     }
 
     /// Resolve a method call in the generic scope it was written in: a
@@ -962,8 +1006,8 @@ impl TypeChecker {
 
     /// Run `f` with the type parameters and bounds in scope where the call
     /// was written, if it was put off and the checker has left that scope.
-    fn in_written_scope<R>(&mut self, call_node: Option<NodeId>, f: impl FnOnce(&mut Self) -> R) -> R {
-        let Some(scope) = call_node.and_then(|n| self.deferred_method_scopes.get(&n)).cloned() else {
+    pub(super) fn in_written_scope<R>(&mut self, call_node: Option<NodeId>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(scope) = call_node.and_then(|n| self.deferred_scopes.get(&n)).cloned() else {
             return f(self);
         };
         let params = std::mem::replace(&mut self.types.type_param_scope, scope.params.clone());
@@ -1927,6 +1971,13 @@ impl TypeChecker {
             Type::Array { .. } => {
                 self.resolve_array_method(&ty, &method, &args, &ret, span, call_node)
             }
+            // AR11: a `[T]` knows its length. Everything else it answers is
+            // declared on `[T]` in Rask (AR12).
+            Type::ArrayView(_) => match (method.as_str(), args.len()) {
+                ("len", 0) => self.unify(&Type::Usize, &ret, span),
+                ("is_empty", 0) => self.unify(&Type::Bool, &ret, span),
+                _ => Err(TypeError::NoSuchMethod { ty, method, span }),
+            },
             Type::UnresolvedNamed(name) if name == "File" => {
                 self.resolve_file_method(&method, &args, &ret, call_node, span)
             }
@@ -2648,6 +2699,7 @@ impl TypeChecker {
                 lanes: len.map(|t| Self::substitute_self_placeholder(t, receiver)),
             },
             Type::RawPtr(elem) => Type::RawPtr(Box::new(Self::substitute_self_placeholder(elem, receiver))),
+            Type::ArrayView(elem) => Type::ArrayView(Box::new(Self::substitute_self_placeholder(elem, receiver))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::substitute_self_placeholder(a, receiver)),
             Type::Tuple(elems) => Type::Tuple(
                 elems.iter().map(|e| Self::substitute_self_placeholder(e, receiver)).collect(),
@@ -3528,10 +3580,23 @@ impl TypeChecker {
         )
     }
 
+    /// A payload the and/or/xor/nand fetches keep valid: an integer, whose
+    /// every bit pattern is a value, or a bool, which the runtime combines
+    /// logically.
+    fn is_bitwise_payload(ty: &Type) -> bool {
+        matches!(
+            ty,
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
+                | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize
+                | Type::Bool
+                | Type::Var(_)
+        )
+    }
+
     /// Methods on `Atomic<T>`: what stdlib/sync.rk declares, after the two
     /// rules that are about the payload rather than the signature. GA2 says
     /// what may be a payload, and is reported once at the type. GA3 says the
-    /// arithmetic fetches need a payload the hardware can add.
+    /// fetches need a payload they can apply to.
     pub(super) fn resolve_atomic_method(
         &mut self,
         val_ty: Type,
@@ -3545,14 +3610,17 @@ impl TypeChecker {
         if let Some(reason) = self.atomic_payload_problem(&val_ty) {
             return Err(TypeError::AtomicPayload { ty: val_ty, reason, span });
         }
-        // GA3: adding two structs, or two bools, means nothing. Reported as
-        // what it is rather than as a mismatched argument: the name is right
-        // there in the source and the count is fine, so either of those
-        // messages sends the reader looking for the wrong thing.
-        if matches!(method, "fetch_add" | "fetch_sub" | "fetch_max" | "fetch_min")
-            && !Self::is_countable_payload(&self.ctx.apply(&val_ty))
-        {
-            return Err(TypeError::AtomicOpNeedsNumber { ty: val_ty, method: method.to_string(), span });
+        // GA3: adding two structs, or two bools, means nothing, and the
+        // bitwise fetches on a struct, float or char leave bit patterns that
+        // aren't a value of it (`~` of a struct of bools holds 0xFE bytes).
+        // Reported as what it is rather than as a mismatched argument: the
+        // name is right there in the source and the count is fine, so either
+        // of those messages sends the reader looking for the wrong thing.
+        let payload = self.ctx.apply(&val_ty);
+        let arithmetic = matches!(method, "fetch_add" | "fetch_sub" | "fetch_max" | "fetch_min");
+        let bitwise = matches!(method, "fetch_and" | "fetch_or" | "fetch_xor" | "fetch_nand");
+        if (arithmetic && !Self::is_countable_payload(&payload)) || (bitwise && !Self::is_bitwise_payload(&payload)) {
+            return Err(TypeError::AtomicFetchOnPayload { ty: val_ty, method: method.to_string(), bitwise, span });
         }
         self.resolve_declared_stdlib_method("Atomic", &self_ty, &[val_ty.clone()], method, args, ret, call_node, span)
             .unwrap_or_else(|| Err(TypeError::NoSuchMethod { ty: self_ty, method: method.to_string(), span }))

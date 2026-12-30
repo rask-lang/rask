@@ -94,7 +94,7 @@ public func find_best<T: Copy, U: Comparable>(items: Vec<T>, score_fn: |T| -> U)
 
 | Rule | Description |
 |------|-------------|
-| **GC18: Keyed by argument types** | A copy is identified by the function and the settled types of its untyped parameters (GC22). `count(a)` and `count(b)` with `a`, `b` both `Vec<i32>` are one copy |
+| **GC18: Keyed by argument types** | A copy is identified by the function and the settled types of its untyped parameters (GC22). `count(a)` and `count(b)` with `a`, `b` both `Vec<i32>` are one copy. A generic function with an untyped parameter is copied per call too, keyed also by what the call binds its type parameters to, and the copy is checked with each type parameter meaning that type: `func put<T>(take a: T, mutate xs) { xs.push(a) }` called with an `i64` and a `Vec<i64>` checks `xs.push(a)` with `T` as `i64`. The body is also checked once with `T` as written, so it still uses only what `T`'s bounds give (GC23): `a.x` on an unbounded `T` is an error whatever the calls pass |
 | **GC19: A copy is a concrete function** | Inside a copy every untyped parameter has the type the call gave it. Method calls, operators, field access and indexing resolve exactly as in a function written with those types |
 | **GC20: Order doesn't matter** | Which call is checked first never changes the result. A copy's return type can feed another call's argument, so the compiler keeps making copies until no call needs a new one; GC16 is what makes that end |
 | **GC21: A closure is its function type** | A closure argument contributes its function type, `func(i32) -> i32` (`type.functions`). Function types are structural, so two closures with the same parameter and return types share a copy and two with different ones make two |
@@ -316,7 +316,7 @@ extend Player {
 Inference rules:
 - Read-only access to any `self` field → borrow (unchanged from default)
 - Write to any `self` field → `mutate self`
-- Move of `self` or a non-Copy field (returned, or put in a struct, tuple or array), or a call to a `take self` method on `self` → `take self`. A `@resource` receiver isn't inferred: consuming one is written
+- Move of `self` or a non-Copy field (returned, directly, through a local bound to it or as a branch of a returned `if` or `match`; or put in a struct, tuple, array or enum variant), or a call to a `take self` method on `self` or on such a field → `take self`. A `@resource` receiver is inferred the same way
 - Conflict (read in one branch, write in another) → `mutate self` (conservative)
 
 ## Edge Cases

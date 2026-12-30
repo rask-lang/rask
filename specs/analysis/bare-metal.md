@@ -193,7 +193,7 @@ fact the compiler knows.
 
 ## 6. Bytes without copies
 
-Update: `[T]` (`type.arrays`) is proposed and covers the first need below. When this
+Update: read-only `[T]` (`type.arrays`) is implemented and covers the first need below. When this
 was written, Rask had no slice type. Taking part of a buffer meant `.to_vec()`, which copies, or
 passing indices. Two separate needs hide in that.
 
