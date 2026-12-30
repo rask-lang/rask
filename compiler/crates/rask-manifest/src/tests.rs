@@ -37,7 +37,7 @@ debug-info = true
 #[test]
 fn the_loader_compiles_and_its_history_replays() {
     check_history().unwrap();
-    assert_eq!(schema_line().unwrap(), "rask-package@2");
+    assert_eq!(schema_line().unwrap(), "rask-package@3");
 }
 
 #[test]
@@ -80,7 +80,8 @@ fn a_manifest_becomes_a_package_decl() {
 
     let staging = &p.profiles[0];
     assert_eq!(staging.name, "staging");
-    assert!(staging.settings.contains(&("debug_info".to_string(), "true".to_string())));
+    assert_eq!(staging.inherits.as_deref(), Some("release"));
+    assert_eq!(staging.debug_info, Some(true));
 }
 
 #[test]
@@ -388,31 +389,29 @@ fn exclusive_groups_carry_default_and_options() {
 }
 
 #[test]
-fn every_profile_key_becomes_a_setting() {
-    let p = load_text(&format!(
-        "{HEAD}[profiles.embedded]\ninherits = \"release\"\nopt-level = \"z\"\ndebug-info = false\n\
-         overflow-checks = true\nlto = \"fat\"\ncodegen-units = 16\nstrip = true\npanic = \"abort\"\n[profiles.bare]\n"
-    ))
+fn every_profile_key_comes_through_typed() {
+    let p = load_text(
+        "schema = \"rask-package@3\"\n[package]\nname = \"app\"\nversion = \"0.1.0\"\n\
+         [profiles.embedded]\ninherits = \"release\"\nopt-level = \"size\"\ndebug-info = false\nchecks = true\nstrip = true\n[profiles.bare]\n",
+    )
     .unwrap();
     assert_eq!(p.profiles.len(), 2);
-    let embedded = &p.profiles[0];
-    assert_eq!(embedded.name, "embedded");
-    let expect: Vec<(String, String)> = [
-        ("inherits", "release"),
-        ("opt_level", "z"),
-        ("debug_info", "false"),
-        ("overflow_checks", "true"),
-        ("lto", "fat"),
-        ("codegen_units", "16"),
-        ("strip", "true"),
-        ("panic", "abort"),
-    ]
-    .iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect();
-    assert_eq!(embedded.settings, expect);
-    assert_eq!(p.profiles[1].name, "bare");
-    assert!(p.profiles[1].settings.is_empty());
+    let e = &p.profiles[0];
+    assert_eq!(e.name, "embedded");
+    assert_eq!(e.inherits.as_deref(), Some("release"));
+    assert_eq!(e.opt_level, Some(rask_ast::OptLevel::Size));
+    assert_eq!(e.debug_info, Some(false));
+    assert_eq!(e.checks, Some(true));
+    assert_eq!(e.strip, Some(true));
+    let bare = &p.profiles[1];
+    assert_eq!(bare.name, "bare");
+    assert!(bare.inherits.is_none() && bare.opt_level.is_none() && bare.debug_info.is_none());
+}
+
+#[test]
+fn a_release_1_profile_arrives_upgraded() {
+    let p = load_text(&format!("{HEAD}[profiles.small]\ninherits = \"release\"\nopt-level = \"z\"\nlto = \"fat\"\n")).unwrap();
+    assert_eq!(p.profiles[0].opt_level, Some(rask_ast::OptLevel::Size));
 }
 
 #[test]
@@ -427,8 +426,8 @@ fn bad_values_are_refused_with_their_paths() {
         ("[dependencies]\nx = \"^1\"\n", "dependencies.x: expected a table holding one of"),
         ("[features.f]\ndefault = 1\n", "features.f.default: expected `true` or `false`, found an integer"),
         ("[exclusive-features.g]\noptions.a = {}\n", "exclusive-features.g: missing required key `default` (string)"),
-        ("[profiles.p]\nopt-level = \"4\"\n", "profiles.p.opt-level: \"4\" is not allowed here"),
-        ("[profiles.p]\ncodegen-units = \"16\"\n", "profiles.p.codegen-units: expected an integer, found a string"),
+        ("[profiles.p]\nopt-level = \"4\"\n", "profiles.p: `opt-level = \"4\"` has no equivalent in the newer version"),
+        ("[profiles.p]\nstrip = \"all\"\n", "profiles.p.strip: expected `true` or `false`, found a string"),
         ("[workspace]\n", "top level: unknown key `workspace`"),
     ];
     for (body, want) in cases {
@@ -447,7 +446,7 @@ fn bad_values_are_refused_with_their_paths() {
 fn every_problem_comes_back_one_per_line() {
     let err = load_text(&format!(
         "schema = \"rask-package@1\"\n[package]\nname = \"a\"\nversion = \"1\"\nlicence = \"MIT\"\n\
-         [dependencies]\nx = {{ registry = \"^1\", path = \"p\" }}\n[profiles.p]\nlto = \"full\"\n"
+         [dependencies]\nx = {{ registry = \"^1\", path = \"p\" }}\n[profiles.p]\nstrip = \"full\"\n"
     ))
     .unwrap_err();
     let lines: Vec<&str> = err.lines().collect();
@@ -455,12 +454,12 @@ fn every_problem_comes_back_one_per_line() {
     assert!(lines.iter().any(|l| l.starts_with("package.version: ")), "{err}");
     assert!(lines.iter().any(|l| l.starts_with("package: unknown key `licence`; did you mean `license`?")), "{err}");
     assert!(lines.iter().any(|l| l.starts_with("dependencies.x: holds `registry`, `path`")), "{err}");
-    assert!(lines.iter().any(|l| l.starts_with("profiles.p.lto: ")), "{err}");
+    assert!(lines.iter().any(|l| l.starts_with("profiles.p.strip: ")), "{err}");
 }
 
 #[test]
 fn a_file_for_a_newer_schema_says_to_update() {
-    let err = load_text("schema = \"rask-package@3\"\n[package]\nname = \"a\"\nversion = \"1.0.0\"\n").unwrap_err();
+    let err = load_text("schema = \"rask-package@4\"\n[package]\nname = \"a\"\nversion = \"1.0.0\"\n").unwrap_err();
     assert!(err.contains("update the toolchain"), "{err}");
     let err = load_text("[package]\nname = \"a\"\nversion = \"1.0.0\"\n").unwrap_err();
     assert!(err.contains("missing `schema = "), "{err}");

@@ -161,6 +161,8 @@ pub struct CheckResult {
     pub effects: EffectMap,
     /// The direct calls effect inference followed.
     pub effect_calls: rask_effects::CallGraph,
+    /// Calls that can park the thread (`EffectReport::pausing_calls`).
+    pub pausing_calls: std::collections::HashSet<rask_ast::NodeId>,
     pub effect_warnings: Vec<EffectWarning>,
     /// Where `format(…)` was called. Desugar compiles each one into string
     /// building, so `decls` has no call left to find (std.fmt/CM5).
@@ -429,6 +431,16 @@ fn collect_package_error<T>(e: &rask_resolve::PackageError, out: &mut PipelineOu
 /// Re-exported so callers that render diagnostics don't each need rask-mono.
 pub use rask_stdlib::is_stdlib_span;
 
+/// The stdlib's compilable declarations with the library's template copies
+/// after them, borrowed when there are none.
+fn stdlib_with(copies: &[Decl]) -> std::borrow::Cow<'static, [Decl]> {
+    let stdlib = rask_stdlib::StubRegistry::compilable_decls();
+    if copies.is_empty() {
+        return std::borrow::Cow::Borrowed(stdlib);
+    }
+    std::borrow::Cow::Owned(stdlib.iter().chain(copies).cloned().collect())
+}
+
 /// The declarations the interpreter runs: the program's, plus the stdlib modules
 /// that are written in Rask.
 ///
@@ -448,7 +460,7 @@ pub use rask_stdlib::is_stdlib_span;
 /// declarations did when they were checked. `typed` is `None` only for a build
 /// script, which nothing type-checks.
 pub fn program_decls(decls: &[Decl], typed: Option<&TypedProgram>) -> Vec<Decl> {
-    let mut all = rask_stdlib::StubRegistry::compilable_decls();
+    let mut all = rask_stdlib::StubRegistry::compilable_decls().to_vec();
     if let Some(typed) = typed {
         typed.rewrite_checked_nodes(&mut all);
     }
@@ -647,12 +659,13 @@ pub fn check_build_script(path: &Path, source: &str, config: &CompilerConfig) ->
 pub const BUILD_SCRIPT_ENTRY: &str = "rask_build_main";
 
 /// What the driver's arguments are, in order: the package (name, version,
-/// directory), the profile (name), the enabled features (comma-joined), the
+/// directory), the resolved profile (name, release, opt level, debug info,
+/// checks, strip; the booleans as `true`/`false`), the enabled features (comma-joined), the
 /// target and then the host (arch, os, env, triple each), and the three
 /// directories (generated source, output, step cache).
 const BUILD_SCRIPT_DRIVER: &str = "\
-func rask_build_main(package_name: string, package_version: string, package_dir: string, profile: string, features: string, target_arch: string, target_os: string, target_env: string, target_triple: string, host_arch: string, host_os: string, host_env: string, host_triple: string, gen_dir: string, out_dir: string, step_dir: string) -> string {
-    let info = ProfileInfo(name: profile, release: profile == \"release\")
+func rask_build_main(package_name: string, package_version: string, package_dir: string, profile: string, profile_release: string, opt_level: string, debug_info: string, checks: string, strip: string, features: string, target_arch: string, target_os: string, target_env: string, target_triple: string, host_arch: string, host_os: string, host_env: string, host_triple: string, gen_dir: string, out_dir: string, step_dir: string) -> string {
+    let info = ProfileInfo(name: profile, release: profile_release == \"true\", opt_level: opt_level, debug_info: debug_info == \"true\", checks: checks == \"true\", strip: strip == \"true\")
     let target = Target(arch: target_arch, os: target_os, env: target_env, triple: target_triple)
     let host = Target(arch: host_arch, os: host_os, env: host_env, triple: host_triple)
     return BuildContext.run_script(build, package_name, package_version, package_dir, info, target, host, features, gen_dir, out_dir, step_dir)
@@ -810,7 +823,7 @@ fn expand_templates(
     decls: &[Decl],
     typed: &rask_check::TypedProgram,
 ) -> Result<bool, Vec<Diagnostic>> {
-    let mut stdlib = rask_stdlib::StubRegistry::compilable_decls();
+    let mut stdlib = rask_stdlib::StubRegistry::compilable_decls().to_vec();
     typed.rewrite_checked_nodes(&mut stdlib);
     if !rounds.templates().iter().chain(&stdlib).any(rask_template::has_comptime_control) {
         return Ok(false);
@@ -887,16 +900,41 @@ pub fn settle_call_conditions(
         return calls;
     }
     let sources = source_map(source_files);
+    let mut failed_at: Vec<rask_ast::Span> = Vec::new();
     loop {
         let mut first = decls.to_vec();
-        let pass = rask_check::CallConditions { settled: calls.settled.clone(), blank_rest: true };
+        let pass = rask_check::CallConditions {
+            settled: calls.settled.clone(),
+            blank_rest: true,
+            failed_at: failed_at.clone(),
+        };
         let (typed, errors) = rask_check::typecheck(resolved.clone(), &mut first, operator_calls, target, &pass);
-        // What's wrong outside those branches is reported by the real check.
-        if errors.iter().any(|e| e.to_diagnostic().severity == Severity::Error) {
+        // Something outside those branches failed: a type only the kept
+        // branch decides, or an unrelated mistake. Go again with the bodies
+        // it failed in cut down to their conditions, so it can't stop the
+        // fold; the real check reports whatever is still wrong (#2766). An
+        // error where it failed before is one cutting doesn't remove.
+        let spans: Vec<Option<rask_ast::Span>> = errors
+            .iter()
+            .map(|e| e.to_diagnostic())
+            .filter(|d| d.severity == Severity::Error)
+            .map(|d| d.primary_span())
+            .collect();
+        if !spans.is_empty() {
+            let before = failed_at.len();
+            for at in spans.iter().flatten() {
+                if !failed_at.contains(at) {
+                    failed_at.push(*at);
+                }
+            }
+            // One with nowhere to point at can't be cut away.
+            if spans.iter().all(Option::is_some) && failed_at.len() > before {
+                continue;
+            }
             break;
         }
         let modules = builtin_modules(&first);
-        let mut stdlib = rask_stdlib::StubRegistry::compilable_decls();
+        let mut stdlib = rask_stdlib::StubRegistry::compilable_decls().to_vec();
         typed.rewrite_checked_nodes(&mut stdlib);
         first.extend(stdlib);
         let Ok(mono) = rask_mono::monomorphize(&typed, &first, Default::default(), rask_mono::Roots::Analysis) else {
@@ -942,7 +980,7 @@ fn comptime_diagnostics_for(
     // that type had no layout, so a default like `MemoryOrder.SeqCst` failed
     // on `check` and not on `run`.
     let mut layout_decls = decls.to_vec();
-    let mut stdlib = rask_stdlib::StubRegistry::compilable_decls();
+    let mut stdlib = rask_stdlib::StubRegistry::compilable_decls().to_vec();
     typed.rewrite_checked_nodes(&mut stdlib);
     layout_decls.extend(stdlib);
     let mono = match rask_mono::monomorphize(typed, &layout_decls, Default::default(), rask_mono::Roots::Analysis) {
@@ -984,7 +1022,7 @@ pub fn ownership_diagnostics(
 ) -> Vec<Diagnostic> {
     let mut decls = runners::with_every_entry(decls);
     write_back_inferred_params(&mut decls, typed);
-    let mut stdlib = rask_stdlib::StubRegistry::compilable_decls();
+    let mut stdlib = rask_stdlib::StubRegistry::compilable_decls().to_vec();
     typed.rewrite_checked_nodes(&mut stdlib);
     decls.extend(stdlib);
     // The verdict needs the program built; one that can't be built has no
@@ -1271,8 +1309,7 @@ fn check_package_scoped(
         // empty one — reported 161 "undefined name" errors for the stdlib's
         // internals (`fopen`, `rask_alloc`, …), pinned to spans in the user's file
         // (#203).
-        let mut stdlib_bodies = rask_stdlib::StubRegistry::compilable_decls();
-        stdlib_bodies.extend(rounds.library_copies().iter().cloned());
+        let stdlib_bodies = stdlib_with(rounds.library_copies());
         let resolved = match rask_resolve::resolve(rask_resolve::ResolveInput {
             decls: &pkg_ctx.all_decls,
             stdlib: &stdlib_bodies,
@@ -1399,7 +1436,7 @@ fn check_package_scoped(
 
     // --- Effects ---
     let call_targets = typed.call_targets();
-    let rask_effects::EffectReport { effects, warnings: effect_warnings, calls: effect_calls } =
+    let rask_effects::EffectReport { effects, warnings: effect_warnings, calls: effect_calls, pausing_calls } =
         rask_effects::infer_effects(&pkg_ctx.all_decls, &stdlib_decls, &call_targets, &typed.c_macro_bodies, &config.warn);
     for w in &effect_warnings {
         diags.push(effect_warning_to_diagnostic(w));
@@ -1440,6 +1477,7 @@ fn check_package_scoped(
             source_files: source_files.clone(),
             effects,
             effect_calls,
+            pausing_calls,
             effect_warnings,
             format_calls: desugared.format_calls.clone(),
             cfg: config.cfg.clone(),
@@ -1587,7 +1625,7 @@ fn finalize_compile_inner(
     write_back_inferred_params(&mut check.decls, &check.typed);
 
     // --- Inject compiled stdlib functions and the types they use ---
-    let mut stdlib_fn_decls = rask_stdlib::StubRegistry::compilable_decls();
+    let mut stdlib_fn_decls = rask_stdlib::StubRegistry::compilable_decls().to_vec();
     check.typed.rewrite_checked_nodes(&mut stdlib_fn_decls);
     check.decls.extend(stdlib_fn_decls);
 

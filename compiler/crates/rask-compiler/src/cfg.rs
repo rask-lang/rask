@@ -20,17 +20,20 @@ pub struct CfgConfig {
     pub arch: String,
     pub env: String,
     pub profile: String,
+    /// The profile's chain ends at `debug` (`struct.build/PR3`).
+    pub debug: bool,
     pub features: Vec<String>,
 }
 
 impl CfgConfig {
     /// Detect from the current host platform.
-    pub fn from_host(profile: &str, features: Vec<String>) -> Self {
+    pub fn from_host(profile: &rask_ast::Profile, features: Vec<String>) -> Self {
         Self {
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
             env: detect_env(),
-            profile: profile.to_string(),
+            profile: profile.name.clone(),
+            debug: !profile.release,
             features,
         }
     }
@@ -42,12 +45,13 @@ impl CfgConfig {
     /// means is `rask_codegen::targets`; the caller reads it and hands over the
     /// answer. The spellings match `from_host`'s: `"macos"`, `"linux"`,
     /// `"x86_64"`, `"gnu"`.
-    pub fn for_target(arch: &str, os: &str, env: &str, profile: &str, features: Vec<String>) -> Self {
+    pub fn for_target(arch: &str, os: &str, env: &str, profile: &rask_ast::Profile, features: Vec<String>) -> Self {
         Self {
             arch: arch.to_string(),
             os: os.to_string(),
             env: env.to_string(),
-            profile: profile.to_string(),
+            profile: profile.name.clone(),
+            debug: !profile.release,
             features,
         }
     }
@@ -245,7 +249,7 @@ fn cfg_literal(expr: &Expr, cfg: &CfgConfig) -> Option<ExprKind> {
             "arch" => Some(ExprKind::String(cfg.arch.clone())),
             "env" => Some(ExprKind::String(cfg.env.clone())),
             "profile" => Some(ExprKind::String(cfg.profile.clone())),
-            "debug" => Some(ExprKind::Bool(cfg.profile == "debug")),
+            "debug" => Some(ExprKind::Bool(cfg.debug)),
             _ => None,
         },
         // CT16: `cfg.features` is a set, and asking it about one name is the

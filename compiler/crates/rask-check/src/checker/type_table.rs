@@ -1812,6 +1812,27 @@ impl TypeTable {
         self.stdlib_type_names.get(name).copied()
     }
 
+    /// Whether `name` is a type the program declares itself, in place of the
+    /// stdlib's or a compiler-provided one of that name.
+    pub fn program_declares(&self, name: &str) -> bool {
+        self.type_names.get(name).is_some_and(|id| self.stdlib_type(name) != Some(*id))
+    }
+
+    /// The name of the stdlib or compiler-provided generic `ty` instantiates:
+    /// `Some("Rack")` for a `Rack<Node>`, `None` for an instance of a
+    /// program's own `struct Rack<T>`. Asking `type_name(base) == "Rack"`
+    /// took the program's type for the stdlib's (#2872).
+    pub fn builtin_generic_name(&self, ty: &Type) -> Option<String> {
+        match ty {
+            Type::Generic { base, .. } => {
+                let name = self.type_name(*base);
+                (self.stdlib_type(&name) == Some(*base) || !self.program_declares(&name)).then_some(name)
+            }
+            Type::UnresolvedGeneric { name, .. } => (!self.program_declares(name)).then(|| name.clone()),
+            _ => None,
+        }
+    }
+
     pub fn stdlib_interface_ident(&self, name: &str) -> InterfaceIdent {
         self.stdlib_type_names
             .get(name)
@@ -2921,7 +2942,8 @@ impl TypeTable {
         }
     }
 
-    /// `ty` is a `@resource` struct itself, not something holding one. Its own
+    /// `ty` is a `@resource` struct itself (or the box of a `@resource`
+    /// interface), not something holding one. Its own
     /// `take self` methods are what consume it, so their bodies owe nothing.
     /// By id rather than by `Named`: a stdlib call's `File` can arrive as
     /// `UnresolvedNamed("File")`.
@@ -2929,6 +2951,7 @@ impl TypeTable {
         let id = match ty {
             Type::Named(id) | Type::Generic { base: id, .. } => Some(*id),
             Type::UnresolvedNamed(name) => self.get_type_id(name.trim()),
+            Type::InterfaceObject { decl: Some(id), .. } => return self.interface_is_resource(*id),
             _ => None,
         };
         id.is_some_and(|id| self.is_resource_type_by_id(id))
@@ -2965,6 +2988,16 @@ impl TypeTable {
                 return Vec::new();
             }
             return vec![format!("drop({})", name)];
+        }
+        // TR20: a box of a `@resource` interface is consumed by the
+        // interface's own `take self` methods.
+        if let Type::InterfaceObject { decl: Some(id), .. } = ty {
+            let Some(TypeDef::Interface { methods, .. }) = self.get(*id) else { return Vec::new() };
+            return methods
+                .iter()
+                .filter(|m| m.self_param == SelfParam::Take)
+                .map(|m| format!("{}.{}({})", name, m.name, if m.params.is_empty() { "" } else { "…" }))
+                .collect();
         }
         let (id, args) = match ty {
             Type::Named(id) => (Some(*id), Vec::new()),
@@ -3185,11 +3218,7 @@ impl TypeTable {
         if self.is_directly_resource(ty) || ty.heap_payload().is_some() {
             return true;
         }
-        match ty {
-            Type::Generic { base, .. } => Self::is_obligation_container(&self.type_name(*base)),
-            Type::UnresolvedGeneric { name, .. } => Self::is_obligation_container(name),
-            _ => false,
-        }
+        self.is_obligation_container(ty)
     }
 
     /// ER42/L1: TypeId is transitively linear (carries a `@resource` directly
@@ -3206,7 +3235,7 @@ impl TypeTable {
     /// ER42/L1: A `Type` value is transitively linear. Walks through tuples,
     /// arrays, slices, Result, and Generic args so containers of linear values
     /// inherit the obligation. Interface objects and unresolved/error types are
-    /// conservatively non-linear.
+    /// non-linear, except `any I` of a `@resource` interface (TR20).
     pub fn type_is_transitive_resource(&self, ty: &Type) -> bool {
         match ty {
             Type::Named(id) => self.is_transitive_resource_by_id(*id),
@@ -3251,8 +3280,28 @@ impl TypeTable {
                     rask_types::GenericArg::Type(t) => self.type_is_transitive_resource(t),
                 })
             }
+            Type::InterfaceObject { decl: Some(id), .. } => self.interface_is_resource(*id),
             _ => false,
         }
+    }
+
+    /// Is `any I` of this interface linear: declared `@resource`
+    /// (type.interfaces/TR20)?
+    /// TR20: declared `@resource`, or extends an interface that is.
+    pub fn interface_is_resource(&self, id: TypeId) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        let mut work = vec![id];
+        while let Some(at) = work.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            let Some(TypeDef::Interface { resource, super_interfaces, .. }) = self.get(at) else { continue };
+            if *resource {
+                return true;
+            }
+            work.extend(super_interfaces.iter().filter_map(|p| self.parent_interface(at, p)));
+        }
+        false
     }
 
     /// Is a value of this type *itself* a linear obligation — something the
@@ -3293,9 +3342,7 @@ impl TypeTable {
         match ty {
             Type::Named(id) => self.is_transitive_resource_by_id(*id),
             Type::Generic { base, args } => {
-                let full = self.type_name(*base);
-                let name = full.as_str();
-                if Self::is_obligation_container(name) {
+                if self.is_obligation_container(ty) {
                     return self.container_holds_linear(args);
                 }
                 !self.is_nonlinear_wrapper(ty)
@@ -3303,14 +3350,13 @@ impl TypeTable {
                         || self.instance_slot_owes(*base, args))
             }
             Type::UnresolvedGeneric { name, args } => {
-                let base = name;
-                if Self::is_obligation_container(base) {
+                if self.is_obligation_container(ty) {
                     return self.container_holds_linear(args);
                 }
                 !self.is_nonlinear_wrapper(ty)
                     && self
                         .type_names
-                        .get(base)
+                        .get(name)
                         .is_some_and(|&id| self.is_transitive_resource_by_id(id))
             }
             Type::UnresolvedNamed(name) => {
@@ -3327,6 +3373,9 @@ impl TypeTable {
             Type::Result { ok, err } => self.is_linear_value(ok) || self.is_linear_value(err),
             Type::Tuple(elems) => elems.iter().any(|t| self.slot_owes(t)),
             Type::Array { elem, .. } => self.slot_owes(elem),
+            // TR20: the box of a `@resource` interface is consumed like the
+            // resource it may hold.
+            Type::InterfaceObject { decl: Some(id), .. } => self.interface_is_resource(*id),
             _ => false,
         }
     }
@@ -3914,11 +3963,11 @@ impl TypeTable {
                 }
             }
             Type::Generic { base, args } => {
-                generic(self.type_name(*base).as_str(), args, seen, out, known);
+                generic(self.builtin_generic_name(ty).as_deref().unwrap_or(""), args, seen, out, known);
                 self.def_rack_nodes(*base, seen, out, known);
             }
             Type::UnresolvedGeneric { name, args } => {
-                generic(name, args, seen, out, known);
+                generic(self.builtin_generic_name(ty).as_deref().unwrap_or(""), args, seen, out, known);
                 if let Some(&id) = self.type_names.get(name) {
                     self.def_rack_nodes(id, seen, out, known);
                 }
@@ -3973,11 +4022,7 @@ impl TypeTable {
 
     /// Is this a `Rack` itself, rather than something holding one?
     pub fn is_rack(&self, ty: &Type) -> bool {
-        match ty {
-            Type::Generic { base, .. } => self.type_name(*base) == "Rack",
-            Type::UnresolvedGeneric { name, .. } => name == "Rack",
-            _ => false,
-        }
+        self.builtin_generic_name(ty).as_deref() == Some("Rack")
     }
 
     /// Whether a value of this type is or holds a `Local` box or a `@local`
@@ -4303,8 +4348,8 @@ impl TypeTable {
     /// emptied by `pop`, `remove` and a rack's `take`, which hand the element
     /// back, and only the `none` answer from `pop` proves it empty (the
     /// ownership pass reads that).
-    pub fn is_obligation_container(name: &str) -> bool {
-        matches!(name, "Vec" | "Map" | "Rack")
+    pub fn is_obligation_container(&self, ty: &Type) -> bool {
+        matches!(self.builtin_generic_name(ty).as_deref(), Some("Vec" | "Map" | "Rack"))
     }
 
     fn container_holds_linear(&self, args: &[GenericArg]) -> bool {

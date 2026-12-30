@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A string element bound with `with` or `for mutate` and replaced through a
+// `mutate` call: the array or vector holds the new string, and the old one is
+// released once. The binding was counted as owning the stored string too, so
+// the new string was released twice, once through the binding and once with
+// the array.
+//
+// Spec: specs/memory/borrowing.md.
+
+func sets(mutate s: string, n: i64) {
+    s = "replacement-string-long-{n}"
+}
+
+test "with on a fixed array element" {
+    let k = 1
+    mut a: [string; 2] = ["a-{k}-initial-long-string", "b-{k}-initial-long-string"]
+    with a[1] as e {
+        sets(mutate e, 1)
+    }
+    check a[0] == "a-1-initial-long-string"
+    check a[1] == "replacement-string-long-1"
+}
+
+test "for mutate over a fixed array" {
+    let k = 1
+    mut a: [string; 2] = ["a-{k}-initial-long-string", "b-{k}-initial-long-string"]
+    for mutate e in a {
+        sets(mutate e, 2)
+    }
+    check a[0] == "replacement-string-long-2"
+    check a[1] == "replacement-string-long-2"
+}
+
+test "with on a vector element" {
+    let k = 1
+    mut v: Vec<string> = Vec.new()
+    v.push("a-{k}-initial-long-string")
+    v.push("b-{k}-initial-long-string")
+    with v[0] as e {
+        sets(mutate e, 3)
+    }
+    check v[0] == "replacement-string-long-3"
+    check v[1] == "b-1-initial-long-string"
+}
+
+test "for mutate over a vector" {
+    let k = 1
+    mut v: Vec<string> = Vec.new()
+    v.push("a-{k}-initial-long-string")
+    v.push("b-{k}-initial-long-string")
+    for mutate e in v {
+        sets(mutate e, 4)
+    }
+    check v[0] == "replacement-string-long-4"
+    check v[1] == "replacement-string-long-4"
+}

@@ -82,7 +82,7 @@ impl Snapshot {
     /// relative to it.
     fn of(result: &CheckResult, path: &str, root: Option<&Path>, all: bool) -> Snapshot {
         let under = canonical(Path::new(path));
-        let labels = rask_annotate::annotate(&result.decls, &result.typed, &result.effects);
+        let labels = rask_annotate::annotate(&result.decls, &result.typed, &result.effects, &result.pausing_calls);
         let mut by_file: HashMap<u16, Vec<Annotation>> = HashMap::new();
         for a in labels {
             by_file.entry(a.span.file_id).or_default().push(a);
@@ -391,7 +391,7 @@ fn check_at(rev: &str, root: &Path, rel: &Path) -> Result<Option<Snapshot>, Stri
     let outcome = if !old.exists() {
         Ok(None)
     } else {
-        let config = crate::compiler_config(rask_compiler::CfgConfig::from_host("debug", vec![]));
+        let config = crate::compiler_config(rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]));
         let checked = rask_compiler::check_file(&old.to_string_lossy(), &config);
         match checked.result {
             Some(r) if !checked.has_errors() => {

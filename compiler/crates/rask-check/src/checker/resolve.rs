@@ -167,12 +167,11 @@ impl TypeChecker {
     /// still in the shape the source wrote (`UnresolvedGeneric`), so both spell
     /// the same container.
     pub(super) fn first_type_arg(&self, ty: &Type, container: &str) -> Option<Type> {
-        let (name, args) = match ty {
-            Type::Generic { base, args } => (self.types.type_name(*base), args.as_slice()),
-            Type::UnresolvedGeneric { name, args } => (name.clone(), args.as_slice()),
+        let args = match ty {
+            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.as_slice(),
             _ => return None,
         };
-        if name != container {
+        if self.types.builtin_generic_name(ty).as_deref() != Some(container) {
             return None;
         }
         match args.first() {
@@ -1068,7 +1067,7 @@ impl TypeChecker {
             }
         }
 
-        if super::receiver_name(&ty, &self.types).is_some_and(|n| super::TypeTable::is_obligation_container(&n)) {
+        if self.types.is_obligation_container(&ty) {
             self.pending_element_uses.push((span, ty.clone(), method.clone()));
         }
 
@@ -1371,13 +1370,10 @@ impl TypeChecker {
             if !is_debug && !self.is_displayable(&ty) {
                 let debug_only = match &ty {
                     Type::Tuple(_) | Type::Array { .. } | Type::SimdVector { .. } | Type::Bytes => true,
-                    Type::Generic { base, .. } => {
-                        matches!(self.types.type_name(*base).as_str(), "Vec" | "Map" | "Set" | "Rack")
-                    }
-                    Type::UnresolvedGeneric { name, .. } => {
-                        matches!(name.as_str(), "Vec" | "Map" | "Set" | "Rack")
-                    }
-                    _ => false,
+                    _ => matches!(
+                        self.types.builtin_generic_name(&ty).as_deref(),
+                        Some("Vec" | "Map" | "Set" | "Rack")
+                    ),
                 };
                 return Err(TypeError::NotDisplayable {
                     ty: self.render_type(&ty),
@@ -1693,11 +1689,9 @@ impl TypeChecker {
             }
             Type::Named(type_id) => {
                 let (methods, type_params) = match self.types.get(*type_id) {
-                    Some(TypeDef::Struct { methods, type_params, .. }) => {
-                        (methods.clone(), type_params.clone())
-                    }
-                    Some(TypeDef::Enum { methods, type_params, .. }) => {
-                        (methods.clone(), type_params.clone())
+                    Some(TypeDef::Struct { methods, type_params, .. })
+                    | Some(TypeDef::Enum { methods, type_params, .. }) => {
+                        (self.methods_answering(*type_id, methods, &method), type_params.clone())
                     }
                     Some(TypeDef::NominalAlias { methods, with_interfaces, underlying, .. }) => {
                         // T11/T12: a nominal newtype inherits the interfaces its
@@ -1719,7 +1713,7 @@ impl TypeChecker {
                             });
                         match inherited {
                             Some(sig) => (vec![sig], Vec::new()),
-                            None => (methods.clone(), Vec::new()),
+                            None => (self.methods_answering(*type_id, methods, &method), Vec::new()),
                         }
                     }
                     _ => {
@@ -1995,7 +1989,7 @@ impl TypeChecker {
                     Some(TypeDef::Struct { methods, type_params, .. })
                     | Some(TypeDef::Enum { methods, type_params, .. })
                     | Some(TypeDef::NominalAlias { methods, type_params, .. }) => {
-                        (methods.clone(), type_params.clone())
+                        (self.methods_answering(*base, methods, &method), type_params.clone())
                     }
                     _ => {
                         return Err(TypeError::NoSuchMethod {
@@ -4364,6 +4358,23 @@ pub(super) enum ConformancePick {
 }
 
 impl TypeChecker {
+    /// The methods of `id` a call to `method` can land on: those of that
+    /// name, and those filed under it by a conformance (`eq` for two
+    /// `Equal` blocks, filed as two names). Copied so the caller can go on
+    /// to change the checker; copying every method of the type per call was
+    /// a tenth of `rask check` on a three-line file (#2828).
+    fn methods_answering(&self, id: crate::TypeId, methods: &[MethodSig], method: &str) -> Vec<MethodSig> {
+        let key = (id, method.to_string());
+        let by_conformance = self.types.conformance_methods.get(&key).into_iter().flatten().filter_map(|e| e.filed.as_deref());
+        let by_filing = self.types.filed_methods.get(&key).into_iter().flatten().map(String::as_str);
+        let filed: Vec<&str> = by_conformance.chain(by_filing).collect();
+        methods
+            .iter()
+            .filter(|m| m.name == method || filed.contains(&m.name.as_str()))
+            .cloned()
+            .collect()
+    }
+
     /// type.generics/GT7: a type conforming to one generic interface more
     /// than once has one filed method per conformance (`render$0`,
     /// `render$1`), and the call's argument types pick one, the way an

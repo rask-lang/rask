@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A private method with a bare `self` that writes through it is `mutate
+// self` (GC9), wherever it is declared. Inference ran for `extend` blocks
+// only, so a method written in the struct's or enum's own body kept a
+// borrowed `self`: called on a `let`, it pushed onto the caller's vector
+// anyway (#2949).
+
+struct Bag {
+    items: Vec<string>
+
+    func add(self) {
+        self.items.push("x")
+    }
+}
+
+enum Slot {
+    Full(Vec<string>)
+    Empty
+
+    func fill(mutate self) {
+        self = Slot.Full(Vec.new())
+    }
+
+    // Calls a `mutate self` method on `self`, so it is `mutate self` too.
+    func refill(self) {
+        self.fill()
+    }
+}
+
+func main() {
+    let b = Bag(items: Vec.new())
+    // ERROR: `b` is a `let`, and `add` writes through `self` [E0302]
+    b.add()
+    let s = Slot.Empty
+    // ERROR: `s` is a `let`, and `refill` writes through `self` [E0302]
+    s.refill()
+    println(b.items.len())
+}
