@@ -361,11 +361,13 @@ impl TypeChecker {
         }
         // A method that calls an inferred-`mutate` one on `self` is `mutate`
         // too, and the callee may sit in a later `extend` block, so every
-        // block is asked again until none changes.
+        // block is asked again until none changes. Each block names its
+        // type the way its own package does: a library's `Bag` is not the
+        // program's `Bag`.
         loop {
             let mut changed = false;
             for decl in decls {
-                changed |= self.infer_self_mode_from_places(decl);
+                changed |= self.in_code_at(decl.span, |this| this.infer_self_mode_from_places(decl));
             }
             if !changed {
                 break;
