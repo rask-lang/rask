@@ -2071,7 +2071,21 @@ impl TypeChecker {
                         });
                         return Ok(false);
                     }
-                    fits.first().map(|(m, _)| *m)
+                    // Two blocks may share a header shape when a `where`
+                    // clause keeps them apart (`extend Opt<T> where T: Show`
+                    // and `extend Opt<string>`): the one whose clause the
+                    // receiver's arguments fail isn't this receiver's.
+                    let clause_holds = |m: &MethodSig| {
+                        let names = self.types.header_names(&m.owner_patterns, &m.header_params, *base, generic_args);
+                        m.owner_bounds.iter().all(|(p, bounds)| {
+                            let Some(t) = names.get(p) else { return true };
+                            let t = self.resolve_named(&self.ctx.apply(t));
+                            let known = !t.contains(&|x| matches!(x, Type::Var(_) | Type::UnresolvedNamed(_)));
+                            !known || bounds.iter().all(|b| self.meets_bound(&t, b, &[]))
+                        })
+                    };
+                    let kept: Vec<&MethodSig> = fits.iter().map(|(m, _)| *m).filter(|m| clause_holds(m)).collect();
+                    kept.first().copied().or_else(|| fits.first().map(|(m, _)| *m))
                 } else {
                     candidates.first().copied()
                 };
@@ -4461,8 +4475,23 @@ impl TypeChecker {
                 self.could_coincide(o1, o2, params, bound) && self.could_coincide(e1, e2, params, bound)
             }
             (Type::Array { elem: e1, len: l1 }, Type::Array { elem: e2, len: l2 }) => l1 == l2 && self.could_coincide(e1, e2, params, bound),
+            (Type::Fn { params: p1, ret: r1 }, Type::Fn { params: p2, ret: r2 }) => {
+                p1.len() == p2.len()
+                    && p1.iter().zip(p2).all(|(x, y)| x.mode == y.mode && self.could_coincide(&x.ty, &y.ty, params, bound))
+                    && self.could_coincide(r1, r2, params, bound)
+            }
             _ => a == b,
         }
+    }
+
+    /// Whether `ty`, with the parameters bound so far filled in, contains
+    /// `name`. `T` against `Vec<U>` while `U` is bound to `Vec<T>` does.
+    fn reaches_param(ty: &Type, name: &str, bound: &HashMap<String, Type>) -> bool {
+        ty.contains(&|t| match t {
+            Type::UnresolvedNamed(n) if n == name => true,
+            Type::UnresolvedNamed(n) => bound.get(n).is_some_and(|b| Self::reaches_param(b, name, bound)),
+            _ => false,
+        })
     }
 
     fn bind_param(&self, name: String, other: &Type, params: &[String], bound: &mut HashMap<String, Type>) -> bool {
@@ -4472,7 +4501,7 @@ impl TypeChecker {
         if let Some(prev) = bound.get(&name).cloned() {
             return self.could_coincide(&prev, other, params, bound);
         }
-        if mentions_param(other, &name) {
+        if Self::reaches_param(other, &name, bound) {
             return false;
         }
         bound.insert(name, other.clone());
@@ -4596,17 +4625,8 @@ fn all_fit(verdicts: impl Iterator<Item = Option<bool>>) -> Option<bool> {
 }
 
 /// Does `ty` name the type parameter `name` anywhere inside it?
-fn mentions_param(ty: &Type, name: &str) -> bool {
-    match ty {
-        Type::UnresolvedNamed(n) => n == name,
-        Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.iter().any(|a| match a {
-            GenericArg::Type(t) => mentions_param(t, name),
-        }),
-        Type::Tuple(items) => items.iter().any(|t| mentions_param(t, name)),
-        Type::Result { ok, err } => mentions_param(ok, name) || mentions_param(err, name),
-        Type::Array { elem, .. } => mentions_param(elem, name),
-        _ => false,
-    }
+pub(super) fn mentions_param(ty: &Type, name: &str) -> bool {
+    ty.contains(&|t| matches!(t, Type::UnresolvedNamed(n) if n == name))
 }
 
 /// The type parameters a method signature declares for itself.
