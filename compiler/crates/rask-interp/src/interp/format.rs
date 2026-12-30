@@ -288,6 +288,9 @@ impl Interpreter {
             // `T?` and `T or E` render as what they hold (fmt/G6): the payload's
             // own form, or `none` for an absent optional. The wrapper's own
             // name isn't something a program writes.
+            // A newtype prints as the value it wraps (`"get"` for a string
+            // one), as native does.
+            Value::Nominal { inner, .. } => self.debug_format(inner),
             Value::Enum { name, fields, .. }
                 if (name == "Option" || name == "Result") && fields.len() <= 1 =>
             {

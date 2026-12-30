@@ -31,7 +31,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // those bytes of `w`, and `w.meshes` stays free.
     let written = |closure: LocalId| -> Vec<Region> { tasks::footprint(frame, program, closure).0 };
     let whole = |root: LocalId| Region::new(root, 0, u32::MAX);
-    let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
+    let ty_of = |l: LocalId| func.local(l).map(|x| &x.ty);
     // The named variable a `mutate` argument lends.
     let lent = |a: &MirOperand| {
         let MirOperand::Local(a) = a else { return None };
@@ -239,7 +239,7 @@ fn only_projected(frame: &Frame, d: LocalId, var: LocalId) -> bool {
 /// runs), and a collection it was stored in (`v.push(s)`).
 pub(super) fn holders_of(frame: &Frame, program: &Program, modes: &Modes, closure: LocalId) -> HashSet<LocalId> {
     let func = frame.func;
-    let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
+    let ty_of = |l: LocalId| func.local(l).map(|x| &x.ty);
     let holds = |l: LocalId| ty_of(l).is_some_and(|t| program.edges.holds_fn(t));
     let mut out = HashSet::from([closure]);
     loop {

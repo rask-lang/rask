@@ -92,6 +92,89 @@ func through_a_field(h: Holder) {
     t.join()!
 }
 
+func pusher(mutate v: Vec<i64>) -> func() {
+    return || { v.push(1) }
+}
+
+func writer(mutate a: Link<Node>) -> func() {
+    return || { a.hp = a.hp + 1 }
+}
+
+func pick(n: i64) -> bool {
+    return n > 0
+}
+
+func total(r: Rack<Node>) -> i64 {
+    mut t = 0
+    for n in r.nodes() {
+        t += n.hp
+    }
+    return t
+}
+
+// A closure built from a `mutate` argument writes the caller's value, so
+// two calls of it share that value; and a closure run beside a task
+// touches what it captured, whichever of two it may be.
+func closures_that_share_state() {
+    mut v: Vec<i64> = Vec.new()
+    let p = pusher(mutate v)
+    let h1 = ThreadPool.spawn(requires_pool: false) { p() }
+    // ERROR: `p` writes `v` on both sides [E0961]
+    p()
+    h1.join()!
+    mut nodes: Rack<Node> = Rack.new()
+    mut a = nodes.insert(Node(hp: 1, next: none))
+    let w = writer(mutate a)
+    let h2 = ThreadPool.spawn(requires_pool: false) { w() }
+    mut t = 0
+    // ERROR: `w` writes the node the loop reads [E0961]
+    for n in nodes.nodes() {
+        t += n.hp
+    }
+    h2.join()!
+    println("{t} {v.len()}")
+}
+
+func a_map_of_links_reaches_nodes() {
+    mut nodes: Rack<Node> = Rack.new()
+    mut a = nodes.insert(Node(hp: 1, next: none))
+    mut m: Map<string, Link<Node>> = Map.new()
+    m.insert("a", a)
+    // ERROR: the task writes a node the map reaches [E0962]
+    let h = ThreadPool.spawn(requires_pool: false) { a.hp = 5 }
+    for l in m.values() {
+        println("{l.hp}")
+    }
+    h.join()!
+}
+
+func a_chosen_closure_deletes_beside_a_task() {
+    mut nodes: Rack<Node> = Rack.new()
+    let a = nodes.insert(Node(hp: 1, next: none))
+    let h1 = ThreadPool.spawn(requires_pool: false) { a.hp }
+    let f: func() = if pick(1) { || { nodes.delete(a) } } else { || { println("noop") } }
+    // ERROR: `f` may delete the node the task reads [E0962]
+    f()
+    println("{h1.join()!}")
+    let b = nodes.insert(Node(hp: 2, next: none))
+    let h2 = ThreadPool.spawn(requires_pool: false) { b.hp }
+    let g: func() = if pick(1) { || { nodes.delete(b) } } else { || { println("noop") } }
+    let outer = || { g() }
+    // ERROR: `outer` runs `g`, which may delete the node the task reads [E0962]
+    outer()
+    println("{h2.join()!}")
+}
+
+func a_closure_writes_beside_a_task() {
+    mut nodes: Rack<Node> = Rack.new()
+    mut a = nodes.insert(Node(hp: 1, next: none))
+    let w = || { a.hp = 5 }
+    let h = ThreadPool.spawn(requires_pool: false) { total(nodes) }
+    // ERROR: `w` writes a node the task reads [E0962]
+    w()
+    println("{h.join()!}")
+}
+
 func main() {
     mut count = 0
     // ERROR: written by the task, read beside it [E0960]
@@ -227,6 +310,16 @@ func main() {
     let h30 = ThreadPool.spawn(requires_pool: false) { "bb".chars().count() }
     println("{"cc".chars().count()}")
     println("{h30.join()!}")
+    // `keys()` builds its closure from the map alone, which holds no node and
+    // no function value, so walking it beside a task that reads a node is
+    // fine (#3034).
+    mut names: Map<string, i64> = Map.new()
+    names.insert("a", 1)
+    let h31 = ThreadPool.spawn(requires_pool: false) { n1.hp }
+    for k in names.keys() {
+        println("{k}")
+    }
+    println("{h31.join()!}")
     let h13 = ThreadPool.spawn(requires_pool: false) { n1.hp + n2.hp }
     println("{v.len()}")
     println("{h13.join()!}")

@@ -227,6 +227,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -237,7 +238,7 @@ mod tests {
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,
-            locals: vec![],
+            locals: vec![].into(),
             blocks: vec![MirBlock {
                 id: BlockId(0),
                 statements: stmts,
