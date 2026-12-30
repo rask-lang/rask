@@ -901,7 +901,7 @@ impl ToDiagnostic for crate::TypeError {
                      surfacing later as a missing function during codegen"
                 )
             }
-            NotDisplayable { ty, debug_only, is_wrapper, interpolated, fallible_text, span } => {
+            NotDisplayable { ty, debug_only, is_wrapper, interpolated, fallible_text, type_param, span } => {
                 let site = if *interpolated { "this placeholder" } else { "this call" };
                 let mut diag = Diagnostic::error(format!(
                     "`{}` does not implement `Displayable`",
@@ -935,6 +935,13 @@ impl ToDiagnostic for crate::TypeError {
                             "supply the missing case — `{value ?? \"none\"}` — or narrow \
                              first with `if value? as v { … }`",
                         );
+                } else if *type_param {
+                    diag = diag
+                        .with_note(format!(
+                            "a generic body is checked with `{ty}`'s bounds, and none of them \
+                             renders it, so some `{ty}` this is called with may not [std.fmt/D4]"
+                        ))
+                        .with_fix(format!("bound it: `<{ty}: Displayable>`, or show it with `{{value:debug}}`"));
                 } else if let Some(m) = fallible_text {
                     diag = diag
                         .with_note(format!(
@@ -2879,7 +2886,16 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("two conformances of one interface can each have a `{method}`, and a call picks one by its arguments (type.generics/GT7). These take the same arguments, so `x.{method}(…)` has nothing to pick by. This is about the name, not about who owns the type or the interface: there is no orphan rule [type.generics/MN3]".replace("{method}", method))
             }
 
-            DuplicateMethod { ty, method, first, span } => {
+            DuplicateMethod { method, first, meets_at: Some(at), span, .. } => {
+                Diagnostic::error(format!("`{}` is defined twice for `{}`", method, at))
+                    .with_code("E0898")
+                    .with_primary(*span, format!("this block's `{}` fits `{}`", method, at))
+                    .with_secondary(*first, "and so does this one")
+                    .with_fix(format!("keep one `{method}` for `{at}`: delete one, or give one block a header `{at}` doesn't fit", method = method, at = at))
+                    .with_why("blocks with different headers can each define a method only while no instance fits both; one that fits both has two bodies under one name, and a call took whichever block it found first [type.generics/MN2]")
+            }
+
+            DuplicateMethod { ty, method, first, meets_at: None, span } => {
                 Diagnostic::error(format!("`{}` already defines `{}`", ty, method))
                     .with_code("E0898")
                     .with_primary(*span, "defined again here")

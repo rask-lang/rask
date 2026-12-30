@@ -268,6 +268,9 @@ pub enum TypeError {
         /// A method on the type that answers its text fallibly
         /// (`cstring.decode`), which is the fix when there is one.
         fallible_text: Option<String>,
+        /// A type parameter whose bounds don't render it: the fix is a
+        /// bound, not a conformance.
+        type_param: bool,
         span: Span,
     },
     /// A generic instance renders a value that no block renders at its
@@ -1149,6 +1152,9 @@ pub enum TypeError {
         ty: String,
         method: String,
         first: Span,
+        /// For two `extend` blocks with different headers: the instance
+        /// both fit (`Opt<string>` for `Opt<T>` and `Opt<string>`).
+        meets_at: Option<String>,
         span: Span,
     },
 

@@ -13,6 +13,7 @@
 | **C1: Default** | `rask describe <file>` — human-readable text output |
 | **C2: JSON** | `--format json` — machine-readable JSON |
 | **C3: Private** | `--all` — include private items (`"public": false`) |
+| **C4: API file** | `rask api --write [dir]` — write the package's `rask.api` (AF1) |
 
 <!-- test: parse -->
 ```rask
@@ -56,6 +57,9 @@
 | `functions` | `Function[]` | Top-level functions |
 | `constants` | `Constant[]` | Top-level constants |
 | `externs` | `ExternFunc[]` | External function declarations |
+| `aliases` | `Alias[]` | `type X = Y` and `type alias X = Y` |
+| `unions` | `Union[]` | Union declarations |
+| `exports` | `Export[]` | Re-exports (`export internal.Name as N`) |
 
 ## Function
 
@@ -64,6 +68,7 @@
 | **F1: Self mode** | `self_mode` is `"self"`, `"mutate"`, or `"take"`; absent for standalone functions |
 | **F2: Result split** | Return type split into `ok`/`err` for `T or E` types |
 | **F3: Optional fields** | `type_params`, `attrs`, `unsafe`, `comptime` omitted when absent/false |
+| **F4: Type parameters as written** | Each `type_params` entry is the parameter as declared, bounds and all: `"T"`, `"T: Comparable + Copy"`, `"comptime N: usize"`, `"Rhs = Self"`. A changed bound changes what callers may pass, so a name alone understated the signature. The same holds for structs, enums, interfaces and aliases |
 
 ```json
 {
@@ -88,7 +93,7 @@
 | `params` | `Param[]` | Parameters (excluding self) |
 | `returns` | `Returns` | Return type |
 | `self_mode` | `string?` | `"self"`, `"mutate"`, or `"take"` |
-| `type_params` | `string[]?` | Generic type parameter names |
+| `type_params` | `string[]?` | Type parameters as written (F4) |
 | `attrs` | `string[]?` | Attributes (`@inline`, `@entry`, etc.) |
 | `unsafe` | `bool?` | True if `unsafe func` |
 | `comptime` | `bool?` | True if `comptime func` |
@@ -99,7 +104,8 @@
 |-------|------|-------------|
 | `name` | `string` | Parameter name |
 | `type` | `string` | Type as written in source |
-| `mode` | `string` | `"borrow"` (default), `"mutate"`, or `"take"` |
+| `mode` | `string` | `"borrow"` (default), `"mutate"`, `"take"` or `"deleting"` |
+| `default` | `string?` | The default value's source text, when the parameter has one |
 
 ### Returns
 
@@ -141,9 +147,10 @@
 | `name` | `string` | Struct name |
 | `public` | `bool` | Whether the struct is `public` |
 | `extended` | `bool?` | Present and `true` when the entry is an `extend` block on a type this file doesn't declare publicly (T2). Omitted otherwise |
-| `type_params` | `string[]?` | Generic type parameter names |
-| `attrs` | `string[]?` | Attributes (`@resource`, etc.) |
-| `fields` | `Field[]` | Struct fields. Each is `{ name, type, public }` plus `doc` when the field carries a `///` comment |
+| `type_params` | `string[]?` | Type parameters as written (F4) |
+| `attrs` | `string[]?` | Attributes (`@resource`, `@copies`, etc.) |
+| `implements` | `string[]?` | Interfaces from `T implements I` blocks, each with its `where` condition: `"Displayable where T: Displayable"` |
+| `fields` | `Field[]` | Struct fields. Each is `{ name, type, public }` plus `doc` when the field carries a `///` comment and `default` (source text) when it has one |
 | `methods` | `Function[]` | Methods from struct body and extend blocks |
 
 ## EnumType
@@ -170,7 +177,9 @@
 |-------|------|-------------|
 | `name` | `string` | Enum name |
 | `public` | `bool` | Whether the enum is `public` |
-| `type_params` | `string[]?` | Generic type parameter names |
+| `type_params` | `string[]?` | Type parameters as written (F4) |
+| `attrs` | `string[]?` | Attributes |
+| `implements` | `string[]?` | As for structs |
 | `variants` | `Variant[]` | Enum variants |
 | `methods` | `Function[]` | Methods from extend blocks |
 
@@ -191,6 +200,24 @@
   ]
 }
 ```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `type_params` | `string[]?` | As written (F4): `interface Scale<Rhs>` |
+| `extends` | `string[]?` | Super-interfaces |
+| `assoc_types` | `string[]?` | Associated types as written: `"type Out: Comparable"` |
+| `duck` | `bool?` | True for a `duck interface` |
+| `unsafe` | `bool?` | True for an `unsafe interface` |
+
+## Alias, Union, Export
+
+```json
+{ "name": "Meters", "public": true, "type": "f64", "transparent": false, "implements": ["Equal"] }
+{ "name": "Raw", "public": true, "fields": [{ "name": "i", "type": "i32", "public": true }] }
+{ "path": ["internal", "Parser"], "alias": "P" }
+```
+
+`transparent` is true for `type alias X = Y` and false for a nominal `type X = Y`.
 
 ## Import
 
@@ -234,6 +261,76 @@
 |------|-------------|
 | **VR1: Minor additions** | Adding optional fields keeps version at `1`; consumers ignore unknown keys |
 | **VR2: Breaking changes** | Changing field semantics or removing fields bumps to `v2` |
+
+## API File
+
+A package keeps its public API in a checked-in file, `rask.api`, so a change to it shows up in review as its own small diff: a parameter that became `take`, a function that turned `public`, a return type that grew `or E`, a struct that stopped being hashable because someone added a private float. Inside a large implementation diff those are one line among hundreds.
+
+| Rule | Description |
+|------|-------------|
+| **AF1: One file per project** | `rask api --write [dir]` writes `rask.api` at the package root. It covers the root package and every subpackage under it (`struct.modules/PO1`), each line prefixed with the package's path: `parse: …`, `parse.lexer: …`. Path dependencies and fetched packages aren't included. A single file is refused: a program nothing imports has no API to keep. `--write` with `--all` is refused: the file is the public API only |
+| **AF2: One line per item** | Every public item, public member and public conformance gets a line that names it in full: `parse: func Parser.next(mutate self) -> Token`, not `next` indented under a `Parser` header. Types and bounds are written as the source writes them (F4); a default is written as `rask fmt` writes it, on one line. A line carries what a caller can observe: `unsafe` and `comptime` on a function, annotations on a field (`@rename("port") Cfg.port: i64`; lint switches like `@allow` are left out), an enum's backing type and each variant's value (`enum Flag: u8`, `Flag.B = 2`). A constant without a written type shows the type the checker inferred, and its value when it's a literal. No doc comments, no private items, no file names |
+| **AF3: Facts the source doesn't say** | What callers rely on but the declaration may not spell out gets a line of its own: `Key copies`, `Key is linear`, `Key is local`, and `Key derives I` for each of `Equal`, `Hashable`, `Comparable`, `Cloneable`, `Debug`, `Encode`, `Decode` the type gets structurally rather than by a written `implements`. A struct with private fields is written `struct Key { .. }`. A generic type's facts are taken at `i64` for every parameter and say so: `Pair<i64> derives Equal`. A type with comptime parameters gets none |
+| **AF4: Ordered by name** | Items sort by package path, then name, so moving a function between files changes nothing. Under a type: its head, its facts (sorted), fields and variants in declaration order (order is layout and, for a union or a C-facing struct, ABI), then conformances and methods, sorted |
+| **AF5: Checked when present** | `rask check <dir>` compares the package with its `rask.api` when the file exists. A difference is an error listing the removed and added lines, and the run exits 1. A package without the file isn't compared: the file's presence is the opt-in |
+| **AF6: Required to publish** | `rask publish` refuses a package without `rask.api`, or with a stale one. A published package has importers, so its API diff is the review that matters most |
+| **AF7: Accepting a change** | `rask api --write` overwrites the file with the package as it is, and leaves it alone when nothing changed. The file is output, never merged; the diff is where it's reviewed |
+
+I chose one line per item over the indented `rask api` listing because a diff line has to say by itself what changed. An indented method line loses its type as soon as the diff trims the context around it, and so does the error in AF5.
+
+I chose one file per project over one per package. Per-package files leave a subpackage's API unchecked unless someone remembers to write a file there too, and the package path on each line keeps the diff readable. The prefix makes a line grep-able by package.
+
+AF3 exists because the declaration alone misses the breaking changes Rask makes easy to cause: whether a type copies, is linear or is thread-local, and which structural conformances it gets, all follow from its fields, private ones included. Adding a private `f64` to a public struct removes `Hashable`, and every caller using it as a map key breaks. Without the fact line, the file wouldn't change.
+
+Types are written as the source writes them, not resolved to their package. A rename through `import x as y` shows as a change even though the type is the same, and two packages' `Token` types read alike. Resolving every type needs the checker's names for types in other packages, which `rask api` doesn't have yet; the source spelling is what a reviewer reads anyway.
+
+I made the file opt-in for `rask check` rather than required for every package. An application's own package has no importers, and a file there would be churn nobody reads. `rask publish` requires it (AF6). Comparing against the last published version to suggest a semver bump isn't specified yet.
+
+```
+// Public API of package `parse` and its subpackages. Written by `rask api --write`; `rask check` fails when it's stale.
+parse: struct Ast { .. }
+parse: Ast is linear
+parse: Ast.root: Node
+parse: const MAX_DEPTH: usize = 64
+parse: enum ParseError
+parse: ParseError derives Debug
+parse: ParseError derives Equal
+parse: ParseError.Eof
+parse: ParseError.Unexpected(Token)
+parse: ParseError implements Displayable
+parse: func ParseError.message(self) -> string
+parse: export lexer.Token
+parse: func parse(take src: string, depth: usize = 64) -> Ast or ParseError
+parse: type alias Span = (usize, usize)
+parse.lexer: @copies struct Token
+parse.lexer: Token copies
+parse.lexer: Token.kind: Kind
+parse.lexer: Token.span: Span
+```
+
+| Item | Line |
+|------|------|
+| Struct, union | `struct Name<T: Bound>`, `union Name`, attributes first: `@copies struct Vec2`; ` { .. }` when it has private fields |
+| Field | `Name.field: Type`, plus ` = default` when it has one |
+| Enum, variant | `enum Name`, then `Name.Variant` or `Name.Variant(Type, …)` |
+| Interface | `interface Name<P>: Super` (`duck interface`, `unsafe interface`), then `Name.type Out: Bound` and `func Name.method(…)` |
+| Fact | `Name copies`, `Name is linear`, `Name is local`, `Name derives Interface` (AF3) |
+| Conformance | `Name implements Interface` |
+| Method | `func Name.method(…)` |
+| Function | `func name<T: Bound>(mode param: Type = default) -> R or E` |
+| Constant | `const NAME: Type`, plus ` = value` for a literal |
+| Type | `type Name = Target` or `type alias Name = Target`, with ` implements I, …` |
+| Re-export | `export path.Name`, or `export path.Name as Alias` |
+
+Public methods on a type the package doesn't declare public (T2) get their method lines and no head: `parse: func char.is_ident(self) -> bool`. The methods are callable, so they're API; the type isn't the package's to describe.
+
+```
+$ rask check
+error: the public API changed, and rask.api is out of date
+    = note: - parse: func parse(src: string) -> Ast
+            + parse: func parse(take src: string) -> Ast or ParseError
+    = fix: run `rask api --write` to accept the change, then commit rask.api with it
+```
 
 ## Edge Cases
 
@@ -360,6 +457,7 @@ server (src/server.rk)
 
 - Function bodies, expressions, or implementation details
 - Type inference results — only explicitly written types
+- Conformances the checker infers; only `implements` blocks the module writes
 - Private items (unless `--all`)
 - Function bodies' doc comments beyond the declaration's own `///`
 

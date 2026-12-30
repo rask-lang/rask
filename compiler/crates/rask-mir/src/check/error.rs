@@ -368,6 +368,15 @@ pub enum OwnershipErrorKind {
         why: BoxedBound,
     },
 
+    /// type.interfaces/TR19: a value that has to be consumed converted to an
+    /// `any I`, whose release would drop it unconsumed.
+    LinearBoxed {
+        /// The interface, as the program names it.
+        interface: String,
+        /// The value's type as written.
+        ty: String,
+    },
+
     /// conc.async/B4: two arguments a callee may use at the same time conflict.
     ParallelArgsConflict {
         what: String,

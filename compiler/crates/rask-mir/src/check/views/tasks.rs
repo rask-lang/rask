@@ -338,14 +338,18 @@ pub(super) fn task_bound(frame: &Frame, program: &Program) -> Vec<Finding> {
     found
 }
 
-/// A plain `any I` may cross tasks, so a value that can't may not become
-/// one (type.interfaces/TR17).
-pub(super) fn task_bound_boxes(frame: &Frame) -> Vec<Finding> {
+/// Conversions to `any I` the value's type rules out: a plain `any I` may
+/// cross tasks (type.interfaces/TR17), and its release consumes nothing
+/// (TR19).
+pub(super) fn refused_boxes(frame: &Frame) -> Vec<Finding> {
     frame
         .func
-        .task_bound_boxes
+        .refused_boxes
         .iter()
-        .map(|b| Finding::TaskBoundBoxed { interface: b.interface.clone(), var: b.var.clone(), at: b.at })
+        .map(|b| match &b.why {
+            crate::BoxRefused::TaskBound(var) => Finding::TaskBoundBoxed { interface: b.interface.clone(), var: var.clone(), at: b.at },
+            crate::BoxRefused::Linear(ty) => Finding::LinearBoxed { interface: b.interface.clone(), ty: ty.clone(), at: b.at },
+        })
         .collect()
 }
 
