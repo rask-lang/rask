@@ -12946,6 +12946,19 @@ fn a_read_only_rack_loop_registers_nothing() {
     assert!(mir.contains("rask_link_register_vec"), "the deleting loop registered nothing:\n{mir}");
 }
 
+/// A `with` alias joined with an element of its Vec. Giving the alias away is
+/// the error; the join of a held part with a fresh box (E1030) is not, and
+/// main reported both, the second naming a "new Heap" that isn't there
+/// (#2930). A compile_errors marker can only ask for E0919, not that E1030
+/// stays away.
+#[test]
+fn with_alias_join_reports_only_the_give_away() {
+    let (checked, output) = check_fixture("with_alias_join.rk");
+    assert!(!checked, "giving away a `with` alias is refused:\n{output}");
+    assert!(output.contains("E0919"), "the give-away of `a` is the error:\n{output}");
+    assert!(!output.contains("E1030"), "neither arm is a new box:\n{output}");
+}
+
 /// A script's const read from a function is a module const; one read only
 /// by the script's statements runs in source order (#2820).
 #[test]
