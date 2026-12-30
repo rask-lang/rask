@@ -18,7 +18,7 @@ extend time {
 }
 
 /// A span of time.
-@runtime_scalar(i64)
+@runtime_scalar(u64)
 @copies
 public struct Duration { }
 
@@ -65,7 +65,7 @@ extend Duration {
 }
 
 /// A point in monotonic time.
-@runtime_scalar(i64)
+@runtime_scalar(u64)
 @copies
 public struct Instant { }
 
@@ -245,10 +245,12 @@ Duration implements Sub {
     public func sub(self, other: Duration) -> Duration {}
 }
 
-/// A4: scale a duration. Both directions — `d * 3` and `3 * d`.
+/// A4: scale a duration. Both directions — `d * 3` and `3 * d`. The count
+/// wraps like the rest of the arithmetic (D4); the low 64 bits of a product
+/// are the same read signed or unsigned, so `n` goes in as its bits.
 Duration implements Mul<i64> {
     public func mul(self, n: i64) -> Duration {
-        return Duration.nanos((self.as_nanos().wrap<i64>() * n).wrap<u64>())
+        return Duration.nanos(self.as_nanos().wrapping_mul(n.wrap<u64>()))
     }
 }
 
@@ -256,13 +258,15 @@ i64 implements Mul<Duration> {
     type Out = Duration
 
     public func mul(self, span: Duration) -> Duration {
-        return Duration.nanos((span.as_nanos().wrap<i64>() * self).wrap<u64>())
+        return Duration.nanos(span.as_nanos().wrapping_mul(self.wrap<u64>()))
     }
 }
 
+/// The nanoseconds divide unsigned: read as an `i64`, a span of 2^63 ns or
+/// more halved to a negative count.
 Duration implements Div<i64> {
     public func div(self, n: i64) -> Duration {
-        return Duration.nanos((self.as_nanos().wrap<i64>() / n).wrap<u64>())
+        return Duration.nanos(self.as_nanos() / n.wrap<u64>())
     }
 }
 

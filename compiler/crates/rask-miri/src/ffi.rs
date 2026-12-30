@@ -18,7 +18,7 @@ use libffi::raw;
 
 use std::cell::{Cell, RefCell};
 
-use crate::{ct, exec, Program, Trap};
+use crate::{ct, exec, memory, Program, Trap};
 
 thread_local! {
     /// C calls in progress on this thread that catch panics.
@@ -58,6 +58,7 @@ extern "C" {
     ) -> *mut CaughtPanic;
     pub(crate) fn rask_unwind_head() -> *mut c_void;
     pub(crate) fn rask_unwind_run_to(head: *mut c_void);
+    pub(crate) fn rask_panic_unwinding() -> c_int;
     fn rask_panic_release_held();
     pub(crate) fn rask_panic_rethrow(msg: *mut c_char, located: c_int) -> !;
 }
@@ -332,6 +333,36 @@ fn native(p: &'static Program, idx: usize) -> Result<&'static NativeFn, String> 
         .map_err(|e| e.clone())
 }
 
+/// `!` on an error or on `none` panics through one of these runtime calls.
+/// Comptime notes what it found from the call's arguments, so the compile
+/// error can say a value was an error without reading the panic text back
+/// (ctrl.comptime/CT47). The `_at` forms take file, line and column first.
+/// A panic raised while an earlier one unwinds (an `ensure` running) is
+/// contained by the runtime; the earlier one stops the run, so this one says
+/// nothing about it.
+fn note_forced(name: &str, args: &[u128]) {
+    // SAFETY: reads the runtime's thread-local unwind depth.
+    if unsafe { rask_panic_unwinding() } != 0 {
+        return;
+    }
+    let last = || args.last().copied();
+    let what = match name {
+        "rask_panic_forced_error" | "rask_panic_forced_error_at" => {
+            // SAFETY: the runtime is about to read this `RaskStr` too.
+            let text = last()
+                .filter(|&h| h != 0)
+                .map(|h| String::from_utf8_lossy(unsafe { memory::string_bytes(h as usize) }).into_owned());
+            ct::Forced::Error(text.filter(|t| !t.is_empty()))
+        }
+        "rask_panic_unwrap" | "rask_panic_unwrap_at" => match last().map(|w| w as u32) {
+            Some(0) => ct::Forced::Absent,
+            _ => ct::Forced::Error(None),
+        },
+        _ => return,
+    };
+    ct::note_forced(what);
+}
+
 /// Call imported function `idx`.
 pub(crate) fn call_import(p: &'static Program, idx: usize, args: &[u128]) -> Result<Vec<u128>, Trap> {
     if ct::active() {
@@ -341,6 +372,7 @@ pub(crate) fn call_import(p: &'static Program, idx: usize, args: &[u128]) -> Res
             ct::Allowed::Skip => return Ok(f.sig.returns.iter().map(|_| 0).collect()),
             ct::Allowed::Deny => return Err(Trap::Stop(ct::Stop::Forbidden(f.name.clone()))),
         }
+        note_forced(&f.name, args);
     }
     let n = native(p, idx).map_err(Trap::Fatal)?;
     n.sig.call(n.addr, args)

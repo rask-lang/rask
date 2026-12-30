@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value written into a variable after its `ensure` was cancelled is owed
+// like any fresh one (ctrl.ensure/C7). The cancel sets the ensure's flag, so
+// at run time the cleanup stands down and the new value leaked, while the
+// checker counted the cleanup as paying for it (#2802).
+
+@resource
+struct Conn {
+    id: i64,
+}
+
+extend Conn {
+    func close(take self) {
+        println("close {self.id}")
+    }
+}
+
+func eat(take c: Conn) {
+    c.close()
+}
+
+func mk(n: i64) -> Conn? {
+    return Conn(id: n)
+}
+
+func give(take o: Conn?) {
+    if o? as h {
+        h.close()
+    }
+}
+
+func early(n: i64) -> i64 {
+    mut c = Conn(id: n)
+    ensure c.close()
+    eat(c)
+    c = Conn(id: n + 50)
+    return 0   // ERROR: still owed [E0805]
+}
+
+func at_end(n: i64) {
+    mut c = Conn(id: n)
+    ensure c.close()
+    c.close()
+    c = Conn(id: n + 1)   // ERROR: still owed [E0805]
+}
+
+func optional(n: i64) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    give(o)
+    o = mk(n + 1)
+    return 0   // ERROR: still owed [E0805]
+}
+
+func one_path(n: i64, b: bool) -> i64 {
+    mut c = Conn(id: n)
+    ensure c.close()
+    if b {
+        eat(c)
+        c = Conn(id: n + 1)
+    }
+    return 0   // ERROR: still owed [E0805]
+}
+
+func each_pass(n: i64) -> i64 {
+    mut c = Conn(id: n)
+    ensure c.close()
+    for i in 0..3 {
+        eat(c)
+        c = Conn(id: n + i)
+    }
+    return 0   // ERROR: still owed [E0805]
+}
+
+struct Holder {
+    c: Conn,
+}
+
+func field(n: i64) -> i64 {
+    mut h = Holder(c: Conn(id: n))
+    ensure h.c.close()
+    eat(h.c)
+    h.c = Conn(id: n + 1)
+    return 0   // ERROR: still owed [E0805]
+}
+
+func field_one_path(n: i64, b: bool) -> i64 {
+    mut h = Holder(c: Conn(id: n))
+    ensure h.c.close()
+    if b {
+        eat(h.c)
+        h.c = Conn(id: n + 1)
+    }
+    return 0   // ERROR: still owed [E0805]
+}
+
+func whole(n: i64) -> i64 {
+    mut h = Holder(c: Conn(id: n))
+    ensure h.c.close()
+    eat(h.c)
+    h = Holder(c: Conn(id: n + 1))
+    return 0   // ERROR: still owed [E0805]
+}
+
+// The cleanup of an `ensure` in a block runs at the block's end, and
+// stands down there when the first value was consumed: the refill on one
+// path is still owed when the function returns.
+func block_one_path(n: i64, b: bool) -> i64 {
+    {
+        mut c = Conn(id: n)
+        ensure c.close()
+        if b {
+            eat(c)
+            c = Conn(id: n + 1)
+        }
+    }
+    return 0   // ERROR: still owed [E0805]
+}
+
+// Emptying the variable after the cancel doesn't uncancel the `ensure`: a
+// value stored after `o = none` is owed too.
+func emptied_then_refilled(n: i64) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    give(o)
+    o = none
+    o = mk(n + 1)
+    return 0   // ERROR: still owed [E0805]
+}
+
+func emptied_on_both_paths(n: i64, b: bool) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    if b {
+        give(o)
+        o = none
+    } else {
+        give(o)
+        o = none
+    }
+    o = mk(n + 1)
+    return 0   // ERROR: still owed [E0805]
+}
+
+// Where an emptied path meets one that never cancelled, a value written
+// later is still owed along the emptied one.
+func emptied_after_fill(n: i64, b: bool) -> i64 {
+    mut o: Conn? = none
+    ensure if o? as h { h.close() }
+    if b {
+        o = mk(n)
+        give(o)
+        o = none
+    }
+    o = mk(n + 1)
+    return 0   // ERROR: still owed [E0805]
+}
+
+func refilled_where_tested_empty(n: i64, b: bool) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    if b {
+        give(o)
+        o = none
+    }
+    if o is none {
+        o = mk(n + 1)
+    }
+    return 0   // ERROR: still owed [E0805]
+}
+
+func main() {
+    println("{early(1)}")
+    at_end(2)
+    println("{optional(3)}")
+    println("{one_path(4, true)}")
+    println("{each_pass(5)}")
+    println("{field(6)}")
+    println("{field_one_path(7, true)}")
+    println("{whole(8)}")
+    println("{block_one_path(9, true)}")
+    println("{emptied_then_refilled(10)}")
+    println("{emptied_on_both_paths(11, true)}")
+    println("{emptied_after_fill(12, true)}")
+    println("{refilled_where_tested_empty(13, true)}")
+}
