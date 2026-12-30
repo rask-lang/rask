@@ -25,7 +25,7 @@ fn compiled(src: &str) -> rask_compiler::CompileResult {
     let n = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
     let path: PathBuf = std::env::temp_dir().join(format!("rask_reach_{}_{}.rk", std::process::id(), n));
     std::fs::File::create(&path).and_then(|mut f| f.write_all(src.as_bytes())).expect("write tmp file");
-    let output = compile_file(path.to_str().unwrap(), &CompilerConfig::new(CfgConfig::from_host("debug", vec![])));
+    let output = compile_file(path.to_str().unwrap(), &CompilerConfig::new(CfgConfig::from_host(&rask_ast::Profile::debug(), vec![])));
     let _ = std::fs::remove_file(&path);
     output.result.unwrap_or_else(|| panic!("expected the program to compile: {:?}", output.diagnostics))
 }

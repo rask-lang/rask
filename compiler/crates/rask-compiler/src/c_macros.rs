@@ -75,10 +75,17 @@ fn wrapper(call: &MacroCall, types: &rask_check::TypeTable) -> Option<Wrapper> {
     let param_types: Vec<rask_types::Type> = call.args.iter().map(|a| sig_type(a, types)).collect::<Option<_>>()?;
     let ret_ty = sig_type(&call.result, types)?;
     let parts: Vec<String> = call.arg_c.iter().map(|c| symbol_part(c)).collect();
-    // `cb.F` → `2cb_1F`, `pa.c.F` → `2pa_1c_1F`: each part after its
-    // length, so no package, alias, macro name or argument types run into
-    // another's however they're spelled.
-    let symbol: Vec<String> = call.symbol.split('.').map(|part| format!("{}{}", part.len(), part)).collect();
+    // `cb.F` → `2cb_1F`, `c#2.F` → `4c_h2_1F`: each part escaped (`_` →
+    // `_u`, `#` → `_h`) and after its length, so no package, macro name or
+    // argument types run into another's however they're spelled.
+    let symbol: Vec<String> = call
+        .symbol
+        .split('.')
+        .map(|part| {
+            let part = part.replace('_', "_u").replace('#', "_h");
+            format!("{}{}", part.len(), part)
+        })
+        .collect();
     let symbol = symbol.join("_");
     let name = if parts.is_empty() {
         format!("rask_macro_{}", symbol)

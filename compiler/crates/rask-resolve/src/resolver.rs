@@ -118,10 +118,11 @@ pub struct Resolver {
     /// What an import path names, and from which package each file imports.
     import_index: crate::ImportIndex,
     file_package_ids: HashMap<u16, PackageId>,
-    /// Files holding a translated C header: no package's, so their names go
-    /// in the global scope, where every package that imports the header
-    /// reaches them (`PackageRegistry::translated_headers`).
-    translated_headers: HashSet<u16>,
+    /// Per C header package, the names it leaves to another declaration of
+    /// their C symbol, and that symbol (struct.c-interop/CI4).
+    c_overrides: HashMap<PackageId, HashMap<String, String>>,
+    /// Per C header package, what its translation skipped, and why.
+    c_skipped: HashMap<PackageId, HashMap<String, String>>,
     /// Each dependency's top-level scope, where its functions, externs and
     /// imports are bound. Two packages may each declare `helper`.
     package_scopes: HashMap<PackageId, ScopeId>,
@@ -184,7 +185,9 @@ pub struct Resolver {
     reported_missing_imports: HashSet<String>,
     lazy_imports: HashMap<String, Vec<String>>,
     /// Maps struct/enum base names to their type params (for extend blocks)
-    type_param_map: HashMap<String, Vec<TypeParam>>,
+    /// Each struct's and enum's type parameters, by its symbol, for the
+    /// `extend` blocks written on it.
+    type_param_map: HashMap<SymbolId, Vec<TypeParam>>,
     /// Each `extend` block's type parameters, by the block's declaration id
     /// (`header_params`).
     extend_header_params: HashMap<NodeId, Vec<String>>,
@@ -270,7 +273,8 @@ impl Resolver {
             import_index: crate::ImportIndex::default(),
             extern_symbols: HashMap::new(),
             file_package_ids: HashMap::new(),
-            translated_headers: HashSet::new(),
+            c_overrides: HashMap::new(),
+            c_skipped: HashMap::new(),
             package_scopes: HashMap::new(),
             symbol_prefixes: HashMap::new(),
             external_packages: HashSet::new(),
@@ -621,6 +625,17 @@ impl Resolver {
         if let Some(&sym) = exports.get(member) {
             return Some(sym);
         }
+        // A C function the header leaves to the declaration that stands (CI4).
+        if let Some(symbol) = self.c_overrides.get(&pkg_id).and_then(|o| o.get(member)) {
+            if let Some(&sym) = self.extern_symbols.get(symbol) {
+                return Some(sym);
+            }
+        }
+        if let Some(skipped) = self.c_skipped.get(&pkg_id) {
+            let why = skipped.get(member).cloned();
+            self.errors.push(ResolveError::not_in_c_header(written.to_string(), member.to_string(), why, span));
+            return None;
+        }
         let suggestion = nearest_name(member, exports.keys().map(String::as_str));
         self.errors.push(ResolveError::no_such_package_member(
             written.to_string(),
@@ -847,7 +862,8 @@ impl Resolver {
 
         self.import_index = crate::ImportIndex::new(registry, current_package);
         self.package_imports = registry.scopes(&self.import_index).imports;
-        self.translated_headers = registry.translated_headers().clone();
+        self.c_overrides = registry.c_overrides().clone();
+        self.c_skipped = registry.c_skipped().clone();
         let mut prefixes_taken = HashSet::new();
         for pkg in registry.packages() {
             for file in &pkg.files {
@@ -1096,6 +1112,7 @@ impl Resolver {
                             abi: e.abi.clone(),
                             params: e.params.iter().filter_map(|p| p.ty.clone()).collect(),
                             ret_ty: e.ret_ty.clone(),
+                            decl: decl.id,
                         },
                         None,
                         Span::new(0, 0),
@@ -1137,7 +1154,7 @@ impl Resolver {
         let exported = |r: &Self, d: &Decl| {
             let public = match &d.kind {
                 DeclKind::Fn(f) => f.is_pub,
-                DeclKind::Extern(e) => rask_ast::attr::c_macro(&e.attrs).is_none(),
+                DeclKind::Extern(_) => true,
                 DeclKind::Struct(s) => s.is_pub,
                 DeclKind::Enum(e) => e.is_pub,
                 DeclKind::Interface(i) => i.is_pub,
@@ -1318,6 +1335,7 @@ impl Resolver {
                 | DeclKind::Annotation(_)
                 | DeclKind::Extern(_)
                 | DeclKind::Import(_)
+                | DeclKind::CImport(_)
                 | DeclKind::Struct(_)
                 | DeclKind::Enum(_)
                 | DeclKind::Interface(_)
@@ -1443,8 +1461,31 @@ impl Resolver {
                         self.errors.push(e);
                     }
                 }
-                // Expanded into declarations before resolve (struct.c-interop/CI1).
-                DeclKind::CImport(_) => {}
+                // The alias names the header package the registry made of
+                // the headers (struct.c-interop/CI1).
+                DeclKind::CImport(c) => {
+                    let importer = self.package_of(decl.span);
+                    let header = importer
+                        .and_then(|p| self.package_imports.get(&p))
+                        .and_then(|i| i.packages.get(&c.alias))
+                        .copied();
+                    // Several `import c` lines with one alias are one import.
+                    let bound = self.scopes.lookup(&c.alias).and_then(|id| self.symbols.get(id)).is_some_and(
+                        |sym| matches!(sym.kind, SymbolKind::ExternalPackage { package_id } if Some(package_id) == header),
+                    );
+                    if let (Some(package_id), false) = (header, bound) {
+                        let sym_id = self.symbols.insert(
+                            c.alias.clone(),
+                            SymbolKind::ExternalPackage { package_id },
+                            None,
+                            decl.span,
+                            false,
+                        );
+                        if let Err(e) = self.scopes.define(c.alias.clone(), sym_id, decl.span) {
+                            self.errors.push(e);
+                        }
+                    }
+                }
                 DeclKind::Union(union_decl) => {
                     return Some(self.declare_union(union_decl, decl.span));
                 }
@@ -1475,7 +1516,7 @@ impl Resolver {
                     };
                     if let Some(prev_id) = self.scopes.lookup(&extern_decl.name).filter(|id| same_package(self, *id)) {
                         if let Some(prev) = self.symbols.get(prev_id) {
-                            if let SymbolKind::ExternFunction { abi, params, ret_ty } = &prev.kind {
+                            if let SymbolKind::ExternFunction { abi, params, ret_ty, .. } = &prev.kind {
                                 let same = *abi == extern_decl.abi
                                     && *params == param_types
                                     && *ret_ty == extern_decl.ret_ty;
@@ -1503,7 +1544,7 @@ impl Resolver {
                     let symbol = extern_decl.c_symbol();
                     let is_macro = rask_ast::attr::c_macro(&extern_decl.attrs).is_some();
                     if let Some(prev) = self.extern_symbols.get(&symbol).and_then(|id| self.symbols.get(*id)).filter(|_| !is_macro) {
-                        if let SymbolKind::ExternFunction { abi, params, ret_ty } = &prev.kind {
+                        if let SymbolKind::ExternFunction { abi, params, ret_ty, .. } = &prev.kind {
                             let same = *abi == extern_decl.abi
                                 && *params == param_types
                                 && *ret_ty == extern_decl.ret_ty;
@@ -1524,6 +1565,7 @@ impl Resolver {
                             abi: extern_decl.abi.clone(),
                             params: param_types,
                             ret_ty: extern_decl.ret_ty.clone(),
+                            decl: decl.id,
                         },
                         None,
                         decl.span,
@@ -1531,6 +1573,10 @@ impl Resolver {
                     );
                     if !is_macro {
                         self.extern_symbols.entry(symbol).or_insert(sym_id);
+                    } else if let Some(symbol) = self.dependency_symbol(decl, &extern_decl.name) {
+                        // Two headers' `F` are different macros: the C
+                        // function a call goes to is named after this.
+                        self.link_symbols.insert(decl.id, symbol);
                     }
                     if let Err(e) = self.scopes.define(extern_decl.name.clone(), sym_id, decl.span) {
                         self.errors.push(e);
@@ -1785,7 +1831,7 @@ impl Resolver {
 
         // Store type params for extend block resolution
         if !struct_decl.type_params.is_empty() {
-            self.type_param_map.insert(base, struct_decl.type_params.clone());
+            self.type_param_map.insert(sym_id, struct_decl.type_params.clone());
         }
 
         let mut field_syms = Vec::new();
@@ -1866,7 +1912,7 @@ impl Resolver {
 
         // Store type params for extend block resolution
         if !enum_decl.type_params.is_empty() {
-            self.type_param_map.insert(base, enum_decl.type_params.clone());
+            self.type_param_map.insert(sym_id, enum_decl.type_params.clone());
         }
 
         let mut variant_syms = Vec::new();
@@ -1923,6 +1969,22 @@ impl Resolver {
     // =========================================================================
     // Import Resolution
     // =========================================================================
+
+    /// An import path that names no package this importer can reach. Inside
+    /// a dependency, a dependency its manifest doesn't declare says so; one
+    /// declared under a scope this build doesn't link says that; anything
+    /// else is unknown.
+    fn unknown_import(&self, path: &[String], importer: Option<PackageId>, span: Span) -> ResolveError {
+        if let Some(name) = self.import_index.undeclared(path, importer) {
+            let importer = importer
+                .and_then(|i| self.import_index.key(i))
+                .and_then(|k| k.split('.').next())
+                .unwrap_or_default();
+            return ResolveError::undeclared_dependency(importer.to_string(), name.to_string(), span);
+        }
+        let scope = path.first().and_then(|n| self.unlinked_scopes.get(n)).cloned();
+        ResolveError::unknown_package_in_scope(path.to_vec(), scope, span)
+    }
 
     fn resolve_import(&mut self, import_decl: &ImportDecl, decl_id: NodeId, span: Span) {
         let path = &import_decl.path;
@@ -2011,8 +2073,7 @@ impl Resolver {
                     self.errors.push(e);
                 }
             } else {
-                let scope = path.first().and_then(|n| self.unlinked_scopes.get(n)).cloned();
-                self.errors.push(ResolveError::unknown_package_in_scope(path.clone(), scope, span));
+                self.errors.push(self.unknown_import(path, importer, span));
                 self.failed_imports.insert(binding_name);
                 return;
             }
@@ -2227,8 +2288,7 @@ impl Resolver {
                 self.errors.push(ResolveError::undefined(symbol_name.clone(), span));
                 return;
             } else {
-                let scope = path.first().and_then(|n| self.unlinked_scopes.get(n)).cloned();
-                self.errors.push(ResolveError::unknown_package_in_scope(path.clone(), scope, span));
+                self.errors.push(self.unknown_import(path, importer, span));
                 self.failed_imports.insert(binding_name);
                 return;
             }
@@ -2423,8 +2483,10 @@ impl Resolver {
         // Every function and method passes through here wherever it's
         // written, so no signature can miss the check.
         self.push_type_params(Self::declared_type_params(&fn_decl.type_params));
-        for ty in fn_decl.params.iter().filter_map(|p| p.ty.as_ref()) {
-            self.check_type_annotation(ty, fn_decl.span);
+        for p in &fn_decl.params {
+            if let Some(ty) = &p.ty {
+                self.check_type_annotation(ty, p.name_span);
+            }
         }
         if let Some(ret) = &fn_decl.ret_ty {
             self.check_type_annotation(ret, fn_decl.span);
@@ -2583,7 +2645,7 @@ impl Resolver {
                 && self.package_of(decl.span).is_some_and(|p| !self.external_packages.contains(&p)))
     }
 
-    /// The link symbol of a dependency's function or const: `libpkg.helper`,
+    /// The link symbol of a dependency's function, const or C macro: `libpkg.helper`,
     /// which no identifier can spell, so it meets neither the program's
     /// `helper` nor another package's.
     fn dependency_symbol(&self, decl: &Decl, name: &str) -> Option<String> {
@@ -2595,7 +2657,7 @@ impl Resolver {
     }
 
     /// The top-level scope `decl` is declared in: the global one for the
-    /// stdlib and translated C headers, else its package's own. A template's
+    /// stdlib, else its package's own. A template's
     /// copy belongs to the program that reached it.
     fn top_level_scope(&mut self, decl: &Decl) -> ScopeId {
         if self.stdlib_mode {
@@ -2603,9 +2665,6 @@ impl Resolver {
         }
         if self.instances.contains(&decl.id) {
             return ScopeId::ROOT;
-        }
-        if self.translated_headers.contains(&decl.span.file_id) {
-            return ScopeId::GLOBAL;
         }
         match self.package_of(decl.span).filter(|p| Some(*p) != self.current_package) {
             Some(pkg) => *self.package_scopes.entry(pkg).or_insert_with(|| self.scopes.package_scope()),
@@ -2646,8 +2705,8 @@ impl Resolver {
     }
 
     /// The interfaces a declaration names outside any type annotation: bounds
-    /// on its type parameters, the interface an `implements` block is for, an
-    /// interface's super-interfaces. An import used only there is still used,
+    /// on its type parameters, the interface an `implements` block is for, a
+    /// `type X = Y implements …` list, an interface's super-interfaces. An import used only there is still used,
     /// and a stdlib one named with no import is an error.
     fn note_interface_uses(&mut self, decl: &Decl) {
         if self.stdlib_mode {
@@ -2661,6 +2720,10 @@ impl Resolver {
             DeclKind::Fn(f) => tys.extend(bounds(&f.type_params)),
             DeclKind::Struct(s) => tys.extend(bounds(&s.type_params)),
             DeclKind::Enum(e) => tys.extend(bounds(&e.type_params)),
+            DeclKind::TypeAlias(a) => {
+                tys.extend(bounds(&a.type_params));
+                tys.extend(a.with_interfaces.iter());
+            }
             DeclKind::Interface(t) => {
                 tys.extend(bounds(&t.type_params));
                 tys.extend(t.super_interfaces.iter());
@@ -2792,8 +2855,21 @@ impl Resolver {
 
     fn resolve_impl(&mut self, id: NodeId, impl_decl: &ImplDecl) {
         // Look up type params from the target type's declaration
-        let base = impl_decl.target_ty.name().unwrap_or_default();
-        let outer_params = self.type_param_map.get(&base).cloned().unwrap_or_default();
+        // The declaration's parameters under the names the header gives them:
+        // in `extend Buf<M>`, `Buf<comptime N: usize>`'s length is `M`, and
+        // `extend Buf<3>` names none.
+        let args = impl_decl.target_ty.args();
+        let outer_params: Vec<_> = self
+            .extended_type_params(impl_decl)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(pos, mut tp)| {
+                if !args.is_empty() {
+                    tp.name = args.get(pos)?.bare_name()?.to_string();
+                }
+                Some(tp)
+            })
+            .collect();
         let params = self.extend_header_params.get(&id).cloned().unwrap_or_else(|| self.header_params(impl_decl));
         self.push_type_params(params.into_iter().collect());
         for method in &impl_decl.methods {
@@ -3179,13 +3255,25 @@ impl Resolver {
     /// position is that parameter, whatever else it could name. A header with
     /// no arguments (`extend Wrapper`) keeps the declaration's names. Each
     /// `where` bound names one too.
+    /// The type parameters of the declaration an `extend` block's header
+    /// names, found the way the header's name is read where it is written.
+    /// By name, a program's `struct Shared` with no parameters read the
+    /// stdlib `Shared<T, S>`'s, and its `extend Shared { func clone }` was
+    /// filed for a `Shared<T, S>` the struct isn't.
+    fn extended_type_params(&self, i: &ImplDecl) -> Vec<TypeParam> {
+        let sym = match &i.target_ty {
+            TypeExpr::Named { path, .. } => match path.as_slice() {
+                [name] => self.scopes.lookup(name),
+                [module, name] => self.module_type(module, name),
+                _ => None,
+            },
+            _ => None,
+        };
+        sym.and_then(|s| self.type_param_map.get(&s)).cloned().unwrap_or_default()
+    }
+
     fn header_params(&self, i: &ImplDecl) -> Vec<String> {
-        let base = i.target_ty.name().unwrap_or_default();
-        let declared: Vec<String> = self
-            .type_param_map
-            .get(&base)
-            .map(|ps| ps.iter().map(|p| p.name.clone()).collect())
-            .unwrap_or_default();
+        let declared: Vec<String> = self.extended_type_params(i).into_iter().map(|p| p.name).collect();
         let args = i.target_ty.args();
         let mut out: Vec<String> = if args.is_empty() { declared.clone() } else { Vec::new() };
         let mut add = |name: &str| {
@@ -3258,7 +3346,9 @@ impl Resolver {
 
     /// IM1 for a type annotation: every stdlib type it names needs its import.
     /// A dotted path is rooted at its first segment: `time.Duration` needs
-    /// `time` in scope and says nothing about a bare `Duration`.
+    /// `time` in scope and says nothing about a bare `Duration`. A path
+    /// through a package (`libpkg.Dog`, `c.Rect`) must name one of its
+    /// members.
     fn check_type_annotation(&mut self, ty: &TypeExpr, span: Span) {
         if self.stdlib_mode {
             return;
@@ -3266,11 +3356,16 @@ impl Resolver {
         // A first segment with more after it is a module: `collections` in
         // `collections.Vec<i64>` needs its import even though `collections`
         // has no namespace type.
-        let mut names: Vec<(String, bool)> = Vec::new();
-        ty.walk_paths(&mut |path| names.push((path[0].clone(), path.len() > 1)));
-        names.retain(|(n, _)| !self.is_type_param(n));
-        for (name, head) in names {
-            self.report_unimported(&name, span, head);
+        let mut paths: Vec<Vec<String>> = Vec::new();
+        ty.walk_paths(&mut |path| paths.push(path.to_vec()));
+        paths.retain(|p| !self.is_type_param(&p[0]));
+        for path in paths {
+            self.report_unimported(&path[0], span, path.len() > 1);
+            let [pkg, member] = path.as_slice() else { continue };
+            let Some(sym) = self.scopes.lookup(pkg).and_then(|id| self.symbols.get(id)) else { continue };
+            if let SymbolKind::ExternalPackage { package_id } = sym.kind {
+                self.package_member(package_id, pkg, member, span);
+            }
         }
     }
 

@@ -621,7 +621,8 @@ pub struct CContext {
 /// An extern that stands for a C function-like macro (PP4).
 #[derive(Debug, Clone)]
 pub struct CMacroDef {
-    /// The extern's name, unique in the program.
+    /// The extern's name, unique in the program: a header package's macro
+    /// carries its link symbol (`c.F`).
     pub name: String,
     /// The macro's name in C: `@c_name` when an import renamed it.
     pub c_name: String,
@@ -716,9 +717,9 @@ pub struct TypedProgram {
     /// that call. Lowering folds a constant one and routes the rest to a C
     /// function for those types.
     pub c_macro_calls: HashMap<NodeId, rask_c_parse::cexpr::MacroCall>,
-    /// What each C macro's body does, by the macro's name, for effect
+    /// What each C macro's body does, by the extern's `Decl` id, for effect
     /// inference. One whose body doesn't parse can't be called and isn't here.
-    pub c_macro_bodies: HashMap<String, rask_ast::decl::CMacroBody>,
+    pub c_macro_bodies: HashMap<NodeId, rask_ast::decl::CMacroBody>,
     /// The symbol a function or const links under, by `Decl` id, where it
     /// isn't its name: a dependency's (`ResolvedProgram::link_symbols`), and
     /// a program function whose name a method or C function already links
@@ -789,6 +790,12 @@ pub struct TypedProgram {
     /// whole scrutinee variable is here by its pattern's id: the value
     /// leaves when that arm is entered, not when the scrutinee is read.
     pub moving_reads: std::collections::HashSet<NodeId>,
+    /// The `match` expressions that take a variable or field they match on:
+    /// an arm hands the whole value or a payload binding (or part of one) to
+    /// a new owner, so after the match it's gone or maybe gone (type.enums,
+    /// `[takes]`). A match on a fresh value isn't listed: nothing names it
+    /// afterwards.
+    pub taking_matches: std::collections::HashSet<NodeId>,
     /// The captures each carrying closure takes, each with its first read
     /// in the closure's body.
     pub moved_captures: HashMap<NodeId, Vec<(String, NodeId)>>,
@@ -844,6 +851,12 @@ pub struct TypedProgram {
     ///
     /// Keyed by `FnDecl::id`, which an instantiation's copy keeps.
     pub mutate_self_fns: std::collections::HashSet<NodeId>,
+    /// The `with` blocks that hold a lock across their body: a binding is
+    /// `read()`, `write()` or `staged()` on a `Shared` whose strategy locks
+    /// (anything but `Local`). A call in the body that can pause keeps the
+    /// lock held while it waits (tool.annotate, `⟨pauses⟩`). Keyed by the
+    /// `WithAs` expression's id.
+    pub lock_withs: std::collections::HashSet<NodeId>,
     /// Each checked function's signature, by `FnDecl::id`. A generic one's
     /// types mention its parameters.
     pub fn_sigs: HashMap<NodeId, rask_types::FnSignature>,

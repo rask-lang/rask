@@ -541,6 +541,17 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     // in one block may be taken in a later-numbered one. An offset from such
     // an address is into the same slot.
     let mut ref_of: HashMap<LocalId, LocalId> = HashMap::new();
+    // Names bound by address (`with c[i] as e`, `for mutate e in c`): their
+    // slot is the element's, so `&e` is an address into the array.
+    let placed: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::BindPlace { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .collect();
     loop {
         let before = ref_of.len();
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
@@ -560,6 +571,11 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             }
             let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
             let root = match rvalue {
+                // `reset(mutate e)` writes into the array the element sits in.
+                MirRValue::Ref(src) if placed.contains(src) => match ref_of.get(src) {
+                    Some(r) => *r,
+                    None => continue,
+                },
                 MirRValue::Ref(src) if frame.named(src) => *src,
                 // `let pb = &bo` binds a copy of the address: writes through
                 // `pb` land in `bo`'s slot all the same. Only into an
@@ -586,13 +602,17 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     }
 
     // `&s` itself, not an address inside it: a call writing through one
-    // writes the whole value.
+    // writes the whole value. `&e` of a name bound by address is inside the
+    // array it was bound from: the array holds what the call stores, so
+    // counting it `e`'s too released a replaced string element twice.
     let mut whole_ref: HashMap<LocalId, LocalId> = func
         .blocks
         .iter()
         .flat_map(|b| b.statements.iter())
         .filter_map(|s| match &s.kind {
-            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(src) } if frame.named(src) => Some((*dst, *src)),
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(src) } if frame.named(src) && !placed.contains(src) => {
+                Some((*dst, *src))
+            }
             _ => None,
         })
         .collect();
@@ -1277,6 +1297,26 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 lent_cells.sort_by_key(|l| l.0);
                 lent_cells.dedup();
                 ev.extend(lent_cells.into_iter().map(Event::WriteThrough));
+                // A closure reaching a name bound by address (`with c[i] as
+                // e`) writes into the array it names an element of, as
+                // `reset(mutate e)` does. Missed, the array's drop landed on
+                // a stale copy and freed the replaced box twice.
+                let mut into_arrays: Vec<LocalId> = reaches
+                    .iter()
+                    .filter(|(c, _)| uses::stmt_reads(stmt, **c))
+                    .flat_map(|(_, cs)| cs.iter())
+                    .filter(|c| placed.contains(c))
+                    .filter_map(|c| ref_of.get(c).copied())
+                    .filter(|r| frame.tracked(r))
+                    .collect();
+                into_arrays.sort_by_key(|l| l.0);
+                into_arrays.dedup();
+                for root in into_arrays {
+                    ev.push(Event::Rewrite(root));
+                    if frame.by_address(&root) {
+                        ev.push(Event::WriteThrough(root));
+                    }
+                }
             }
             for s in before {
                 stmts.push(s);
@@ -1641,12 +1681,41 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             // reads of the join's payload are reads of `h.tags` where it
             // sits, so taking the field into the option here as well moved
             // it twice and freed it twice.
+            // A copy of such a join is one too: `let r = if n > 5 { made() }
+            // else { x }` copies `x` on its way into the second join, and
+            // taking the field into that copy gave all of `h` away on the
+            // path where `x` was none, so nothing freed `h`.
             let joined_with_none = |p: &LocalId| {
-                joins_as_field.contains(p)
-                    || func.blocks.iter().flat_map(|b| &b.statements).any(|s| {
-                        matches!(&s.kind, MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) }
-                            if dst == p && empty_side.contains(v))
-                    })
+                let mut seen: HashSet<LocalId> = HashSet::new();
+                let mut at = *p;
+                while seen.insert(at) {
+                    if joins_as_field.contains(&at) {
+                        return true;
+                    }
+                    let mut src = None;
+                    for s in func.blocks.iter().flat_map(|b| &b.statements) {
+                        match &s.kind {
+                            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } if *dst == at => {
+                                if empty_side.contains(v) {
+                                    return true;
+                                }
+                                src = Some(*v);
+                            }
+                            // The join itself.
+                            MirStmtKind::Phi { dst, args } if *dst == at => {
+                                if args.iter().any(|(_, op)| uses::operand_local(op).is_some_and(|a| empty_side.contains(&a))) {
+                                    return true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    match src {
+                        Some(v) => at = v,
+                        None => return false,
+                    }
+                }
+                false
             };
             for p in into.into_iter().filter(|p| parts.contains_key(p) && !joined_with_none(p)) {
                 let part = parts[&p];

@@ -262,6 +262,14 @@ impl ToDiagnostic for crate::ResolveError {
                     .with_why("imported packages must exist in the project or be declared as dependencies")
             }
 
+            UndeclaredDependency { importer, name } => {
+                Diagnostic::error(format!("`{importer}` imports `{name}`, which its rask.toml doesn't declare"))
+                    .with_code("E0233")
+                    .with_primary(self.span, format!("`{name}` is not a dependency of `{importer}`"))
+                    .with_fix(format!("add `{name}` under `[dependencies]` in `{importer}`'s rask.toml"))
+                    .with_why(format!("a package imports only what its own manifest declares, so whether `{importer}` builds doesn't depend on what the program using it depends on [struct.build/D3b]"))
+            }
+
             ScopedDependencyUse { name, scope } => {
                 let keeps_it = if scope == "dev" {
                     "a debug build or `rask test`"
@@ -473,6 +481,18 @@ impl ToDiagnostic for crate::ResolveError {
                     None => d.with_help(format!(
                         "check the spelling against `{}`'s public declarations",
                         package
+                    )),
+                }
+            }
+            NotInCHeader { alias, member, skipped } => {
+                let d = Diagnostic::error(format!("`{}.{}` isn't in the imported header", alias, member))
+                    .with_code("E0231")
+                    .with_primary(self.span, "not translated");
+                match skipped {
+                    Some(why) => d.with_note(format!("`{}` was skipped: {}", member, why)),
+                    None => d.with_note(format!(
+                        "no declaration named `{}`; `rask bindc` shows what the header translates to",
+                        member
                     )),
                 }
             }

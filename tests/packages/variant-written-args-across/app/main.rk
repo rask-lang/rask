@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The written `<string>` fixes the payload type through a package-qualified
+// receiver as it does through a bare one (#2650).
+import liba
+
+func main() {
+    let o = liba.Opt<string>.Some(4)
+    match o {
+        liba.Opt.Some(v) => println("got {v}")
+        liba.Opt.Nothing => println("none")
+    }
+}

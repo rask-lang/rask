@@ -53,10 +53,10 @@ Not every ghost earns a place in a diff. The cut:
 | a move at a take call site | `moves user` (`mem.parameters`; `mutate` is in source per PM4 — never annotated) | review |
 | Effects on function definitions | `[blocks]`, `[blocks, async]`, … (`comp.effects` Ghost Text Format) | review |
 | Carrying closure captures | `[moves: name (T)]`, `[copies: name (T)]` (`mem.closures`) | review |
-| Consuming match arms | `[takes]`, `[consumes]` (`type.enums`) | review |
+| Consuming match arms | `[takes]` on a `match` whose arm hands the variable or field it matches on, or a payload bound from it, to a new owner (`type.enums`). One word for one fact: whether the value was linear or `self` changes nothing a reviewer does with it | review |
 | Inferred private signatures | the copies on the `func` line: `count: (Vec<i32>) -> usize, (string) -> usize` (`type.gradual/IS3`), sorted by their text so reordering calls changes nothing. An untyped function nobody calls has no copies (`type.gradual/GC17`) and shows `count: no callers`. A method whose bare `self` was inferred as `mutate self` or `take self` (`type.gradual/GC9`) shows it first: `damage: (mutate self, i32)`. A function whose parameters are all typed, whose `self` (if any) is written or only read, and whose inferred return type is exactly `void` isn't a sketch (`func main()`), so it gets no label; nor does a conformance method, which takes the interface's types (`type.gradual/GC24`). `-> T or _` leaves the error type out (`type.errors/ER39`), so it is labelled | review |
 | `[pure]` | (`comp.effects`) — on every function it is noise; a function that stops being pure shows in a diff as `[pure] → [blocks]` | full |
-| Pause points while a lock is held | `⟨pauses⟩` on a call that can pause inside a `with` block on a `Shared` (`conc.io-context`) | review |
+| Pause points while a lock is held | `⟨pauses⟩` on a call that can pause inside a `with` block that locks a `Shared` (any strategy but `Local`, which takes no lock), not counting closures written there (`conc.io-context`) | review |
 | Other pause points | `⟨pauses⟩` (`conc.io-context`) | full |
 | Inferred binding types | `: Vec<string>` | full |
 | Pointing closure captures | `[borrows: …]`, `[inline]` (`mem.closures`) | full |
@@ -153,7 +153,7 @@ error: can't annotate src/game.rk: 2 errors above. Annotations come from the typ
 
 **Why fold the "elaborated view" in?** An elaborated module view that reviewers diff instead of raw source was a candidate direction. But a canonical elaboration is exactly what `annotate --all` on a full file already is, given determinism (AN4). A second artifact with its own format would drift from the first.
 
-**The tier cut (TR1).** The review tier is derived from what a reviewer must not be wrong about: does this call destroy my data (`moves`, `[consumes]`), touch the outside world (`[blocks]`), or depend on something not in the parameter list (`using`)? Types and scopes help you read faster; getting them wrong doesn't ship a bug past review the same way "didn't know that call was I/O" does.
+**The tier cut (TR1).** The review tier is derived from what a reviewer must not be wrong about: does this call destroy my data (`moves`, `[takes]`), touch the outside world (`[blocks]`), or depend on something not in the parameter list (`using`)? Types and scopes help you read faster; getting them wrong doesn't ship a bug past review the same way "didn't know that call was I/O" does.
 
 **Why most pause points are full tier.** A first draft put every `⟨pauses⟩` beside mutation. But a task can be preempted at any safe point (`conc.runtime/P1`), and cancelling a task asks it to stop rather than killing it at a pause (`conc.async/H4`), so a pause marker says nothing about atomicity or cleanup that a reviewer could act on; `[blocks]` on the function already says it does I/O. The one case where it matters is a pause with a lock held: `with` exists to make how long a lock is held visible, and an added `audit(k)` inside it stretches that across I/O with nothing on the line. So that case stays in the review tier until a warning covers it (#528).
 
@@ -173,7 +173,9 @@ The span→label layer is the `rask-annotate` crate. `rask annotate` (`rask-cli/
 | Inferred private signatures and receiver modes | Implemented, including drift when a copy is added, removed or retyped |
 | `moves x` at `take` calls and `take self` receivers | Implemented |
 | Carrying closure captures | Implemented |
-| Consuming match arms (#2726), pauses while a lock is held (#2729), the full-tier rows other than `[pure]` | Not implemented |
+| `⟨pauses⟩`, review tier with a lock held and full tier elsewhere | Implemented for calls to a known function and for a function handed to a call by name; a call through a closure value isn't seen |
+| `[takes]` on consuming matches | Implemented |
+| The full-tier rows other than `[pure]` and `⟨pauses⟩` | Not implemented |
 
 ### See Also
 

@@ -180,7 +180,10 @@ pub fn build_package_test_binary(
     // failed on 17 stdlib functions `rask build` had simply discarded (#330,
     // #697). Now the test runner is the one thing it contributes — a decl
     // rewrite handed to the pipeline.
-    let cfg = rask_compiler::CfgConfig::from_host("debug", prepared.resolved_feature_names);
+    // The root may override `[profiles.debug]` (`struct.build/PR1`); tests
+    // build with it as declared.
+    let profile = prepared.profile.clone();
+    let cfg = rask_compiler::CfgConfig::from_host(&profile, prepared.resolved_feature_names);
     let config = crate::compiler_config(cfg.clone());
     let mut pkg_ctx = rask_compiler::PackageContext {
         registry: prepared.registry,
@@ -222,7 +225,7 @@ pub fn build_package_test_binary(
 
     let input = rask_compiler::emit::BackEnd::of(&compiled);
     let link_opts = super::link::LinkOptions { sim: target == TestTarget::Sim, ..prepared.link_opts };
-    let exec = make_test_exec(&input, &tests, target, &link_opts, None).ok_or(TestOutcome::Failed)?;
+    let exec = make_test_exec(&input, &tests, target, &link_opts, &profile, None).ok_or(TestOutcome::Failed)?;
     let expect_texts = super::expect_text::Sites::new(sites, pipeline_sources);
     Ok(TestBinary { exec, tests, comptime_records: String::new(), comptime_count: 0, expect_texts })
 }
@@ -499,7 +502,7 @@ pub fn build_test_binary(
 ) -> Result<TestBinary, TestOutcome> {
     // One frontend, shared with `rask build` — the test runner is the decl
     // rewrite handed to it, not a second copy of the pipeline (#330).
-    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
+    let cfg = rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]);
     let config = crate::compiler_config(cfg.clone());
     let mut tests = Vec::new();
     let mut sites = Vec::new();
@@ -558,7 +561,7 @@ pub fn build_test_binary(
 
     let input = rask_compiler::emit::BackEnd::of(&result);
     let link_opts = super::link::LinkOptions { sim: target == TestTarget::Sim, ..Default::default() };
-    let exec = make_test_exec(&input, &tests, target, &link_opts, Some(path)).ok_or(TestOutcome::Failed)?;
+    let exec = make_test_exec(&input, &tests, target, &link_opts, &rask_ast::Profile::debug(), Some(path)).ok_or(TestOutcome::Failed)?;
     let expect_texts = super::expect_text::Sites::new(sites, source_files);
     Ok(TestBinary { exec, tests, comptime_records, comptime_count, expect_texts })
 }
@@ -587,6 +590,7 @@ fn make_test_exec(
     tests: &[(String, String)],
     target: TestTarget,
     link_opts: &super::link::LinkOptions,
+    profile: &rask_ast::Profile,
     file: Option<&str>,
 ) -> Option<TestExec> {
     // The file is named because nothing else here does. A failure at this
@@ -600,7 +604,7 @@ fn make_test_exec(
     };
     let entry = rask_compiler::emit::Entry::Tests(tests);
     if target == TestTarget::Interp {
-        return match super::compile::interp_program(input, &entry) {
+        return match super::compile::interp_program(input, &entry, profile) {
             Ok(p) => Some(TestExec::Interp(p)),
             Err(errors) => {
                 errors.iter().for_each(|e| report("compile", e));
@@ -617,13 +621,13 @@ fn make_test_exec(
     let bin_str = bin_path.to_string_lossy().to_string();
     let obj_path = format!("{}.o", bin_str);
     if let Err(errors) = super::compile::emit_object(
-        input, &entry, None, rask_compiler::emit::BuildMode::Debug, &obj_path,
+        input, &entry, None, profile, &obj_path,
     ) {
         errors.iter().for_each(|e| report("compile", e));
         let _ = std::fs::remove_file(&obj_path);
         return None;
     }
-    let linked = super::link::link_executable_with(&obj_path, &bin_str, link_opts, false, None);
+    let linked = super::link::link_executable_with(&obj_path, &bin_str, link_opts, profile, None);
     let _ = std::fs::remove_file(&obj_path);
     if let Err(e) = linked {
         report("link", &e);
@@ -1068,7 +1072,7 @@ pub(super) fn parse_json_i64(s: &str, key: &str) -> Option<i64> {
 
 
 /// Compile a .rk file to a temp executable and run it.
-pub fn cmd_run_native(path: &str, program_args: Vec<String>, format: Format, link_opts: &super::link::LinkOptions, release: bool) {
+pub fn cmd_run_native(path: &str, program_args: Vec<String>, format: Format, link_opts: &super::link::LinkOptions, profile: &rask_ast::Profile) {
     let tmp_dir = std::env::temp_dir();
     let bin_name = std::path::Path::new(path)
         .file_stem()
@@ -1078,7 +1082,7 @@ pub fn cmd_run_native(path: &str, program_args: Vec<String>, format: Format, lin
     let bin_str = bin_path.to_string_lossy().to_string();
 
     // Compile quietly — suppress the "Compiled →" banner (errors still show)
-    super::codegen::cmd_compile(path, Some(&bin_str), format, true, link_opts, release, None);
+    super::codegen::cmd_compile(path, Some(&bin_str), format, true, link_opts, profile, None);
 
     let mut cmd = process::Command::new(&bin_str);
     // `os.args()[0]` is the script as it was named, as on the interpreter,
@@ -1475,7 +1479,7 @@ fn parse_bench_json_i64(s: &str, key: &str) -> Option<i64> {
 fn run_benchmark_file(path: &str, filter: Option<&str>, format: Format, interp: bool) -> BenchRun {
     // Same one frontend as the test runner — the benchmark runner is the decl
     // rewrite handed to it (#330).
-    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
+    let cfg = rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]);
     let config = crate::compiler_config(cfg.clone());
     let path_owned = path.to_string();
     let filter_owned = filter.map(|f| f.to_string());
@@ -1515,7 +1519,7 @@ fn run_benchmark_file(path: &str, filter: Option<&str>, format: Format, interp: 
     let entry = rask_compiler::emit::Entry::Benches(&benchmarks);
 
     if interp {
-        let program = match super::compile::interp_program(&input, &entry) {
+        let program = match super::compile::interp_program(&input, &entry, &rask_ast::Profile::release()) {
             Ok(p) => p,
             Err(errors) => {
                 errors.iter().for_each(|e| eprintln!("    {}: compile: {}", output::error_label(), e));
@@ -1532,7 +1536,7 @@ fn run_benchmark_file(path: &str, filter: Option<&str>, format: Format, interp: 
 
     if let Err(errors) = super::compile::emit_object(
         &input, &entry, None,
-        rask_compiler::emit::BuildMode::Release, &obj_path,
+        &rask_ast::Profile::release(), &obj_path,
     ) {
         if format == Format::Human {
             for e in &errors {
@@ -1544,7 +1548,7 @@ fn run_benchmark_file(path: &str, filter: Option<&str>, format: Format, interp: 
     }
 
     let link_opts = super::link::LinkOptions::default();
-    if let Err(e) = super::link::link_executable_with(&obj_path, &bin_str, &link_opts, true, None) {
+    if let Err(e) = super::link::link_executable_with(&obj_path, &bin_str, &link_opts, &rask_ast::Profile::release(), None) {
         if format == Format::Human {
             eprintln!("    {}: link: {}", output::error_label(), e);
         }

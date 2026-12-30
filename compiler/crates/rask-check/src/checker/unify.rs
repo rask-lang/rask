@@ -258,6 +258,15 @@ impl TypeChecker {
                         self.deferred_shapes.push(c);
                     }
                 }
+                // A `??` whose fallback is a closure parameter its caller pins
+                // late: `.map(|x| … v.map(|y| f(y) ?? x) …)` on a receiver that
+                // settles only in the retry of deferred calls. Dropped here, the
+                // inner closure's return type stayed open (#2817).
+                c @ TypeConstraint::Coalesce { .. } => {
+                    if Self::shape_waits_on(&c).is_some_and(|t| matches!(self.ctx.apply(t), Type::Var(_))) {
+                        self.deferred_shapes.push(c);
+                    }
+                }
                 // A widening into `T?` whose value never settled. The coercion
                 // re-defers while the value is a variable, waiting to find out
                 // whether it's already optional — and if nothing ever tells it,
@@ -422,6 +431,7 @@ impl TypeChecker {
             TypeConstraint::TakePlace { place, .. } => Some(place),
             TypeConstraint::Projection { base, .. } => Some(base),
             TypeConstraint::Lanewise { arg, .. } => Some(arg),
+            TypeConstraint::Coalesce { default, .. } => Some(default),
             _ => None,
         }
     }
@@ -2944,19 +2954,9 @@ impl TypeChecker {
     /// Returned in argument order, which `unify` takes as (expected, found) —
     /// the same convention the `Mismatch` errors here use.
     fn shared_strategy_conflict(&self, t1: &Type, t2: &Type) -> Option<(String, String)> {
-        let s1 = self.named_strategy(self.shared_args(t1)?)?;
-        let s2 = self.named_strategy(self.shared_args(t2)?)?;
+        let s1 = self.named_strategy(self.types.shared_args(t1)?)?;
+        let s2 = self.named_strategy(self.types.shared_args(t2)?)?;
         if s1 == s2 { None } else { Some((s1, s2)) }
-    }
-
-    /// A `Shared`'s type arguments, whichever way the type is spelled.
-    fn shared_args<'t>(&self, ty: &'t Type) -> Option<&'t Vec<GenericArg>> {
-        match ty {
-            Type::UnresolvedGeneric { name, args } if name == "Shared" => Some(args),
-            Type::Generic { base, args }
-                if self.types.stdlib_type("Shared") == Some(*base) => Some(args),
-            _ => None,
-        }
     }
 
     /// The strategy a `Shared`'s arguments name, if they name one of the three.
@@ -3118,19 +3118,24 @@ impl TypeChecker {
         if let (Type::RawPtr(from), Type::RawPtr(to)) = (&source, &target) {
             let from_inner = self.resolve_named(&self.ctx.apply(from));
             let to_inner = self.resolve_named(&self.ctx.apply(to));
-            // An open pointee has nothing to compare yet.
-            let open = matches!(from_inner, Type::Var(_) | Type::Error)
-                || matches!(to_inner, Type::Var(_) | Type::Error);
             // `*T` into a `*void` slot is the whole point of `*void`. The other
             // direction isn't: an address with no element type doesn't become
             // one by being assigned somewhere, so it needs `cast<T>()`.
             if to_inner == Type::Unit {
                 return Ok(());
             }
-            if !open && from_inner != to_inner {
+            // A pointer reads and writes its pointee, so the two pointees are
+            // one type. Unify first so a pointee still open inside (`Vec<?T>`
+            // from `Vec.from([1])`) settles to the `Vec<i64>` it is about to
+            // become (#2611); then compare, because `unify` lets integers
+            // widen and `*i64` is not a `*i32` (#947).
+            let settled = self.unify(&from_inner, &to_inner, span).is_ok()
+                && self.resolve_named(&self.ctx.apply(&from_inner))
+                    == self.resolve_named(&self.ctx.apply(&to_inner));
+            if !settled {
                 return Err(TypeError::PointeeMismatch {
-                    from: source,
-                    to: target,
+                    from: self.ctx.apply(&source),
+                    to: self.ctx.apply(&target),
                     span,
                 });
             }
