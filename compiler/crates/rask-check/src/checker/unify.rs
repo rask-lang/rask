@@ -122,6 +122,11 @@ impl TypeChecker {
         }
 
         self.final_shape_pass = false;
+        // What that pass settled can be what another constraint waits on:
+        // `(f(x) catch e => "…") == "…"` on a function checked per call
+        // only learns its `catch` is a `string` there, and the `==` waiting
+        // on it was reported as "no method `eq` on `string`".
+        self.propagate_constraints();
 
         // Report leftover constraints that the solver couldn't resolve.
         // These are real errors — silently dropping them lets bad code
