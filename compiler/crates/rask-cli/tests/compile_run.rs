@@ -1108,6 +1108,11 @@ fn raw_pointer_null_checks_follow_build_mode_and_attributes() {
     assert!(!panicked(&release_plain, "null pointer"), "{release_plain:?}");
     let debug_unchecked = run(false, &["a", "b", "c"]);
     assert!(!panicked(&debug_unchecked, "null pointer"), "{debug_unchecked:?}");
+    // Through a field of the pointee: the address read is past null (#2785).
+    let field_method = run(false, &["a", "b", "c", "d"]);
+    assert!(panicked(&field_method, "null pointer read"), "{field_method:?}");
+    let field_write = run(false, &["a", "b", "c", "d", "e"]);
+    assert!(panicked(&field_write, "null pointer write"), "{field_write:?}");
 }
 
 /// struct.build/PR1-PR4: a profile from the root's `[profiles]` builds into
