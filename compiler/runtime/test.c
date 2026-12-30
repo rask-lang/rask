@@ -123,6 +123,103 @@ void rask_check_fail_msg_at(const char *msg, const char *file,
     free(buf);
 }
 
+// ─── expect_text (std.testing/T21–T23) ─────────────────────
+//
+// A call that doesn't match its literal fails like a `check` and keeps the
+// actual text, which goes out after the test's result record so the runner
+// can show the difference and, under `--update`, write it into the source.
+// `site` names the call: the runner knows which source text it is. Under
+// `--update` (RASK_TEST_UPDATE, read with the record mark) a difference is
+// kept without failing the test: the runner writes it in (T23).
+typedef struct {
+    int64_t site;
+    char *text;
+    size_t len;
+} TextSeen;
+
+static __thread TextSeen *texts_seen;
+static __thread size_t texts_len;
+static __thread size_t texts_cap;
+static int texts_updating;
+
+static void texts_clear(void) {
+    for (size_t i = 0; i < texts_len; i++) free(texts_seen[i].text);
+    texts_len = 0;
+}
+
+void rask_test_expect_text(const RaskStr *actual, const RaskStr *expected,
+                           int64_t written, int64_t site) {
+    int64_t len = actual ? rask_string_len(actual) : 0;
+    const char *bytes = actual ? rask_string_ptr(actual) : "";
+    if (written && expected && rask_string_eq(actual, expected)) return;
+    if (!rask_in_test) {
+        fputs(written ? "expected text differs\n" : "expected text not written\n", stderr);
+        return;
+    }
+    if (texts_len == texts_cap) {
+        size_t cap = texts_cap ? texts_cap * 2 : 4;
+        TextSeen *grown = (TextSeen *)realloc(texts_seen, cap * sizeof *grown);
+        if (!grown) {
+            fputs("panic: out of memory recording expected text\n", stderr);
+            abort();
+        }
+        texts_seen = grown;
+        texts_cap = cap;
+    }
+    char *copy = (char *)malloc((size_t)len + 1);
+    if (!copy) {
+        fputs("panic: out of memory recording expected text\n", stderr);
+        abort();
+    }
+    memcpy(copy, bytes, (size_t)len);
+    copy[len] = '\0';
+    texts_seen[texts_len++] = (TextSeen){ site, copy, (size_t)len };
+    // Fails under --update too: whether the failure stands is known only once
+    // the test is over, since `expect_fail()` may come after this call.
+    rask_check_fail(written
+        ? "expected text differs (`rask test --update` accepts the new text)"
+        : "expected text not written (`rask test --update` writes it)");
+}
+
+// A string literal holds UTF-8 only, so text that isn't can't be written
+// back; the runner says so instead of writing replacement characters.
+static int utf8_valid(const unsigned char *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        uint32_t c = s[i];
+        size_t more;
+        uint32_t min;
+        if (c < 0x80) { i++; continue; }
+        if ((c & 0xE0) == 0xC0) { more = 1; min = 0x80; c &= 0x1F; }
+        else if ((c & 0xF0) == 0xE0) { more = 2; min = 0x800; c &= 0x0F; }
+        else if ((c & 0xF8) == 0xF0) { more = 3; min = 0x10000; c &= 0x07; }
+        else return 0;
+        if (n - i <= more) return 0;
+        for (size_t j = 1; j <= more; j++) {
+            if ((s[i + j] & 0xC0) != 0x80) return 0;
+            c = (c << 6) | (s[i + j] & 0x3F);
+        }
+        if (c < min || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) return 0;
+        i += more + 1;
+    }
+    return 1;
+}
+
+// Every byte of the text survives: control characters, NUL included, go out
+// as \u escapes.
+static void json_print_bytes(const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"') printf("\\\"");
+        else if (c == '\\') printf("\\\\");
+        else if (c == '\n') printf("\\n");
+        else if (c == '\r') printf("\\r");
+        else if (c == '\t') printf("\\t");
+        else if (c < 0x20 || c == 0x7f) printf("\\u%04x", c);
+        else putchar(c);
+    }
+}
+
 // A test name is a string literal, so it can hold a quote, a backslash or a
 // newline. The error message was escaped for the JSON line and the name wasn't,
 // so a name containing `"` ended the JSON string early and the CLI's reader
@@ -152,10 +249,27 @@ void rask_test_take_record_mark(void) {
     const char *mark = getenv("RASK_TEST_RECORD_MARK");
     record_mark_value = strdup(mark ? mark : "");
     unsetenv("RASK_TEST_RECORD_MARK");
+    const char *update = getenv("RASK_TEST_UPDATE");
+    texts_updating = update && *update;
+    unsetenv("RASK_TEST_UPDATE");
 }
 
 static const char *record_mark(void) {
     return record_mark_value ? record_mark_value : "";
+}
+
+// One record per text a failed expect_text kept, after the test's own.
+static void texts_report(int expects_fail) {
+    for (size_t i = 0; i < texts_len; i++) {
+        printf("%s{\"expect_text\":%lld,\"expects_fail\":%s,\"text\":\"", record_mark(),
+               (long long)texts_seen[i].site, expects_fail ? "true" : "false");
+        json_print_bytes(texts_seen[i].text, texts_seen[i].len);
+        printf("\"%s}\n",
+               utf8_valid((const unsigned char *)texts_seen[i].text, texts_seen[i].len)
+                   ? "" : ",\"utf8\":false");
+    }
+    texts_clear();
+    fflush(stdout);
 }
 
 // For the claim runner (claims.c), whose records go to the same reader.
@@ -253,6 +367,7 @@ int rask_test_call(test_fn fn, char **error_msg, int *expects_fail) {
     rask_test_expects_fail = 0;
     rask_check_failures = 0;
     rask_check_last_len = 0;
+    texts_clear();
     if (rask_check_last_msg) rask_check_last_msg[0] = '\0';
     rask_in_test = 1;
 
@@ -280,7 +395,18 @@ int rask_test_call(test_fn fn, char **error_msg, int *expects_fail) {
     // expect_fail inverts the answer — it was folded in afterwards, so a test
     // whose expected failure was a `check` reported "expected failure but
     // test passed".
-    if (!failed && rask_check_failures > 0) {
+    //
+    // Under --update a text the runner is about to write is accepted, so a
+    // test whose only failed checks are its texts passes. Not one that called
+    // expect_fail(): its texts are left alone, and their failure is the one
+    // it expects.
+    // Nor a text that isn't UTF-8, which no literal can hold.
+    int texts_accepted = texts_updating && !rask_test_expects_fail
+        && (size_t)rask_check_failures == texts_len;
+    for (size_t i = 0; texts_accepted && i < texts_len; i++) {
+        texts_accepted = utf8_valid((const unsigned char *)texts_seen[i].text, texts_seen[i].len);
+    }
+    if (!failed && rask_check_failures > 0 && !texts_accepted) {
         failed = 1;
         msg = strdup(rask_check_last_msg ? rask_check_last_msg : "check failed");
     }
@@ -296,11 +422,12 @@ int rask_test_call(test_fn fn, char **error_msg, int *expects_fail) {
 }
 
 // Catch panics, print the JSON result line. Returns 0 on pass, 1 on fail.
-static int test_run_one(test_fn fn, const char *name) {
+static int test_run_record(test_fn fn, const char *name, int *expects_fail_out) {
     int64_t start = clock_ns();
     char *error_msg = NULL;
     int expects_fail = 0;
     int outcome = rask_test_call(fn, &error_msg, &expects_fail);
+    *expects_fail_out = expects_fail;
     int64_t elapsed_ns = clock_ns() - start;
     int failed = outcome == RASK_TEST_FAILED;
     int was_skipped = outcome == RASK_TEST_SKIPPED;
@@ -380,6 +507,13 @@ static int test_run_one(test_fn fn, const char *name) {
     }
     fflush(stdout);
 
+    return failed;
+}
+
+static int test_run_one(test_fn fn, const char *name) {
+    int expects_fail = 0;
+    int failed = test_run_record(fn, name, &expects_fail);
+    texts_report(expects_fail);
     return failed;
 }
 

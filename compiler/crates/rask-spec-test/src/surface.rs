@@ -324,7 +324,7 @@ fn surface_fn(owner: &str, via: Option<String>, f: &FnDecl, line_of: &dyn Fn(usi
 }
 
 fn named(name: &str) -> TypeExpr {
-    TypeExpr::Named { path: vec![name.to_string()], args: Vec::new() }
+    TypeExpr::Named { path: vec![name.to_string()], args: Vec::new(), at: rask_ast::WrittenAt::NONE }
 }
 
 /// One spelling per type, so two declarations compare with `==`. The long
@@ -335,12 +335,12 @@ fn named(name: &str) -> TypeExpr {
 pub fn normalize(ty: &TypeExpr) -> TypeExpr {
     let boxed = |t: &TypeExpr| Box::new(normalize(t));
     match ty {
-        TypeExpr::Named { path, args } => {
+        TypeExpr::Named { path, args, .. } => {
             let name = path.last().cloned().unwrap_or_default();
             match (name.as_str(), args.as_slice()) {
                 ("Option", [inner]) => TypeExpr::Optional(boxed(inner)),
                 ("Result", [ok, err]) => TypeExpr::Result { ok: boxed(ok), err: boxed(err) },
-                _ => TypeExpr::Named { path: vec![name], args: args.iter().map(normalize).collect() },
+                _ => TypeExpr::Named { path: vec![name], args: args.iter().map(normalize).collect(), at: rask_ast::WrittenAt::NONE },
             }
         }
         TypeExpr::Optional(inner) => TypeExpr::Optional(boxed(inner)),
@@ -357,7 +357,7 @@ pub fn normalize(ty: &TypeExpr) -> TypeExpr {
         TypeExpr::Any(inner) => TypeExpr::Any(boxed(inner)),
         // Only a compiler pass writes one; a spec block never parses to it.
         TypeExpr::Declared { name, args, .. } => {
-            normalize(&TypeExpr::Named { path: vec![name.clone()], args: args.clone() })
+            normalize(&TypeExpr::Named { path: vec![name.clone()], args: args.clone(), at: rask_ast::WrittenAt::NONE })
         }
         TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => ty.clone(),
     }
@@ -367,8 +367,8 @@ pub fn normalize(ty: &TypeExpr) -> TypeExpr {
 /// prints `Result<T, E>` and `()`, which no program writes.
 pub fn rask_syntax(ty: &TypeExpr) -> String {
     match ty {
-        TypeExpr::Named { path, args } if args.is_empty() => path.join("."),
-        TypeExpr::Named { path, args } => {
+        TypeExpr::Named { path, args, .. } if args.is_empty() => path.join("."),
+        TypeExpr::Named { path, args, .. } => {
             format!("{}<{}>", path.join("."), args.iter().map(rask_syntax).collect::<Vec<_>>().join(", "))
         }
         TypeExpr::Int(n) => n.clone(),
@@ -388,7 +388,7 @@ pub fn rask_syntax(ty: &TypeExpr) -> String {
         TypeExpr::RawPtr(inner) => format!("*{}", rask_syntax(inner)),
         TypeExpr::Any(inner) => format!("any {}", rask_syntax(inner)),
         TypeExpr::Declared { name, args, .. } => {
-            rask_syntax(&TypeExpr::Named { path: vec![name.clone()], args: args.clone() })
+            rask_syntax(&TypeExpr::Named { path: vec![name.clone()], args: args.clone(), at: rask_ast::WrittenAt::NONE })
         }
     }
 }

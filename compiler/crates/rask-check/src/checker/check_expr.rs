@@ -995,7 +995,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_method_call_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::MethodCall { object, method, args, type_args } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::MethodCall { object, method, args, type_args, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let ty = self
                 .check_method_call(expr.id, object, method, args, type_args.as_deref(), expr.span);
@@ -1790,7 +1790,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_struct_lit_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, reflected } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, reflected, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         // `T(comptime for f in reflect.fields<T>() { (f.name): v })`: the
         // fields the loops write are known once template expansion unrolls
         // them, and the recheck after it checks the literal in full. Until
@@ -3596,7 +3596,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_optional_field_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::OptionalField { object, field } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::OptionalField { object, field, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let inferred = self.infer_expr(object);
             let obj_ty = self.ctx.apply(&inferred);
@@ -4021,6 +4021,10 @@ impl TypeChecker {
                 // std.fmt/D3/D4 on `print(x)` comes from the desugar pass, which
                 // rewrites each argument to `x.to_string()` — the same shape
                 // `{x}` becomes. Nothing to check here (#772).
+                if name == "expect_text" {
+                    self.check_expect_text_call(args, span);
+                    return Type::Unit;
+                }
                 for arg in args {
                     self.infer_expr(&arg.expr);
                 }
@@ -4533,10 +4537,36 @@ impl TypeChecker {
         }
     }
 
+    /// `expect_text(text)` or `expect_text(text, "…")` (std.testing/T21,
+    /// T24): a string, then a literal the test runner can rewrite.
+    fn check_expect_text_call(&mut self, args: &[rask_ast::expr::CallArg], span: Span) {
+        if args.is_empty() || args.len() > 2 {
+            self.errors.push(TypeError::ArityMismatch { expected: 2, found: args.len(), span });
+        }
+        if let Some(text) = args.first() {
+            let ty = self.infer_expr(&text.expr);
+            if let Err(e) = self.unify(&Type::String, &ty, text.expr.span) {
+                self.errors.push(e);
+            }
+        }
+        if let Some(expected) = args.get(1) {
+            if !matches!(expected.expr.kind, ExprKind::String(_)) {
+                self.errors.push(TypeError::ExpectTextMisuse {
+                    why: super::errors::ExpectTextMisuse::NotLiteral,
+                    span: expected.expr.span,
+                });
+            }
+            self.infer_expr(&expected.expr);
+        }
+        for extra in args.iter().skip(2) {
+            self.infer_expr(&extra.expr);
+        }
+    }
+
     pub(super) fn is_builtin_function(&self, name: &str) -> bool {
         matches!(name, "println" | "print" | "panic" | "todo" | "unreachable"
             | "assert" | "debug" | "format"
-            | "skip" | "expect_fail" | "drop")
+            | "skip" | "expect_fail" | "expect_text" | "drop")
     }
 
 
@@ -6007,7 +6037,7 @@ impl TypeChecker {
     /// element type with no method call. Anything else goes through the method
     /// as before, with the range handed over rather than inferred twice.
     pub(super) fn infer_loop_iterable(&mut self, iter: &Expr) -> (Type, bool) {
-        let ExprKind::MethodCall { object, method, args, type_args: None } = &iter.kind else {
+        let ExprKind::MethodCall { object, method, args, type_args: None, .. } = &iter.kind else {
             return (self.infer_expr(iter), false);
         };
         if method != "step" || args.len() != 1 || !matches!(object.kind, ExprKind::Range { .. }) {
@@ -7610,7 +7640,7 @@ impl TypeChecker {
                 }
             }
             PatternKind::Struct { fields, .. } => {
-                for (_, f) in fields {
+                for (_, _, f) in fields {
                     self.reject_pattern_hiding_constant(f);
                 }
             }
@@ -7709,7 +7739,7 @@ impl TypeChecker {
                     PatternKind::Struct { fields: given, .. } => Some(
                         fields
                             .iter()
-                            .map(|(f, _)| given.iter().find(|(g, _)| g == f).map_or(&WILDCARD, |(_, p)| p))
+                            .map(|(f, _)| given.iter().find(|(g, _, _)| g == f).map_or(&WILDCARD, |(_, _, p)| p))
                             .collect(),
                     ),
                     _ => None,
@@ -7836,7 +7866,7 @@ impl TypeChecker {
                         match declared {
                             Some(declared) if declared.len() == n => declared
                                 .iter()
-                                .map(|f| given.iter().find(|(g, _)| g == f).map_or(&WILDCARD, |(_, p)| p))
+                                .map(|f| given.iter().find(|(g, _, _)| g == f).map_or(&WILDCARD, |(_, _, p)| p))
                                 .collect(),
                             _ => vec![&WILDCARD; n],
                         }

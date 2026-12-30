@@ -6938,7 +6938,7 @@ impl<'a> MirLowerer<'a> {
         };
         match &pattern.kind {
             PatternKind::Constructor { fields, .. } => fields.iter().any(binds),
-            PatternKind::Struct { fields, .. } => fields.iter().any(|(_, f)| binds(f)),
+            PatternKind::Struct { fields, .. } => fields.iter().any(|(_, _, f)| binds(f)),
             PatternKind::Tuple(parts) => parts.iter().any(binds),
             _ => false,
         }
@@ -7115,13 +7115,13 @@ impl<'a> MirLowerer<'a> {
                 let positional = names
                     .iter()
                     .map(|n| {
-                        fields.iter().find(|(f, _)| f == n).map_or_else(|| Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), |(_, p)| p.clone())
+                        fields.iter().find(|(f, _, _)| f == n).map_or_else(|| Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), |(_, _, p)| p.clone())
                     })
                     .collect();
                 // The same pattern, its fields in declaration order; a field it
                 // doesn't name is a `_` nothing looks up.
                 let as_constructor =
-                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional, as_type: None }, pattern.span);
+                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional, as_type: None, name_span: rask_ast::Span::new(0, 0) }, pattern.span);
                 self.emit_subpattern_test(value, ty, checked, &as_constructor, fail)
             }
             PatternKind::Ident(name) | PatternKind::Constructor { name, .. } => {
@@ -7188,12 +7188,12 @@ impl<'a> MirLowerer<'a> {
         value: &MirOperand,
         ty: &MirType,
         checked: Option<&Type>,
-        fields: &'p [(String, rask_ast::expr::Pattern)],
+        fields: &'p [(String, rask_ast::Span, rask_ast::expr::Pattern)],
         local_prefix: &str,
     ) -> Vec<(LocalId, MirType, Option<Type>, &'p rask_ast::expr::Pattern)> {
         let instantiated = checked.and_then(|c| self.struct_fields_of(c));
         let mut reads = Vec::new();
-        for (field_name, field_pat) in fields {
+        for (field_name, _, field_pat) in fields {
             let Some((field_idx, field_layout)) = self.struct_field(ty, field_name) else {
                 continue;
             };
@@ -7311,14 +7311,14 @@ impl<'a> MirLowerer<'a> {
                     .map(|n| {
                         fields
                             .iter()
-                            .find(|(f, _)| f == n)
-                            .map_or_else(|| Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), |(_, p)| p.clone())
+                            .find(|(f, _, _)| f == n)
+                            .map_or_else(|| Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), |(_, _, p)| p.clone())
                     })
                     .collect();
                 // The same pattern, its fields in declaration order; a field it
                 // doesn't name is a `_` nothing looks up.
                 let as_constructor =
-                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional, as_type: None }, pattern.span);
+                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional, as_type: None, name_span: rask_ast::Span::new(0, 0) }, pattern.span);
                 self.bind_pattern_fields(&as_constructor, value, payload_ty, is_niche, scrutinee_ty, checked);
             }
             // A struct or tuple pattern nested in a variant's field: read each
@@ -7500,7 +7500,7 @@ impl<'a> MirLowerer<'a> {
                 for p in fields { self.walk_pattern_constants(p, bound, seen, free); }
             }
             PatternKind::Struct { fields, .. } => {
-                for (_, p) in fields { self.walk_pattern_constants(p, bound, seen, free); }
+                for (_, _, p) in fields { self.walk_pattern_constants(p, bound, seen, free); }
             }
             PatternKind::Tuple(elems) | PatternKind::Or(elems) => {
                 for p in elems { self.walk_pattern_constants(p, bound, seen, free); }
@@ -7808,7 +7808,7 @@ fn collect_pattern_names(
             for p in fields { collect_pattern_names(p, names); }
         }
         PatternKind::Struct { fields, .. } => {
-            for (_, p) in fields { collect_pattern_names(p, names); }
+            for (_, _, p) in fields { collect_pattern_names(p, names); }
         }
         PatternKind::Tuple(elems) => {
             for p in elems { collect_pattern_names(p, names); }
@@ -7835,7 +7835,7 @@ fn collect_pattern_names(
 /// `Struct(SeedSpec)`. `None` for anything that isn't a Vec.
 fn vec_elem_of_type(ret_ty: Option<&TypeExpr>, ctx: &MirContext) -> Option<MirType> {
     match ret_ty? {
-        TypeExpr::Named { path, args } if path.len() == 1 && path[0] == "Vec" && args.len() == 1 => {
+        TypeExpr::Named { path, args, .. } if path.len() == 1 && path[0] == "Vec" && args.len() == 1 => {
             Some(ctx.resolve_type_expr(&args[0]))
         }
         _ => None,
@@ -8295,7 +8295,7 @@ mod tests {
             id: NodeId(106),
             kind: ExprKind::Call {
                 func: Box::new(ident_expr(func)),
-                args: args.into_iter().map(|expr| CallArg { name: None, mode: ArgMode::Default, expr }).collect(),
+                args: args.into_iter().map(|expr| CallArg { name: None, mode: ArgMode::Default, expr, name_span: rask_ast::Span::new(0, 0) }).collect(),
             },
             span: sp(),
         }
@@ -8331,7 +8331,7 @@ mod tests {
                 object: Box::new(obj),
                 method: method.to_string(),
                 type_args: None,
-                args: args.into_iter().map(|expr| CallArg { name: None, mode: ArgMode::Default, expr }).collect(),
+                args: args.into_iter().map(|expr| CallArg { name: None, mode: ArgMode::Default, expr, name_span: rask_ast::Span::new(0, 0) }).collect(), method_span: rask_ast::Span::new(0, 0)
             },
             span: sp(),
         }

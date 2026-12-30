@@ -29,6 +29,7 @@ rask-miri = { path = "../rask-miri" }
 rask-stdlib = { path = "../rask-stdlib" }
 rask-c-parse = { path = "../rask-c-parse" }
 rask-compiler = { path = "../rask-compiler" }
+rask-navigate = { path = "../rask-navigate" }
 rask-manifest = { path = "../rask-manifest" }
 colored = "3"
 serde_json = "1"
