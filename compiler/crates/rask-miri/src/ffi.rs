@@ -78,10 +78,17 @@ enum Kind {
     /// call whose signature `arrange` didn't build, such as a runtime
     /// function (#2303).
     I128,
+    /// A struct C takes by value on the stack (System V's MEMORY class).
+    /// Rask holds the address of its copy; libffi copies `size` bytes from
+    /// there into the argument area, as Cranelift's `StructArgument` does.
+    Memory { size: u32 },
 }
 
 impl Kind {
     fn of(p: &ir::AbiParam) -> Result<Kind, String> {
+        if let ArgumentPurpose::StructArgument(size) = p.purpose {
+            return Ok(Kind::Memory { size });
+        }
         let signed = p.extension == ArgumentExtension::Sext;
         Ok(match p.value_type {
             types::I8 => Kind::Int { bytes: 1, signed },
@@ -107,6 +114,9 @@ impl Kind {
             Kind::F32 => Type::f32(),
             Kind::F64 => Type::f64(),
             Kind::I128 => Type::structure([Type::u64(), Type::u64()]),
+            // Eightbytes, as Cranelift lays the copy out: 8-aligned, the size
+            // rounded up to a whole stack slot.
+            Kind::Memory { size } => Type::structure((0..size.div_ceil(8)).map(|_| Type::u64())),
         }
     }
 
@@ -116,6 +126,7 @@ impl Kind {
             Kind::F32 => 4,
             Kind::F64 => 8,
             Kind::I128 => 16,
+            Kind::Memory { .. } => 8,
         }
     }
 
@@ -208,9 +219,14 @@ impl NativeSig {
         };
         let mut avalue: Vec<*mut c_void> = slots
             .iter_mut()
+            .zip(&self.args)
             .enumerate()
             .filter(|(i, _)| Some(*i) != sret)
-            .map(|(_, s)| s as *mut u128 as *mut c_void)
+            .map(|(_, (s, k))| match k {
+                // libffi reads the struct itself from the pointer it's given.
+                Kind::Memory { .. } => *s as usize as *mut c_void,
+                _ => s as *mut u128 as *mut c_void,
+            })
             .collect();
         let mut rbuf = [0u128; 2];
         let rvalue = match sret {
@@ -398,7 +414,11 @@ unsafe fn enter(data: &ClosureData, ret: *mut c_void, args: *mut *mut c_void) ->
         }
         let p = *args.add(next) as usize;
         next += 1;
-        vals.push(exec::read(p, width_type(k.bytes())));
+        vals.push(match k {
+            // The interpreted function takes the address of the struct's copy.
+            Kind::Memory { .. } => p as u128,
+            _ => exec::read(p, width_type(k.bytes())),
+        });
     }
     let rets = exec::call(data.program, data.idx, &vals)?;
     let put = |k: Kind, at: usize, v: u128| match k {

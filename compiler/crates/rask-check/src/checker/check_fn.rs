@@ -337,6 +337,12 @@ impl TypeChecker {
                     });
                 }
             }
+            if param.is_take && matches!(self.resolve_named(&ty), Type::ArrayView(_)) {
+                self.errors.push(TypeError::ArrayViewWrite {
+                    how: super::errors::ArrayViewWriteKind::TakeParam,
+                    span: param.name_span,
+                });
+            }
             if param.is_mutate && !param.is_take {
                 self.define_mutate_param(param.name.clone(), ty.clone());
             } else if param.is_take {

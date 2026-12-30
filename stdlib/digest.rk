@@ -8,28 +8,28 @@ struct digest { }
 
 extend digest {
     /// SHA-256 (FIPS 180-4). The default choice.
-    public func sha256(data: Vec<u8>) -> [u8; 32] {
+    public func sha256(data: [u8]) -> [u8; 32] {
         mut d = Sha256.new()
         d.update(data)
         return d.build()
     }
 
     /// SHA-1 (FIPS 180-4). For Git and old formats only: collisions are practical.
-    public func sha1(data: Vec<u8>) -> [u8; 20] {
+    public func sha1(data: [u8]) -> [u8; 20] {
         mut d = Sha1.new()
         d.update(data)
         return d.build()
     }
 
     /// MD5 (RFC 1321). For formats that specified it only: collisions are cheap.
-    public func md5(data: Vec<u8>) -> [u8; 16] {
+    public func md5(data: [u8]) -> [u8; 16] {
         mut d = Md5.new()
         d.update(data)
         return d.build()
     }
 
     /// CRC-32 (IEEE 802.3, as in ZIP, PNG and gzip). Detects corruption, not tampering.
-    public func crc32(data: Vec<u8>) -> u32 {
+    public func crc32(data: [u8]) -> u32 {
         mut d = Crc32.new()
         d.update(data)
         return d.build()
@@ -108,7 +108,7 @@ extend Sha256 {
         )
     }
 
-    public func update(mutate self, chunk: Vec<u8>) -> void {
+    public func update(mutate self, chunk: [u8]) -> void {
         for b in chunk {
             if self.blocks.push(b) {
                 sha256_block(mutate self.h, self.blocks.buf)
@@ -188,7 +188,7 @@ extend Sha1 {
         return Sha1(h: [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0], blocks: Blocks.new())
     }
 
-    public func update(mutate self, chunk: Vec<u8>) -> void {
+    public func update(mutate self, chunk: [u8]) -> void {
         for b in chunk {
             if self.blocks.push(b) {
                 sha1_block(mutate self.h, self.blocks.buf)
@@ -266,7 +266,7 @@ extend Md5 {
         return Md5(h: [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476], blocks: Blocks.new())
     }
 
-    public func update(mutate self, chunk: Vec<u8>) -> void {
+    public func update(mutate self, chunk: [u8]) -> void {
         for b in chunk {
             if self.blocks.push(b) {
                 md5_block(mutate self.h, self.blocks.buf)
@@ -339,7 +339,7 @@ extend Crc32 {
         return Crc32(crc: 0xffffffff)
     }
 
-    public func update(mutate self, chunk: Vec<u8>) -> void {
+    public func update(mutate self, chunk: [u8]) -> void {
         mut crc = self.crc
         for b in chunk {
             crc = crc ^ (b as u32)

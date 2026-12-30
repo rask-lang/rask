@@ -842,6 +842,22 @@ impl TypeChecker {
         {
             self.pending_array_values.push((expr.id, expr.span));
         }
+        if !self.open_cut_sources.is_empty() {
+            match &expr.kind {
+                ExprKind::Ident(_) | ExprKind::Field { .. } => self.check_cut_source_reach(expr),
+                // Only the source's own `len`: the source is a `Vec`, array
+                // or `[T]`, whose `len` changes nothing. `s.len()` with the
+                // source at `s.items` is whatever `s`'s type says it is.
+                ExprKind::MethodCall { object, method, args, .. }
+                    if method == "len"
+                        && args.is_empty()
+                        && Self::access_path(object).is_some_and(|p| self.open_cut_sources.iter().any(|c| c.path == p)) =>
+                {
+                    self.cut_source_exempt.insert(object.id);
+                }
+                _ => {}
+            }
+        }
         let ty = self.infer_expr_kind(expr, reach, is_stmt, slot.as_ref());
         self.node_types.insert(expr.id, ty.clone());
         self.note_node_origin(expr);
@@ -1020,6 +1036,13 @@ impl TypeChecker {
             }
             if method == "clone" && args.is_empty() {
                 self.pending_wrapper_clone.push((expr.id, object.id));
+            }
+            // A cut of a writable array writes the same elements (AR6).
+            if method == rask_ast::operators::SLICE_METHOD
+                && self.operator_calls.contains(&expr.id)
+                && self.writable_views.contains(&object.id)
+            {
+                self.writable_views.insert(expr.id);
             }
             for arg in args {
                 if let ExprKind::Field { field, .. } = &arg.expr.kind {
@@ -1448,6 +1471,11 @@ impl TypeChecker {
             if let Some(ty) = self.module_const_type(expr.id, name) {
                 ty
             } else if let Some(ty) = self.lookup_local(name).filter(|_| self.local_is_meant(expr.id, name)) {
+                if matches!(self.lookup_binding_kind(name), Some(super::BindingKind::MutateParam | super::BindingKind::WithView))
+                    && matches!(self.resolve_named(&self.ctx.apply(&ty)), Type::ArrayView(_))
+                {
+                    self.writable_views.insert(expr.id);
+                }
                 ty
             } else if let Some(type_id) = self
                 .types
@@ -3222,6 +3250,7 @@ impl TypeChecker {
             // own name shadows anything outer, and there can be several.
             let mut guard_elem_types: std::collections::HashMap<String, Type> =
                 std::collections::HashMap::new();
+            let mut cut_sources: Vec<super::OpenCut> = Vec::new();
             for binding in bindings {
                 // Before inferring it: the `staged()` check runs while the
                 // source is inferred and asks this set whether the call has
@@ -3332,6 +3361,17 @@ impl TypeChecker {
                 // the write-back at block exit has nowhere to go. Both
                 // backends used to compile that and drop every write (#1658).
                 let indexes = matches!(&binding.source.kind, ExprKind::Index { .. });
+                // `with v[a..b] as part`: a writable `[T]` over the source's
+                // elements, which writes them where they are (AR7).
+                let cut_from = match &binding.source.kind {
+                    ExprKind::MethodCall { object, method, .. }
+                        if method == rask_ast::operators::SLICE_METHOD
+                            && self.operator_calls.contains(&binding.source.id) =>
+                    {
+                        Some(object.as_ref())
+                    }
+                    _ => None,
+                };
                 let lock_on_shared = match &binding.source.kind {
                     ExprKind::MethodCall { object, .. } => {
                         names_a_lock && self.expr_is_shared(object)
@@ -3349,7 +3389,7 @@ impl TypeChecker {
                         }
                     }
                 }
-                if !indexes && !is_box && !lock_on_shared {
+                if !indexes && cut_from.is_none() && !is_box && !lock_on_shared {
                     match &binding.source.kind {
                         ExprKind::MethodCall { object, method, args, .. } => {
                             let receiver_ty = self
@@ -3401,6 +3441,12 @@ impl TypeChecker {
                         if method == "read" && self.expr_is_shared(object)
                 );
                 guard_elem_types.insert(binding.name.clone(), elem_ty.clone());
+                if indexes && self.place_through_view(&binding.source) {
+                    self.errors.push(TypeError::ArrayViewWrite {
+                        how: super::errors::ArrayViewWriteKind::With,
+                        span: binding.source.span,
+                    });
+                }
                 // An element of a read-only binding is read-only too: the
                 // block writes it back into the source. `with m[1] as p
                 // { p.x = 9 }` on a `let m` changed `m`.
@@ -3415,7 +3461,21 @@ impl TypeChecker {
                                 | super::BindingKind::Bound(_))
                         )
                     });
-                if is_read_lock {
+                if let Some(object) = cut_from {
+                    self.check_mutate_target(&binding.source, false);
+                    if let Some(path) = Self::cut_source_path(object) {
+                        let depth = self.local_depth(&path[0]);
+                        if !self.open_cut_sources.iter().any(|c| c.path == path && c.depth == depth) {
+                            cut_sources.push(super::OpenCut {
+                                path,
+                                depth,
+                                binding: binding.name.clone(),
+                                span: binding.source.span,
+                            });
+                        }
+                    }
+                    self.define_with_view(binding.name.clone(), elem_ty);
+                } else if is_read_lock {
                     self.define_local_with_read(binding.name.clone(), elem_ty);
                 } else if read_only_source {
                     self.define_local_bound(
@@ -3449,11 +3509,54 @@ impl TypeChecker {
                     }
                 }
             }
+            let opened = cut_sources.len();
+            self.open_cut_sources.extend(cut_sources);
             let result = self.check_block_body(body);
+            let still_open = self.open_cut_sources.len() - opened;
+            self.open_cut_sources.truncate(still_open);
             self.pop_scope();
             result
         };
         self.settle_expr_kind(expr, ty)
+    }
+
+    /// type.arrays/AR7: inside `with v[a..b] as part`, `v` is reached only
+    /// through its bindings. `v.len()` is fine; nothing in the block can
+    /// change it. Called on every place expression while a cut is open.
+    fn check_cut_source_reach(&mut self, expr: &Expr) {
+        if let ExprKind::Field { object, .. } = &expr.kind {
+            self.cut_source_exempt.insert(object.id);
+        }
+        if self.cut_source_exempt.contains(&expr.id) {
+            return;
+        }
+        let Some(path) = Self::access_path(expr) else { return };
+        let depth = self.local_depth(&path[0]);
+        let Some(open) = self
+            .open_cut_sources
+            .iter()
+            .find(|c| c.depth == depth && (path.starts_with(&c.path) || c.path.starts_with(&path)))
+        else {
+            return;
+        };
+        self.errors.push(TypeError::WithCutSourceUsed {
+            source_name: open.path.join("."),
+            binding: open.binding.clone(),
+            with_span: open.span,
+            span: expr.span,
+        });
+    }
+
+    /// The place a `with` cut's source is held as. An index the path can't
+    /// pin down (`vs[k - 1]`) holds the whole collection it indexes.
+    fn cut_source_path(expr: &Expr) -> Option<Vec<String>> {
+        if let Some(path) = Self::access_path(expr) {
+            return Some(path);
+        }
+        match &expr.kind {
+            ExprKind::Index { object, .. } => Self::cut_source_path(object),
+            _ => None,
+        }
     }
 
     #[inline(never)]
@@ -3841,7 +3944,10 @@ impl TypeChecker {
 
     pub(super) fn index_result_type(&self, obj_ty: &Type) -> Option<Type> {
         match obj_ty {
-            Type::Array { elem, .. } | Type::SimdVector { elem, .. } | Type::RawPtr(elem) => Some(*elem.clone()),
+            Type::Array { elem, .. }
+            | Type::SimdVector { elem, .. }
+            | Type::RawPtr(elem)
+            | Type::ArrayView(elem) => Some(*elem.clone()),
             // `s[i]` reads one byte (std.strings/U1b). It used to yield a
             // `char` at a *character* index, so the same bracket counted two
             // different units and `s[i]` in a loop scanned from byte zero.
@@ -4761,6 +4867,40 @@ impl TypeChecker {
                 self.pending_mutations.push(target.clone());
             }
             self.check_arg_modes(&call.callee, &call.args, &params);
+            // The receiver is borrowed for the call like a parameter (B3), so
+            // it meets the arguments in the overlap check: `b.peek(mutate
+            // b.data[..])` lent `b` to read while the call wrote its field.
+            // `b.absorb(b)` on a `mutate self` method handed the body a
+            // writable `self` and a read of the same value. A Copy receiver
+            // passed as an argument is a copy there, so the two can't alias;
+            // that covers every operator on a number (`x + x`).
+            let recv_mode = self.method_self_params.get(&call.call).cloned();
+            let recv_copy = call
+                .receiver
+                .name()
+                .and_then(|n| call.roots.get(n))
+                .map(|t| self.resolve_named(&self.ctx.apply(t)))
+                .is_some_and(|t| matches!(t, Type::Var(_)) || self.types.is_copy_in_scope(&t));
+            if let (Some(mode @ (rask_types::SelfParam::Value | rask_types::SelfParam::Mutate)), false) = (recv_mode, recv_copy) {
+                let mut args = vec![CallArg {
+                    name: None,
+                    name_span: call.receiver.span,
+                    mode: rask_ast::expr::ArgMode::Default,
+                    expr: call.receiver.clone(),
+                }];
+                args.extend(call.args.iter().cloned());
+                let mut with_recv = vec![Some(CallParam {
+                    name: "self".to_string(),
+                    is_take: false,
+                    is_mutate: mode == rask_types::SelfParam::Mutate,
+                    is_deleting: false,
+                    is_link: call.receiver.name().is_some_and(|n| self.link_node(&call.roots, n).is_some()),
+                })];
+                with_recv.extend(params);
+                self.check_overlapping_argument_borrows(&call.callee, &args, &with_recv, &call.roots);
+            } else {
+                self.check_overlapping_argument_borrows(&call.callee, &call.args, &params, &call.roots);
+            }
         }
     }
 
@@ -4773,10 +4913,26 @@ impl TypeChecker {
     /// a field assignment, because whether a link or a pointer sits on the way
     /// depends on types that aren't settled yet.
     fn check_mutate_target(&mut self, arg: &Expr, arg_is_link: bool) {
+        // A cut writes the elements of what it was cut from, so `mutate v[1..]`
+        // asks the same of `v` (AR6).
+        let mut arg = arg;
+        while let ExprKind::MethodCall { object, method, .. } = &arg.kind {
+            if method != rask_ast::operators::SLICE_METHOD || !self.operator_calls.contains(&arg.id) {
+                break;
+            }
+            arg = object;
+        }
+        // The argument itself is a step: `mutate r` with `mut r = v[..]`, or
+        // `mutate s.view`, writes through a read-only `[T]` (AR6).
+        let leaf_and_steps = |arg: &Expr| {
+            let mut steps = vec![arg.id];
+            steps.extend(Self::place_steps(arg));
+            steps
+        };
         if Self::place_object(arg).is_some() {
             let Some(root) = Self::root_ident_name(arg) else { return };
             let Some(kind) = self.lookup_binding_kind(&root) else { return };
-            let steps = Self::place_steps(arg);
+            let steps = leaf_and_steps(arg);
             self.pending_mutations.push(super::PendingMutation {
                 root: root.clone(),
                 ty: self.lookup_local(&root).unwrap_or(Type::Error),
@@ -4789,6 +4945,16 @@ impl TypeChecker {
         }
         let ExprKind::Ident(arg_name) = &arg.kind else { return };
         match self.lookup_binding_kind(arg_name) {
+            Some(super::BindingKind::Mut) => {
+                self.pending_mutations.push(super::PendingMutation {
+                    root: arg_name.clone(),
+                    ty: self.lookup_local(arg_name).unwrap_or(Type::Error),
+                    kind: super::BindingKind::Mut,
+                    span: arg.span,
+                    steps: leaf_and_steps(arg),
+                    call: None,
+                });
+            }
             Some(super::BindingKind::Let) if !arg_is_link => {
                 self.errors.push(TypeError::MutateConst { name: arg_name.clone(), span: arg.span });
             }
@@ -4801,6 +4967,14 @@ impl TypeChecker {
             }
             Some(super::BindingKind::Bound(from)) => {
                 self.errors.push(TypeError::MutateBoundName { name: arg_name.clone(), from, span: arg.span });
+            }
+            // PS2: a bare module const is one value every task reaches.
+            Some(super::BindingKind::ModuleConst) => {
+                let ty = self.resolve_named(&self.ctx.apply(&self.lookup_local(arg_name).unwrap_or(Type::Error)));
+                if !matches!(ty, Type::Var(_) | Type::Error) && !self.is_sync_box(&ty) {
+                    let ty = self.render_type(&ty);
+                    self.errors.push(TypeError::MutatePackageState { name: arg_name.clone(), ty, span: arg.span });
+                }
             }
             _ => {}
         }
@@ -4844,10 +5018,11 @@ impl TypeChecker {
             }
         }
         self.check_arg_modes(callee_name, args, params);
+        let roots = self.root_types(args.iter().map(|a| &a.expr));
+        self.check_overlapping_argument_borrows(callee_name, args, params, &roots);
     }
 
-    /// Each argument's marker against its parameter's mode, then the
-    /// arguments against each other. Whether a `mutate` argument names a
+    /// Each argument's marker against its parameter's mode. Whether a `mutate` argument names a
     /// place the caller may write is asked separately: a free function asks
     /// it in the caller's scope, a method after it resolves.
     fn check_arg_modes(&mut self, callee_name: &str, args: &[CallArg], params: &[Option<CallParam>]) {
@@ -4928,8 +5103,6 @@ impl TypeChecker {
                 _ => {}
             }
         }
-
-        self.check_overlapping_argument_borrows(&callee_name, args, params);
     }
 
     /// F1-F3: two arguments of one call that reach the same storage, where at
@@ -4945,24 +5118,57 @@ impl TypeChecker {
         callee: &str,
         args: &[CallArg],
         params: &[Option<CallParam>],
+        roots: &std::collections::HashMap<String, Type>,
     ) {
         // (path, writes, span) for every argument that names a place.
-        let mut places: Vec<(Vec<String>, bool, Span)> = Vec::new();
+        // (path, writes, opaque, span); `opaque` when the parameter's declared
+        // type isn't a link, so a link handed to it can't be read through.
+        let mut places: Vec<(Vec<String>, bool, bool, Span)> = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             let Some(path) = Self::access_path(&arg.expr) else { continue };
+            let param = params.get(i).and_then(Option::as_ref);
             let writes = matches!(
                 arg.mode,
                 rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting
-            ) || params.get(i).and_then(Option::as_ref).is_some_and(|p| p.is_mutate || p.is_deleting);
-            places.push((path, writes, arg.expr.span));
+            ) || param.is_some_and(|p| p.is_mutate || p.is_deleting);
+            places.push((path, writes, param.is_some_and(|p| !p.is_link), arg.expr.span));
         }
 
-        for (i, (path, writes, span)) in places.iter().enumerate() {
-            for (other, other_writes, _) in places.iter().skip(i + 1) {
+        for (i, (path, writes, opaque, span)) in places.iter().enumerate() {
+            for (other, other_writes, other_opaque, _) in places.iter().skip(i + 1) {
                 if !writes && !other_writes {
                     continue; // two reads never conflict
                 }
-                if !paths_overlap(path, other) {
+                // A cut keeps its address and length from the call's entry,
+                // so a second name for its storage frees what it reads. There
+                // two index steps meet unless both are constants
+                // (mem.aliasing/AL1), and so do two links of one node type.
+                // Two whole cuts are left to the bounds check at the call
+                // (type.arrays/AR8).
+                let cut = path.iter().chain(other).any(|s| is_cut(s));
+                if cut {
+                    // Every link of one node type may name the same node:
+                    // after `let b = a`, `a.v` and `b.v` are one field.
+                    let loose = |p: &Vec<String>| {
+                        let mut p = p.clone();
+                        if let Some(node) = self.link_node(roots, &p[0]) {
+                            p[0] = format!("@{node}");
+                        }
+                        p
+                    };
+                    if !cut_paths_overlap(&loose(path), &loose(other)) || (path.last().is_some_and(|s| is_cut(s)) && other.last().is_some_and(|s| is_cut(s))) {
+                        continue;
+                    }
+                } else if !paths_overlap(path, other) {
+                    continue;
+                } else if self.link_node(roots, &path[0]).is_some()
+                    && ((path.len() == 1 && other.len() > 1 && *opaque) || (other.len() == 1 && path.len() > 1 && *other_opaque))
+                {
+                    // `a.kids.push(a)` stores the link `a` while writing a
+                    // field of its node: `push` takes a `T` and can't read
+                    // through it. A parameter declared `Link<Node>` can, and
+                    // `refill(mutate a.names, a)` would read the vector it
+                    // writes.
                     continue;
                 }
                 let (write_path, read_path) = if *writes {
@@ -4979,6 +5185,20 @@ impl TypeChecker {
                 return; // one report per call is enough to act on
             }
         }
+    }
+
+    /// The node type a local of type `Link<T>` points at, for comparing.
+    fn link_node(&self, roots: &std::collections::HashMap<String, Type>, name: &str) -> Option<String> {
+        let ty = self.resolve_named(&self.ctx.apply(roots.get(name)?));
+        Some(self.link_node_type(&ty)?.to_string())
+    }
+
+    /// The type of each local these expressions are rooted in.
+    fn root_types<'e>(&self, exprs: impl Iterator<Item = &'e Expr>) -> std::collections::HashMap<String, Type> {
+        exprs
+            .filter_map(|e| Self::access_path(e).and_then(|p| p.into_iter().next()).or_else(|| Self::root_ident_name(e)))
+            .filter_map(|n| Some((n.clone(), self.lookup_local(&n)?)))
+            .collect()
     }
 
     /// The place an expression names, as a root plus field chain: `p.pos.x` is
@@ -5005,6 +5225,17 @@ impl TypeChecker {
                 };
                 let mut path = Self::access_path(object)?;
                 path.push(step);
+                Some(path)
+            }
+            // A cut is part of what it was cut from: `two(mutate v, mutate
+            // v[1..])` let the callee grow `v` and then write through the
+            // freed run. Two cuts of one place are left to the overlap check
+            // at the call (type.arrays/AR8), which knows the bounds.
+            ExprKind::MethodCall { object, method, args, .. }
+                if method == rask_ast::operators::SLICE_METHOD && args.len() == 3 =>
+            {
+                let mut path = Self::access_path(object)?;
+                path.push(cut_step(&args[0].expr, &args[1].expr, &args[2].expr));
                 Some(path)
             }
             _ => None,
@@ -5717,8 +5948,10 @@ impl TypeChecker {
         self.pending_method_args.push(PendingMethodArgs {
             call: call_id,
             callee: written.clone(),
+            receiver: object.clone(),
             args: args.to_vec(),
             targets: args.iter().map(|a| self.mutate_target_of(&a.expr)).collect(),
+            roots: self.root_types(std::iter::once(object).chain(args.iter().map(|a| &a.expr))),
         });
         self.note_arg_labels(call_id, written, args, span);
         // A module (`os.args()`, `cli.Parser.new(…)`) or a package
@@ -5745,35 +5978,6 @@ impl TypeChecker {
 
         if let Some(ret) = self.check_method_call_on_a_name(call_id, object, method, args, type_args, span) {
             return ret;
-        }
-
-        // F3 with the receiver as one of the arguments: `b.absorb(b)` on a
-        // `mutate self` method handed the body a writable `self` and a
-        // read of the same value, and `self.items.clear()` showed through
-        // `other`. Only a receiver whose type is known here; one still open
-        // has nothing to say whether the method writes.
-        // A Copy receiver passed as an argument is a copy there, so the two
-        // can't alias; that covers every operator on a number (`x + x`).
-        let recv_copy = object
-            .name()
-            .and_then(|n| self.lookup_local(n))
-            .map(|t| self.resolve_named(&self.ctx.apply(&t)))
-            .is_none_or(|t| matches!(t, Type::Var(_)) || self.types.is_copy_in_scope(&t));
-        if let Some(var_name) = object.name().filter(|_| !recv_copy) {
-            if self.method_mutates_self(var_name, method) {
-                if let Some(recv_path) = Self::access_path(object) {
-                    if let Some(arg) = args.iter().find(|a| {
-                        Self::access_path(&a.expr).is_some_and(|p| paths_overlap(&recv_path, &p))
-                    }) {
-                        self.errors.push(TypeError::OverlappingArgumentBorrow {
-                            callee: format!("{}.{}", var_name, method),
-                            written: path_text(&recv_path),
-                            other: path_text(&Self::access_path(&arg.expr).unwrap_or_default()),
-                            span: arg.expr.span,
-                        });
-                    }
-                }
-            }
         }
 
         // ESAD Phase 1: Push borrow for the object being called
@@ -9273,13 +9477,30 @@ impl TypeChecker {
         }
     }
 
+    /// The element type of something a range index cuts a `[T]` from
+    /// (type.arrays/AR1): a `Vec<T>`, a `[T; N]` or a `[T]`.
+    pub(super) fn array_run_elem(&self, ty: &Type) -> Option<Type> {
+        match ty {
+            Type::Array { elem, .. } | Type::ArrayView(elem) => Some((**elem).clone()),
+            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. }
+                if self.generic_base_name(ty) == Some("Vec") =>
+            {
+                match args.first() {
+                    Some(GenericArg::Type(t)) => Some((**t).clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Why a container with no `Slice` conformance has no range index, when
     /// there's more to say than the operator's own error (type.operators/IX4):
-    /// a run of elements has no slice type to be, a map has no positions, and a
-    /// sequence holds no elements. `None` for anything else.
+    /// a SIMD vector or raw pointer isn't a run to cut, a map has no positions,
+    /// and a sequence holds no elements. `None` for anything else.
     pub(super) fn range_index_rejection(&self, container: &Type) -> Option<IndexErrorKind> {
         match self.classify_index_container(&self.ctx.apply(container)) {
-            Some(IndexContainer::Sequence) => Some(IndexErrorKind::NoSliceType),
+            Some(IndexContainer::Sequence) => Some(IndexErrorKind::NotCuttable),
             Some(IndexContainer::Map(_)) => Some(IndexErrorKind::NotSliceable),
             Some(IndexContainer::Rack) => Some(IndexErrorKind::NotIndexed),
             None if self.is_sequence_type(container) => Some(IndexErrorKind::NotPositioned),
@@ -9291,7 +9512,12 @@ impl TypeChecker {
     /// whose index type we don't police (user generics, type vars, `Handle`).
     fn classify_index_container(&self, ty: &Type) -> Option<IndexContainer> {
         match ty {
-            Type::Array { .. } | Type::SimdVector { .. } | Type::String | Type::Bytes | Type::RawPtr(_) => {
+            Type::Array { .. }
+            | Type::ArrayView(_)
+            | Type::SimdVector { .. }
+            | Type::String
+            | Type::Bytes
+            | Type::RawPtr(_) => {
                 Some(IndexContainer::Sequence)
             }
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
@@ -9329,7 +9555,7 @@ impl TypeChecker {
             }
         };
         match ty {
-            Type::Array { elem, .. } => {
+            Type::Array { elem, .. } | Type::ArrayView(elem) => {
                 ContainerElem::Known((**elem).clone())
             }
             // Still open, a generic parameter, or already errored — the body
@@ -9485,7 +9711,17 @@ impl TypeChecker {
         self.validate_pending_self_mutations();
         let pending = std::mem::take(&mut self.pending_mutations);
         for pm in pending {
-            if matches!(pm.kind, super::BindingKind::Mut | super::BindingKind::MutateParam) {
+            // type.arrays/AR6: a `[T]` on the way reads only, whatever the
+            // root binding allows, so this comes before the `mut` exemption:
+            // `mut vs = v[..]; vs[0].clear()` emptied an element of `v`. Steps
+            // run from the write outward, and a pointer or link met before the
+            // view means the write lands in what that points at.
+            let through_view = self.steps_through_view(pm.steps.iter().copied());
+            if through_view && pm.call.as_ref().is_none_or(|call| self.call_mutates_receiver(call)) {
+                self.errors.push(TypeError::ArrayViewWrite { how: super::errors::ArrayViewWriteKind::Assign, span: pm.span });
+                continue;
+            }
+            if matches!(pm.kind, super::BindingKind::Mut | super::BindingKind::MutateParam | super::BindingKind::WithView) {
                 continue;
             }
             let ty = self.resolve_named(&self.ctx.apply(&pm.ty));
@@ -9505,13 +9741,10 @@ impl TypeChecker {
             // A method call writes only if the method does, and a link on the
             // way means it writes the node, not this binding.
             if let Some(call) = &pm.call {
-                let recv = self.resolve_named(&self.ctx.apply(&call.recv));
-                if matches!(recv, Type::Var(_) | Type::Error)
-                    || !self.method_mutates_self_ty_under(&recv, &call.method, &call.bounds)
-                    || self.link_node_type(&recv).is_some()
-                {
+                if !self.call_mutates_receiver(call) {
                     continue;
                 }
+                let recv = self.resolve_named(&self.ctx.apply(&call.recv));
                 let through_link = pm.steps.iter().any(|id| {
                     self.node_types
                         .get(id)
@@ -9547,9 +9780,40 @@ impl TypeChecker {
                 super::BindingKind::Bound(from) => {
                     self.errors.push(TypeError::MutateBoundName { name, from, span })
                 }
-                super::BindingKind::Mut | super::BindingKind::MutateParam => {}
+                super::BindingKind::Mut | super::BindingKind::MutateParam | super::BindingKind::WithView => {}
             }
         }
+    }
+
+    /// Whether a place reaches its root through a `[T]`, with no pointer or
+    /// link in between to take the write elsewhere.
+    fn place_through_view(&self, place: &Expr) -> bool {
+        let steps = std::iter::successors(Self::place_object(place), |e| Self::place_object(e)).map(|e| e.id);
+        self.steps_through_view(steps)
+    }
+
+    /// The same, over a place's steps from the write outward.
+    fn steps_through_view(&self, steps: impl Iterator<Item = NodeId>) -> bool {
+        for id in steps {
+            let Some(t) = self.node_types.get(&id) else { continue };
+            let t = self.resolve_named(&self.ctx.apply(t));
+            match t {
+                Type::ArrayView(_) => return !self.writable_views.contains(&id),
+                Type::RawPtr(_) => return false,
+                _ if self.link_node_type(&t).is_some() => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether a deferred method call writes its receiver. A link receiver
+    /// writes the node it names, not the place holding the link.
+    fn call_mutates_receiver(&mut self, call: &super::PendingCall) -> bool {
+        let recv = self.resolve_named(&self.ctx.apply(&call.recv));
+        !matches!(recv, Type::Var(_) | Type::Error)
+            && self.method_mutates_self_ty_under(&recv, &call.method, &call.bounds)
+            && self.link_node_type(&recv).is_none()
     }
 
     /// A write to a name bound out of another value. The receiver of a
@@ -9954,9 +10218,9 @@ fn body_returns_a_value(body: &Expr) -> bool {
             | StmtKind::Loop { body, .. }
             | StmtKind::For { body, .. }
             | StmtKind::Comptime(body) => in_stmts(body),
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 in_stmts(body)
-                    || else_handler.as_ref().map_or(false, |(_, h)| in_stmts(h))
+                    || catch_handler.as_ref().map_or(false, |(_, h)| in_stmts(h))
             }
             _ => false,
         }
@@ -9988,13 +10252,64 @@ pub(super) fn path_text(path: &[String]) -> String {
         if i > 0 && !step.starts_with('[') {
             out.push('.');
         }
-        out.push_str(step);
+        out.push_str(&step.replace('?', "…"));
     }
     out
 }
 
+/// The step `access_path` gives a cut `v[a..b]`: `[a..b]` with each bound
+/// a constant, empty for an open end, or `?` when only known at run time.
+fn cut_step(start: &Expr, end: &Expr, through: &Expr) -> String {
+    let lo = match &start.kind {
+        ExprKind::Int(n, _) => n.to_string(),
+        _ => "?".to_string(),
+    };
+    let hi = match (&end.kind, &through.kind) {
+        (ExprKind::None, _) => String::new(),
+        (ExprKind::Int(n, _), ExprKind::Bool(true)) => (n + 1).to_string(),
+        (ExprKind::Int(n, _), _) => n.to_string(),
+        _ => "?".to_string(),
+    };
+    format!("[{lo}..{hi}]")
+}
+
+pub(super) fn is_cut(step: &str) -> bool {
+    step.starts_with('[') && step.contains("..")
+}
+
+/// The elements a step covers as a half-open range, when the source pins
+/// them down: `[3]` is 3..4, `[1..]` is 1..end.
+fn step_range(step: &str) -> Option<(u64, Option<u64>)> {
+    let inner = step.strip_prefix('[')?.strip_suffix(']')?;
+    match inner.split_once("..") {
+        Some((lo, hi)) => Some((lo.parse().ok()?, if hi.is_empty() { None } else { Some(hi.parse().ok()?) })),
+        None => {
+            let k: u64 = inner.parse().ok()?;
+            Some((k, Some(k + 1)))
+        }
+    }
+}
+
+/// Two index or cut steps whose constant ranges show they share no element.
+fn disjoint_steps(x: &str, y: &str) -> bool {
+    let (Some((a0, a1)), Some((b0, b1))) = (step_range(x), step_range(y)) else { return false };
+    // An empty range overlaps nothing.
+    let empty = |lo: u64, hi: Option<u64>| hi.is_some_and(|h| h <= lo);
+    empty(a0, a1) || empty(b0, b1) || a1.is_some_and(|e| e <= b0) || b1.is_some_and(|e| e <= a0)
+}
+
+/// A cut may hold any element, so it meets every index step its bounds don't
+/// rule out.
 pub(super) fn paths_overlap(a: &[String], b: &[String]) -> bool {
-    a.iter().zip(b.iter()).all(|(x, y)| x == y)
+    a.iter().zip(b.iter()).all(|(x, y)| {
+        x == y || ((is_cut(x) && y.starts_with('[')) || (is_cut(y) && x.starts_with('['))) && !disjoint_steps(x, y)
+    })
+}
+
+/// `paths_overlap` where any two index steps may name the same element
+/// unless their constants differ: `vv[i]` and `vv[j]` meet.
+fn cut_paths_overlap(a: &[String], b: &[String]) -> bool {
+    a.iter().zip(b.iter()).all(|(x, y)| x == y || (x.starts_with('[') && y.starts_with('[') && !disjoint_steps(x, y)))
 }
 
 /// Does this type hold a projection anywhere inside it?
@@ -10002,7 +10317,7 @@ fn contains_assoc(ty: &Type) -> bool {
     match ty {
         Type::Assoc { .. } => true,
         Type::Result { ok, err } => contains_assoc(ok) || contains_assoc(err),
-        Type::Array { elem, .. } | Type::RawPtr(elem) => contains_assoc(elem),
+        Type::Array { elem, .. } | Type::RawPtr(elem) | Type::ArrayView(elem) => contains_assoc(elem),
         Type::Tuple(elems) | Type::Union(elems) => elems.iter().any(contains_assoc),
         Type::Fn { params, ret } => params.iter().any(|p| contains_assoc(&p.ty)) || contains_assoc(ret),
         Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
@@ -10030,10 +10345,15 @@ pub(super) struct CallParam {
 pub(super) struct PendingMethodArgs {
     pub(super) call: NodeId,
     pub(super) callee: String,
+    pub(super) receiver: Expr,
     pub(super) args: Vec<CallArg>,
     /// What a write through each argument would land in, `None` for an
     /// argument that names no binding.
     pub(super) targets: Vec<Option<super::PendingMutation>>,
+    /// The types of the locals the receiver and arguments are rooted in,
+    /// read where the call was written: the check runs after their scope
+    /// has closed.
+    pub(super) roots: std::collections::HashMap<String, Type>,
 }
 
 impl TypeChecker {

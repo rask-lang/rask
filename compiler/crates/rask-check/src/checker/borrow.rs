@@ -110,6 +110,13 @@ impl TypeChecker {
         }
     }
 
+    /// Define a `with v[a..b] as part` binding (`BindingKind::WithView`).
+    pub(super) fn define_with_view(&mut self, name: String, ty: Type) {
+        if let Some(scope) = self.local_types.last_mut() {
+            scope.insert(name, (ty, super::BindingKind::WithView));
+        }
+    }
+
     /// Define a `mutate` parameter: writable, but see `BindingKind::MutateParam`.
     pub(super) fn define_mutate_param(&mut self, name: String, ty: Type) {
         if let Some(scope) = self.local_types.last_mut() {

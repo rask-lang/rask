@@ -172,6 +172,7 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
             Span::new(0, 0),
         )),
         TypeExpr::RawPtr(inner) => Ok(Type::RawPtr(Box::new(resolve_type_expr(inner, types)?))),
+        TypeExpr::ArrayView(elem) => Ok(Type::ArrayView(Box::new(resolve_type_expr(elem, types)?))),
         // Already resolved once: the id is the declaration, whatever its name
         // finds from here.
         TypeExpr::Declared { id, args, .. } if args.is_empty() => Ok(Type::Named(TypeId(*id))),

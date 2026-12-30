@@ -39,6 +39,9 @@ pub enum TypeExpr {
     NoReturn,
     /// `[T; N]`, where `N` is a literal or a comptime parameter's name.
     Array { elem: Box<TypeExpr>, len: String },
+    /// `[T]`: a run of elements borrowed from a Vec, fixed array or another
+    /// `[T]` (type.arrays/AR1).
+    ArrayView(Box<TypeExpr>),
     /// `[N]T`, the fixed-count form `@binary` layouts use.
     FixedCount { count: String, elem: Box<TypeExpr> },
     /// `func(A, mutate B, take C) -> R` and `|A, mutate B| -> R`. Each
@@ -210,6 +213,7 @@ impl TypeExpr {
                 TypeExpr::Func { params: params.iter().map(|p| p.map(sub)).collect(), ret: sub_box(ret) }
             }
             TypeExpr::RawPtr(inner) => TypeExpr::RawPtr(sub_box(inner)),
+            TypeExpr::ArrayView(inner) => TypeExpr::ArrayView(sub_box(inner)),
             TypeExpr::Any(inner) => TypeExpr::Any(sub_box(inner)),
             TypeExpr::Declared { id, name, args } => {
                 TypeExpr::Declared { id: *id, name: name.clone(), args: args.iter().map(sub).collect() }
@@ -238,7 +242,7 @@ impl TypeExpr {
             }
             TypeExpr::Declared { args, .. } => args.iter_mut().for_each(|a| a.replace_projections(f)),
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => {}
-            TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::Any(inner) => {
+            TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::ArrayView(inner) | TypeExpr::Any(inner) => {
                 inner.replace_projections(f)
             }
             TypeExpr::Result { ok, err } => {
@@ -268,7 +272,7 @@ impl TypeExpr {
             }
             TypeExpr::Declared { args, .. } => args.iter_mut().for_each(|a| a.rename(f)),
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => {}
-            TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::Any(inner) => {
+            TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::ArrayView(inner) | TypeExpr::Any(inner) => {
                 inner.rename(f)
             }
             TypeExpr::Result { ok, err } => {
@@ -293,7 +297,7 @@ impl TypeExpr {
             }
             TypeExpr::Declared { args, .. } => args.iter().any(|a| a.mentions(f)),
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => false,
-            TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::Any(inner) => {
+            TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::ArrayView(inner) | TypeExpr::Any(inner) => {
                 inner.mentions(f)
             }
             TypeExpr::Result { ok, err } => ok.mentions(f) || err.mentions(f),
@@ -321,6 +325,7 @@ impl TypeExpr {
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => self.clone(),
             TypeExpr::Optional(inner) => TypeExpr::Optional(sub_box(inner)),
             TypeExpr::RawPtr(inner) => TypeExpr::RawPtr(sub_box(inner)),
+            TypeExpr::ArrayView(inner) => TypeExpr::ArrayView(sub_box(inner)),
             TypeExpr::Any(inner) => TypeExpr::Any(sub_box(inner)),
             TypeExpr::Result { ok, err } => TypeExpr::Result { ok: sub_box(ok), err: sub_box(err) },
             TypeExpr::Union(ts) => TypeExpr::Union(ts.iter().map(sub).collect()),
@@ -355,6 +360,7 @@ impl TypeExpr {
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => self.clone(),
             TypeExpr::Optional(inner) => TypeExpr::Optional(sub_box(inner)),
             TypeExpr::RawPtr(inner) => TypeExpr::RawPtr(sub_box(inner)),
+            TypeExpr::ArrayView(inner) => TypeExpr::ArrayView(sub_box(inner)),
             TypeExpr::Any(inner) => TypeExpr::Any(sub_box(inner)),
             TypeExpr::Result { ok, err } => TypeExpr::Result { ok: sub_box(ok), err: sub_box(err) },
             TypeExpr::Union(ts) => TypeExpr::Union(ts.iter().map(sub).collect()),
@@ -379,7 +385,7 @@ impl TypeExpr {
             }
             TypeExpr::Declared { args, .. } => args.iter().for_each(|a| a.walk_paths(f)),
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => {}
-            TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::Any(inner) => {
+            TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::ArrayView(inner) | TypeExpr::Any(inner) => {
                 inner.walk_paths(f)
             }
             TypeExpr::Result { ok, err } => {
@@ -409,7 +415,7 @@ impl TypeExpr {
                 args.iter().for_each(|a| a.walk_array_lengths(f))
             }
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => {}
-            TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::Any(inner) => {
+            TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::ArrayView(inner) | TypeExpr::Any(inner) => {
                 inner.walk_array_lengths(f)
             }
             TypeExpr::Result { ok, err } => {
@@ -438,7 +444,7 @@ impl TypeExpr {
             }
             TypeExpr::Declared { args, .. } => args.iter().for_each(|a| a.walk_names(f)),
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => {}
-            TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::Any(inner) => {
+            TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::ArrayView(inner) | TypeExpr::Any(inner) => {
                 inner.walk_names(f)
             }
             TypeExpr::Result { ok, err } => {
@@ -522,6 +528,7 @@ impl TypeExpr {
                 format!("*({})", inner.source())
             }
             TypeExpr::RawPtr(inner) => format!("*{}", inner.source()),
+            TypeExpr::ArrayView(inner) => format!("[{}]", inner.source()),
             TypeExpr::Any(inner) => format!("any {}", inner.source()),
             TypeExpr::Declared { name, args, .. } if args.is_empty() => name.clone(),
             TypeExpr::Declared { name, args, .. } => format!("{}<{}>", name, list(args, ", ")),
@@ -580,6 +587,7 @@ impl fmt::Display for TypeExpr {
                 write!(f, "*({})", inner)
             }
             TypeExpr::RawPtr(inner) => write!(f, "*{}", inner),
+            TypeExpr::ArrayView(inner) => write!(f, "[{}]", inner),
             TypeExpr::Any(inner) => write!(f, "any {}", inner),
             TypeExpr::Declared { name, args, .. } => {
                 f.write_str(name)?;
