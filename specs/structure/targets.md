@@ -34,22 +34,20 @@ Package role is determined by presence of `func main()`. No manifest flags, no d
 |-----------|-------------|
 | `public func main()` | Sync program, infallible |
 | `public func main() -> void or Error` | Sync program, can fail |
-| `public func main(args: Args)` | Needs CLI arguments |
 
 ## CLI Arguments
 
 | Rule | Description |
 |------|-------------|
-| **AR1: Args type** | `Args` is a built-in type, always available |
-| **AR2: Program name** | `args[0]` is program name (like C) |
-| **AR3: UTF-8** | Arguments are always valid UTF-8 |
+| **AR1: Read, not passed** | The entry point takes no parameters; nothing would supply them (E0942). A program reads its command line with `os.args()`, the program name first (`std.os/A1`), or parses it with `cli.Parser` (`std.cli/P1`) |
 
-<!-- test: parse -->
+<!-- test: run | true -->
 ```rask
-public func main(args: Args) {
-    for arg in args {
-        print(arg)
-    }
+import os
+
+func main() {
+    let args = os.args()
+    println("{args.len() >= 1}")
 }
 ```
 

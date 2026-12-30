@@ -11,7 +11,7 @@ use super::errors::TypeError;
 use rask_ast::ty::TypeExpr;
 use super::TypeChecker;
 
-use rask_types::Type;
+use rask_types::{GenericArg, Type};
 
 impl TypeChecker {
     /// The process entry point, as the resolver picked it. A method named
@@ -21,18 +21,27 @@ impl TypeChecker {
         self.resolved.entry == Some(f.id)
     }
 
-    /// struct.targets: what an entry point may look like. No parameters or
-    /// one `Args`, and nothing back or `void or E`. Anything else has no
-    /// caller to supply it: `func main(x: i64)` ran with garbage in `x`
-    /// natively and failed on the interpreter.
+    /// The enclosing type's `comptime` parameters, by the names the method
+    /// sees: the declaration's own inside the type body, the header's in an
+    /// `extend Buf<M>` block.
+    fn self_type_lengths(&self) -> Vec<String> {
+        let Some(Type::Generic { base, args }) = &self.current_self_type else { return Vec::new() };
+        args.iter()
+            .enumerate()
+            .filter(|(i, _)| self.types.arg_is_length(*base, *i))
+            .filter_map(|(_, GenericArg::Type(ty))| match ty.as_ref() {
+                Type::UnresolvedNamed(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// struct.targets: what an entry point may look like. No parameters, and
+    /// nothing back or `void or E`. Anything else has no caller to supply it:
+    /// `func main(x: i64)` ran with garbage in `x` natively and failed on the
+    /// interpreter. The command line is `os.args()`.
     fn check_entry_signature(&mut self, f: &FnDecl) {
-        let params: Vec<_> = f.params.iter().filter(|p| p.name != "self").collect();
-        let args_ok = match params.as_slice() {
-            [] => true,
-            [p] => p.ty.as_ref().is_some_and(|t| t.is_name("Args")),
-            _ => false,
-        };
-        if !args_ok {
+        if f.params.iter().any(|p| p.name != "self") {
             self.errors.push(TypeError::EntrySignature {
                 name: f.name.clone(),
                 problem: "takes parameters nothing supplies",
@@ -178,10 +187,11 @@ impl TypeChecker {
         // own bounds, if any — a bound declared there covers every method in
         // the block, not just one with its own `where` clause (#838).
         self.current_type_param_bounds = self.current_impl_type_param_bounds.clone();
-        let saved_comptime_params = std::mem::replace(
-            &mut self.current_comptime_params,
-            f.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()).collect(),
-        );
+        // A method also sees its type's lengths: `self.v[N - 1]` inside
+        // `Buf<comptime N: usize>` reads the `N` that instance was built with.
+        let mut comptime_params = self.self_type_lengths();
+        comptime_params.extend(f.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()));
+        let saved_comptime_params = std::mem::replace(&mut self.current_comptime_params, comptime_params);
         for tp in &f.type_params {
             if !tp.bounds.is_empty() {
                 self.current_type_param_bounds
@@ -638,7 +648,6 @@ impl TypeChecker {
         let mut unknown: Vec<String> = Vec::new();
         {
             let types = &self.types;
-            let c_namespaces = &self.c_namespaces;
             for_each_unresolved_name(ty, &mut |name: &str| {
                 if types.is_type_param_in_scope(name) {
                     return;
@@ -666,8 +675,8 @@ impl TypeChecker {
                 {
                     return;
                 }
-                // Plain identifiers only — a module path (`time.Instant`)
-                // resolves elsewhere.
+                // Plain identifiers only — a path (`time.Instant`,
+                // `libpkg.Dog`) is the resolver's to check.
                 //
                 // Case is deliberately not part of the test (PC2, #966). It
                 // used to require a leading capital, which reads sensible
@@ -680,17 +689,11 @@ impl TypeChecker {
                 // resolve. The real primitives are lowercase and land in the
                 // `builtins` check below.
                 if !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                    // `c.Rect` would have been rewritten to the header's
-                    // declaration; one still spelled that way isn't in it.
-                    let from_c_header = name.split_once('.').is_some_and(|(ns, _)| c_namespaces.contains(ns));
-                    if from_c_header && !unknown.iter().any(|u| u == name) {
-                        unknown.push(name.to_string());
-                    }
                     return;
                 }
                 if types.get_type_id(name).is_some()
                     || types.builtins.contains_key(name)
-                    || types.aliases().contains_key(name)
+                    || types.alias(name).is_some()
                     || types.is_cyclic_alias(name)
                     || rask_stdlib::mir_metadata::stdlib_type_names().contains(name)
                 {
@@ -737,7 +740,7 @@ impl TypeChecker {
             .type_names
             .keys()
             .chain(self.types.builtins.keys())
-            .chain(self.types.aliases().keys())
+            .chain(self.types.alias_names())
             .chain(rask_stdlib::mir_metadata::stdlib_type_names().iter())
             // A module isn't a type, so it's never the fix for a type position.
             // `str` used to suggest `std`, and `st` still would.

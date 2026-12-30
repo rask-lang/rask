@@ -168,6 +168,11 @@ pub struct EffectReport {
     pub effects: EffectMap,
     pub warnings: Vec<EffectWarning>,
     pub calls: CallGraph,
+    /// The calls that can park the thread: the function each reaches, or a
+    /// function handed to it by name, can block (`Effects::can_block`). Only
+    /// functions known by name count, so a call through a closure value is
+    /// never in it.
+    pub pausing_calls: std::collections::HashSet<rask_ast::NodeId>,
 }
 
 /// CC2 through a type parameter (comp.effects/INF1). Per generic function, the
@@ -199,8 +204,8 @@ pub struct EffectWarning {
 
 pub use rask_ast::decl::CallTargets;
 
-/// The checker's reading of each C macro's body, by the macro's name.
-pub type CMacros = HashMap<String, rask_ast::decl::CMacroBody>;
+/// The checker's reading of each C macro's body, by the extern's `Decl` id.
+pub type CMacros = HashMap<rask_ast::NodeId, rask_ast::decl::CMacroBody>;
 
 /// Run effect inference on a program and the stdlib it was checked with.
 ///
@@ -226,7 +231,7 @@ pub fn infer_effects(
         targets,
         warn_prints,
     );
-    EffectReport { effects: inferred.effects, warnings, calls: inferred.calls }
+    EffectReport { effects: inferred.effects, warnings, calls: inferred.calls, pausing_calls: inferred.pausing_calls }
 }
 
 /// The effect-map key of every function the declarations hold, the way

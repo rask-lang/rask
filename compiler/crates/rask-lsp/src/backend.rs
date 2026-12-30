@@ -214,7 +214,7 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
     // decls flow through resolve/typecheck so hover still works.
 
     // --- Build configuration into `comptime` code (CC1) ---
-    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
+    let cfg = rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]);
     rask_compiler::apply_cfg(&mut parse_result.decls, &cfg);
 
     // --- Desugar (operators + default/named args) ---
@@ -372,7 +372,7 @@ pub(crate) fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOut
         // The whole program, not the leading slice: the checker swaps an
         // untyped function for its copies at the end of `decls`. The
         // current file is file 0 (`is_current_file_diagnostic`).
-        rask_annotate::annotate(&parse_result.decls, &typed, &effect_report.effects)
+        rask_annotate::annotate(&parse_result.decls, &typed, &effect_report.effects, &effect_report.pausing_calls)
             .into_iter()
             .filter(|a| a.tier == rask_annotate::Tier::Review && a.span.file_id == 0)
             .collect()

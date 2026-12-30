@@ -43,11 +43,11 @@ func key(k: string) -> Step {
 
 const HEAD = "schema = \"rask-package@1\"\n[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
 
-// A made-up release 3 of rask-package, the one after the shipped one: `with` on a dependency becomes
+// A made-up release 4 of rask-package: `with` on a dependency becomes
 // `features`, sandboxing goes on by default, and `edition` arrives.
 // The shape is replayed from the log here; the real schema writes it out
 // and lets `check_history` compare the two.
-func schema_v3() -> Schema {
+func schema_next() -> Schema {
     mut changes = Vec<Change>.new()
     mut sites = dep_sites()
     for site in sites.take_all() {
@@ -56,7 +56,7 @@ func schema_v3() -> Schema {
     changes.push(Change.Default(at: Vec<Step>.from([key("package")]), name: "sandbox", from: Value.Bool(false), to: Value.Bool(true)))
     changes.push(Change.Add(at: Vec<Step>.from([key("package")]), field: defaulted("edition", Ty.Str, Value.Str("2026"))))
     mut history = package_history()
-    history.push(Release(version: 3, changes))
+    history.push(Release(version: 4, changes))
     let shape = replay_shape(history) catch e => panic(e.message())
     return Schema(name: "rask-package", shape, history)
 }
@@ -106,15 +106,15 @@ test "strings are checked by field type" {
     assert cap.contains("\"network\" is not allowed here")
 }
 
-// ─── Release 3: replaying forward ───────────────────────────────
+// ─── Made-up release 4: replaying forward ───────────────────────────────
 
-test "release 3's history replays" {
-    assert schema_error(schema_v3()) == ""
+test "release 4's history replays" {
+    assert schema_error(schema_next()) == ""
 }
 
-test "a release 1 file loads under release 3" {
+test "a release 1 file loads under release 4" {
     let text = "{HEAD}[dependencies]\ntokio = \{ registry = \"^1.0\", with = [\"net\"] \}\n"
-    let tree = load(text, schema_v3()) catch e => panic(e.message())
+    let tree = load(text, schema_next()) catch e => panic(e.message())
     let pkg = table_at(tree, "package")
     // It left sandbox out, and in release 1 that meant false.
     assert bool_at(pkg, "sandbox") == false
@@ -124,30 +124,30 @@ test "a release 1 file loads under release 3" {
     assert find_entry(tokio, "with") is none
 }
 
-test "the old spelling is an error in a release 3 file" {
-    let text = "schema = \"rask-package@3\"\n[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nt = \{ registry = \"^1\", with = [\"net\"] \}\n"
-    assert load_error(text, schema_v3()).contains("unknown key `with`")
+test "the old spelling is an error in a release 4 file" {
+    let text = "schema = \"rask-package@4\"\n[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nt = \{ registry = \"^1\", with = [\"net\"] \}\n"
+    assert load_error(text, schema_next()).contains("unknown key `with`")
 }
 
 test "old and new spelling together is an error" {
     let text = "{HEAD}[dependencies]\nt = \{ registry = \"^1\", with = [\"a\"], features = [\"b\"] \}\n"
-    assert load_error(text, schema_v3()).contains("both `with` and `features` are set")
+    assert load_error(text, schema_next()).contains("both `with` and `features` are set")
 }
 
 test "migrating forward writes out what the old default meant" {
-    let out = migrated(HEAD, schema_v3(), 3)
-    assert out.contains("schema = \"rask-package@3\"")
+    let out = migrated(HEAD, schema_next(), 4)
+    assert out.contains("schema = \"rask-package@4\"")
     assert out.contains("sandbox = false")
 }
 
-// ─── Release 3: running backward ────────────────────────────────
+// ─── Made-up release 4: running backward ────────────────────────────────
 
 test "a lossless downgrade" {
-    let text = "schema = \"rask-package@3\"\n[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2026\"\n[dependencies]\nt = \{ registry = \"^1\", features = [\"net\"] \}\n"
-    let out = migrated(text, schema_v3(), 1)
+    let text = "schema = \"rask-package@4\"\n[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2026\"\n[dependencies]\nt = \{ registry = \"^1\", features = [\"net\"] \}\n"
+    let out = migrated(text, schema_next(), 1)
     assert out.contains("schema = \"rask-package@1\"")
     assert out.contains("with = [\"net\"]")
-    // Release 3 leaves sandbox on by default; release 1 has to be told.
+    // Release 4 leaves sandbox on by default; release 1 has to be told.
     assert out.contains("sandbox = true")
     // At its default, `edition` drops without changing what the file means.
     assert !out.contains("edition")
@@ -156,15 +156,15 @@ test "a lossless downgrade" {
 }
 
 test "a downgrade that would lose information is refused" {
-    let text = "schema = \"rask-package@3\"\n[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2027\"\n"
-    let e = migrate_error(text, schema_v3(), 1)
+    let text = "schema = \"rask-package@4\"\n[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2027\"\n"
+    let e = migrate_error(text, schema_next(), 1)
     assert e.contains("`edition = \"2027\"` doesn't exist in the older version")
 }
 
-test "round trip: 1 to 3 and back gives a file that means the same" {
+test "round trip: 1 to 4 and back gives a file that means the same" {
     let text = "{HEAD}sandbox = true\n[dependencies]\nt = \{ path = \"../t\", with = [\"x\"] \}\n"
-    let up = migrated(text, schema_v3(), 3)
-    let down = migrated(up, schema_v3(), 1)
+    let up = migrated(text, schema_next(), 4)
+    let down = migrated(up, schema_next(), 1)
     let a = load(text, package_schema()) catch e => panic(e.message())
     let b = load(down, package_schema()) catch e => panic(e.message())
     assert render_document(a) == render_document(b)
@@ -175,7 +175,7 @@ test "round trip: 1 to 3 and back gives a file that means the same" {
 test "a change the old shape can't take is refused" {
     mut s = package_schema()
     s.history.push(Release(
-        version: 3
+        version: 4
         changes: Vec<Change>.from([Change.Add(at: Vec<Step>.from([key("package")]), field: required("edition", Ty.Str))])
     ))
     assert schema_error(s).contains("every older file would stop loading")
@@ -373,7 +373,7 @@ test "the schema line is checked before anything else" {
     let body = "[package]\nname = \"a\"\nversion = \"1.0.0\"\n"
     assert pkg_error(body).contains("missing `schema = \"<name>@<version>\"`")
     assert pkg_error("schema = \"rask-lock@1\"\n{body}").contains("this file is a `rask-lock` file; expected `rask-package`")
-    assert pkg_error("schema = \"rask-package@3\"\n{body}").contains("update the toolchain")
+    assert pkg_error("schema = \"rask-package@4\"\n{body}").contains("update the toolchain")
     assert pkg_error("schema = \"rask-package@0\"\n{body}").contains("rask-package@0 doesn't exist")
     assert pkg_error("schema = \"rask-package\"\n{body}").contains("has no version")
     assert pkg_error("schema = 1\n{body}").contains("`schema` must be a string")
@@ -673,70 +673,102 @@ test "every bad exclusive group is reported with its path" {
 
 // ─── Profiles ───────────────────────────────────────────────────
 
+const HEAD3 = "schema = \"rask-package@3\"\n[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
+
 test "every profile key comes through" {
-    let text = "{HEAD}[profiles.embedded]\ninherits = \"release\"\nopt-level = \"z\"\ndebug-info = false\noverflow-checks = true\nlto = \"fat\"\ncodegen-units = 1\nstrip = true\npanic = \"abort\"\n"
+    let text = "{HEAD3}[profiles.embedded]\ninherits = \"release\"\nopt-level = \"size\"\ndebug-info = false\nchecks = true\nstrip = true\n"
     let p = profile_in(pkg_of(text).profiles, "embedded")
     assert (p.inherits ?? "") == "release"
-    assert (p.opt_level ?? "") == "z"
+    assert (p.opt_level ?? "") == "size"
     assert (p.debug_info ?? true) == false
-    assert (p.overflow_checks ?? false) == true
-    assert (p.lto ?? "") == "fat"
-    assert (p.codegen_units ?? 0) == 1
+    assert (p.checks ?? false) == true
     assert (p.strip ?? false) == true
-    assert (p.panic ?? "") == "abort"
 }
 
 test "an empty profile has every key absent" {
-    let pkg = pkg_of("{HEAD}[profiles.bare]\n[profiles.staging]\ninherits = \"release\"\n")
+    let pkg = pkg_of("{HEAD3}[profiles.bare]\n[profiles.staging]\ninherits = \"release\"\n")
     assert pkg.profiles.len() == 2
     let p = profile_in(pkg.profiles, "bare")
     assert p.inherits is none
     assert p.opt_level is none
     assert p.debug_info is none
-    assert p.overflow_checks is none
-    assert p.lto is none
-    assert p.codegen_units is none
+    assert p.checks is none
     assert p.strip is none
-    assert p.panic is none
     assert (profile_in(pkg.profiles, "staging").inherits ?? "") == "release"
 }
 
-test "every allowed value of the fixed-set profile keys loads" {
-    for v in ["0", "1", "2", "3", "s", "z"] {
-        assert (profile_in(pkg_of("{HEAD}[profiles.p]\nopt-level = \"{v}\"\n").profiles, "p").opt_level ?? "") == v
-    }
-    for v in ["off", "thin", "fat"] {
-        assert (profile_in(pkg_of("{HEAD}[profiles.p]\nlto = \"{v}\"\n").profiles, "p").lto ?? "") == v
-    }
-    for v in ["unwind", "abort"] {
-        assert (profile_in(pkg_of("{HEAD}[profiles.p]\npanic = \"{v}\"\n").profiles, "p").panic ?? "") == v
+test "every opt level loads" {
+    for v in ["none", "speed", "size"] {
+        assert (profile_in(pkg_of("{HEAD3}[profiles.p]\nopt-level = \"{v}\"\n").profiles, "p").opt_level ?? "") == v
     }
 }
 
 test "every bad profile value is reported with its path" {
-    let text = "{HEAD}[profiles.a]\nopt-level = \"4\"\n[profiles.b]\nopt-level = 3\n[profiles.c]\nlto = \"full\"\n[profiles.d]\nlto = true\n[profiles.e]\npanic = \"crash\"\n[profiles.f]\ncodegen-units = \"16\"\n[profiles.g]\ndebug-info = \"yes\"\n[profiles.h]\noverflow-checks = 1\n[profiles.i]\nstrip = \"all\"\n[profiles.j]\ninherits = 1\n[profiles.k]\nopt_level = \"3\"\n"
+    let text = "{HEAD3}[profiles.a]\nopt-level = \"2\"\n[profiles.b]\nopt-level = 3\n[profiles.g]\ndebug-info = \"yes\"\n[profiles.h]\nchecks = 1\n[profiles.i]\nstrip = \"all\"\n[profiles.j]\ninherits = 1\n[profiles.k]\nopt_level = \"size\"\n[profiles.l]\nlto = \"fat\"\n"
     let e = pkg_error(text)
-    assert e.contains("profiles.a.opt-level: \"4\" is not allowed here; pick one of `0`, `1`, `2`, `3`, `s`, `z`")
-    assert e.contains("profiles.b.opt-level: expected one of `0`, `1`, `2`, `3`, `s`, `z`, found an integer")
-    assert e.contains("profiles.c.lto: \"full\" is not allowed here; pick one of `off`, `thin`, `fat`")
-    assert e.contains("profiles.d.lto: expected one of `off`, `thin`, `fat`, found a boolean")
-    assert e.contains("profiles.e.panic: \"crash\" is not allowed here; pick one of `unwind`, `abort`")
-    assert e.contains("profiles.f.codegen-units: expected an integer, found a string")
+    assert e.contains("profiles.a.opt-level: \"2\" is not allowed here; pick one of `none`, `speed`, `size`")
+    assert e.contains("profiles.b.opt-level: expected one of `none`, `speed`, `size`, found an integer")
     assert e.contains("profiles.g.debug-info: expected `true` or `false`, found a string")
-    assert e.contains("profiles.h.overflow-checks: expected `true` or `false`, found an integer")
+    assert e.contains("profiles.h.checks: expected `true` or `false`, found an integer")
     assert e.contains("profiles.i.strip: expected `true` or `false`, found a string")
     assert e.contains("profiles.j.inherits: expected a string, found an integer")
     assert e.contains("profiles.k: unknown key `opt_level`; did you mean `opt-level`?")
-    assert line_count(e) == 11
+    assert e.contains("profiles.l: unknown key `lto`")
+    assert line_count(e) == 8
 }
 
 test "a profile that isn't a table is an error" {
-    assert pkg_error("{HEAD}[profiles]\nfast = \"yes\"\n").contains("profiles.fast: expected a table, found a string")
+    assert pkg_error("{HEAD3}[profiles]\nfast = \"yes\"\n").contains("profiles.fast: expected a table, found a string")
 }
 
 test "a float in a profile says floats aren't supported" {
-    let e = pkg_error("{HEAD}[profiles.p]\ncodegen-units = 1.5\n")
+    let e = pkg_error("{HEAD3}[profiles.p]\ndebug-info = 1.5\n")
     assert e.contains("floats and dates aren't supported")
+}
+
+// Which profiles inherit what is checked when the root builds
+// (struct.build/PR4), so a dependency's profiles never stop a load.
+test "profile names and parents aren't checked at load" {
+    assert package_error("{HEAD3}[profiles.release]\ninherits = \"debug\"\n[profiles.a]\ninherits = \"ghost\"\n[profiles.b]\ninherits = \"b\"\n") == ""
+}
+
+// ─── Release 3: profiles ────────────────────────────────────────
+
+test "a release 1 profile upgrades: old opt levels map, dead keys drop" {
+    for (old, new_) in [("0", "none"), ("1", "speed"), ("2", "speed"), ("3", "speed"), ("s", "size"), ("z", "size")] {
+        assert (profile_in(pkg_of("{HEAD}[profiles.p]\nopt-level = \"{old}\"\n").profiles, "p").opt_level ?? "") == new_
+    }
+    let text = "{HEAD}[profiles.embedded]\ninherits = \"release\"\nopt-level = \"z\"\noverflow-checks = true\nlto = \"fat\"\ncodegen-units = 1\nstrip = true\npanic = \"abort\"\n"
+    let p = profile_in(pkg_of(text).profiles, "embedded")
+    assert (p.opt_level ?? "") == "size"
+    assert (p.strip ?? false) == true
+    let out = migrated(text, package_schema(), 3)
+    assert out.contains("opt-level = \"size\"")
+    assert !out.contains("lto")
+    assert !out.contains("panic")
+    assert !out.contains("codegen-units")
+    assert !out.contains("overflow-checks")
+}
+
+// The log runs before the shape check, so a value no release allowed is
+// caught by the opt-level mapping, and a dropped key isn't checked at all.
+test "an unmapped release 1 opt level is an error" {
+    let e = pkg_error("{HEAD}[profiles.p]\nopt-level = \"4\"\n")
+    assert e.contains("profiles.p: `opt-level = \"4\"` has no equivalent in the newer version")
+}
+
+test "a release 3 profile downgrades to release 1" {
+    let text = "{HEAD3}[profiles.a]\nopt-level = \"speed\"\n[profiles.b]\nopt-level = \"size\"\n[profiles.c]\nopt-level = \"none\"\n"
+    let out = migrated(text, package_schema(), 1)
+    assert out.contains("opt-level = \"2\"")
+    assert out.contains("opt-level = \"s\"")
+    assert out.contains("opt-level = \"0\"")
+    assert load_error(out, package_schema()) == ""
+}
+
+test "`checks` can't go back to release 1" {
+    let e = migrate_error("{HEAD3}[profiles.safe]\ninherits = \"release\"\nchecks = true\n", package_schema(), 1)
+    assert e.contains("`checks = true` doesn't exist in the older version")
 }
 
 // ─── What the toolchain is handed ───────────────────────────────
@@ -809,12 +841,6 @@ test "exclusive options may each name the same dependency" {
 test "an exclusive group's default must be one of its options" {
     let e = package_error("{HEAD}[exclusive-features.rt]\ndefault = \"nope\"\noptions.tokio = \{\}\noptions.smol = \{\}\n")
     assert e.contains("exclusive-features.rt.default: `nope` is not one of its options (`tokio`, `smol`)")
-}
-
-test "codegen-units is 1 to 256" {
-    assert package_error("{HEAD}[profiles.x]\ncodegen-units = 0\n").contains("profiles.x.codegen-units: 0 is outside 1 to 256")
-    assert package_error("{HEAD}[profiles.x]\ncodegen-units = 257\n").contains("257 is outside")
-    assert package_error("{HEAD}[profiles.x]\ncodegen-units = 256\n") == ""
 }
 
 // ─── Release 2: [claims] ────────────────────────────────────────

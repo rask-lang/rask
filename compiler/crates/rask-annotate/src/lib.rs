@@ -29,10 +29,14 @@ pub enum Kind {
     ParamMode,
     /// What a closure that outlives its frame carries in.
     Captures,
+    /// A `match` that takes the value it matches on.
+    MatchMode,
     /// The types an untyped function's copies have.
     InferredSignature,
     /// What a function does beyond computing its result.
     Effects,
+    /// A call that can park the thread (conc.io-context).
+    Pause,
 }
 
 impl Kind {
@@ -41,8 +45,10 @@ impl Kind {
         match self {
             Kind::ParamMode => "param_mode",
             Kind::Captures => "captures",
+            Kind::MatchMode => "match_mode",
             Kind::InferredSignature => "inferred_signature",
             Kind::Effects => "effects",
+            Kind::Pause => "pause",
         }
     }
 }
@@ -109,8 +115,9 @@ pub struct Copy {
 }
 
 /// Every label for the program's functions, sorted by file, position and
-/// kind. `effects` is effect inference's map for the same program.
-pub fn annotate(decls: &[Decl], typed: &TypedProgram, effects: &EffectMap) -> Vec<Annotation> {
+/// kind. `effects` is effect inference's map for the same program and
+/// `pausing` the calls it found can park the thread.
+pub fn annotate(decls: &[Decl], typed: &TypedProgram, effects: &EffectMap, pausing: &HashSet<NodeId>) -> Vec<Annotation> {
     let mut out = Vec::new();
     for sig in inferred_signatures(decls, typed) {
         out.push(Annotation {
@@ -136,19 +143,21 @@ pub fn annotate(decls: &[Decl], typed: &TypedProgram, effects: &EffectMap) -> Ve
                 function: key.clone(),
             });
         }
-        body_labels(&f.body, &key, typed, &mut out);
+        body_labels(&f.body, &key, typed, pausing, &mut out);
     }
     for decl in decls {
         if let DeclKind::Test(t) = &decl.kind {
             if decl.span.end > decl.span.start {
-                body_labels(&t.body, &format!("test {:?}", t.name), typed, &mut out);
+                body_labels(&t.body, &format!("test {:?}", t.name), typed, pausing, &mut out);
             }
         }
     }
     out.sort_by(|a, b| {
-        (a.span.file_id, a.span.start, a.kind, &a.text).cmp(&(b.span.file_id, b.span.start, b.kind, &b.text))
+        (a.span.file_id, a.span.start, a.kind, &a.text, a.tier).cmp(&(b.span.file_id, b.span.start, b.kind, &b.text, b.tier))
     });
-    // Copies of one untyped function share their body's spans.
+    // Copies of one untyped function share their body's spans. Where they
+    // disagree on the tier (one copy holds a lock, another doesn't), the
+    // review one sorts first and is the one kept.
     out.dedup_by(|a, b| a.span == b.span && a.kind == b.kind && a.text == b.text);
     out
 }
@@ -299,8 +308,18 @@ pub(crate) fn functions(decls: &[Decl]) -> Vec<(String, &FnDecl)> {
     out
 }
 
-/// Moves at `take` call sites and what carrying closures take in.
-fn body_labels(body: &[Stmt], key: &str, typed: &TypedProgram, out: &mut Vec<Annotation>) {
+/// Moves at `take` call sites and in `match`es, what carrying closures take
+/// in, and calls that can pause.
+fn body_labels(body: &[Stmt], key: &str, typed: &TypedProgram, pausing: &HashSet<NodeId>, out: &mut Vec<Annotation>) {
+    let locked = calls_under_lock(body, typed);
+    for_each_call(body, &mut |e| {
+        if pausing.contains(&e.id) {
+            // Only a pause with a lock held is something a reviewer can act
+            // on; elsewhere `[blocks]` on the function already says it.
+            let tier = if locked.contains(&e.id) { Tier::Review } else { Tier::Full };
+            out.push(Annotation { span: e.span, kind: Kind::Pause, text: "⟨pauses⟩".into(), tier, function: key.to_string() });
+        }
+    });
     let mut push = |span: Span, kind: Kind, text: String| {
         out.push(Annotation { span, kind, text, tier: Tier::Review, function: key.to_string() });
     };
@@ -321,6 +340,10 @@ fn body_labels(body: &[Stmt], key: &str, typed: &TypedProgram, out: &mut Vec<Ann
                     }
                 }
             }
+        }
+        // On the scrutinee, so it sits on the `match` line.
+        ExprKind::Match { scrutinee, .. } if typed.taking_matches.contains(&e.id) => {
+            push(scrutinee.span, Kind::MatchMode, "[takes]".into());
         }
         ExprKind::Closure { .. } if typed.escaping_closures.contains(&e.id) => {
             let moved: Vec<&str> =
@@ -343,6 +366,38 @@ fn body_labels(body: &[Stmt], key: &str, typed: &TypedProgram, out: &mut Vec<Ann
         }
         _ => {}
     });
+}
+
+/// Every call in `body`, closures included: a closure body is labelled
+/// where it is written.
+fn for_each_call<'a>(body: &'a [Stmt], f: &mut impl FnMut(&'a Expr)) {
+    rask_ast::visit::walk_body(body, &mut |e: &'a Expr| {
+        if matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+            f(e)
+        }
+    });
+}
+
+/// The calls made while a `with` block holds a lock (`TypedProgram::lock_withs`).
+/// A closure written inside the block runs whenever it is called, so its
+/// body isn't counted.
+fn calls_under_lock(body: &[Stmt], typed: &TypedProgram) -> HashSet<NodeId> {
+    let mut out = HashSet::new();
+    rask_ast::visit::walk_body(body, &mut |e: &Expr| {
+        let ExprKind::WithAs { body, .. } = &e.kind else { return };
+        if !typed.lock_withs.contains(&e.id) {
+            return;
+        }
+        rask_ast::visit::walk_body_pruned(body, &mut |inner: &Expr| match inner.kind {
+            ExprKind::Closure { .. } | ExprKind::Spawn { .. } => false,
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } => {
+                out.insert(inner.id);
+                true
+            }
+            _ => true,
+        });
+    });
+    out
 }
 
 /// The place a `take` argument names, when passing it moves the value: a
