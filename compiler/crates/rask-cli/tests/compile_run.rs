@@ -12637,6 +12637,35 @@ test "runs clean after them" {
     }
 }
 
+// A detached thread that fails a check after its test ended doesn't fail
+// the test running then. The check failure count is shared by every thread,
+// so without telling the tests apart the bystander took the blame.
+#[test]
+fn a_detached_thread_does_not_fail_a_later_test() {
+    const SRC: &str = r#"import thread.Thread
+import time
+import time.Duration
+
+test "leaves a thread behind" {
+    let h = Thread.spawn {
+        let _ = time.sleep(Duration.millis(100))
+        check 1 == 2
+        return 1
+    }
+    h.detach()
+}
+
+test "bystander" {
+    let _ = time.sleep(Duration.millis(400))
+    check true
+}
+"#;
+    for interp in [false, true] {
+        let out = run_rask_test_source(SRC, interp);
+        assert!(out.contains("2 tests, 2 passed, 0 failed"), "interp={interp}:\n{out}");
+    }
+}
+
 // `{:debug}` of a type that holds itself goes as deep as the value. The
 // rendering was expanded inline and cut at four levels, so these two trees,
 // which differ at the bottom, printed the same text (#2897). Covers a type

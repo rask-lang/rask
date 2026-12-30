@@ -1466,6 +1466,10 @@ void rask_test_expect_fail(void);
 // left the literal out. `site` names the call for the runner.
 void rask_test_expect_text(const RaskStr *actual, const RaskStr *expected,
                            int64_t written, int64_t site);
+// The test a `check` on this thread counts against: the running one, or 0
+// outside a test. A spawned task carries the run of whoever spawned it, so a
+// thread a test left running can't fail the next one.
+int64_t rask_test_run_here(void);
 void rask_bench_run(void (*fn)(void), const char *name);
 void rask_test_json_escaped(const char *s);
 
@@ -1636,6 +1640,9 @@ int64_t   rask_task_id(RaskTask *t);
 // What `cancelled()` reads on this thread. A green worker sets it around each
 // fiber it runs.
 void      rask_task_set_current(RaskTask *t);
+// The test run the running task was spawned in (`rask_test_run_here`), or -1
+// on a thread that isn't running a task.
+int64_t   rask_task_test_run(void);
 // Run a body on the calling thread, catching its panic, then finish the task.
 void      rask_task_run_body(RaskTask *t, RaskTaskFn func, void *env);
 

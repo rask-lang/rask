@@ -65,7 +65,11 @@ void rask_test_expect_fail(void) {
 // One record per process, not per thread: tests run one at a time, and a
 // `check` that fails on a thread or task the test started is the test's
 // failure. Per thread, it was counted on the worker and never seen (#2898).
+// Each test is a numbered run and a task remembers the run it was spawned in,
+// so a detached thread failing after its test ended doesn't fail whichever
+// test is running then.
 static pthread_mutex_t check_lock = PTHREAD_MUTEX_INITIALIZER;
+static int64_t current_run = 0;
 static int rask_check_failures = 0;
 static char *rask_check_last_msg;
 static size_t rask_check_last_len;
@@ -103,17 +107,29 @@ static void check_msg_append(const char *text, size_t n, int separate) {
     rask_check_last_msg[rask_check_last_len] = '\0';
 }
 
+int64_t rask_test_run_here(void) {
+    int64_t spawned_in = rask_task_test_run();
+    if (spawned_in >= 0) return spawned_in;
+    pthread_mutex_lock(&check_lock);
+    int64_t run = rask_in_test ? current_run : 0;
+    pthread_mutex_unlock(&check_lock);
+    return run;
+}
+
 void rask_check_fail(const char *msg) {
     const char *text = msg ? msg : "check failed";
+    int64_t spawned_in = rask_task_test_run();
 
     // Every failed check is kept whole and joined, however many and however
     // long: the reader reached for `check` to see them all.
     pthread_mutex_lock(&check_lock);
-    rask_check_failures++;
-    check_msg_append(text, strlen(text), rask_check_last_len > 0);
-    int in_test = rask_in_test;
+    int counted = rask_in_test && (spawned_in < 0 || spawned_in == current_run);
+    if (counted) {
+        rask_check_failures++;
+        check_msg_append(text, strlen(text), rask_check_last_len > 0);
+    }
     pthread_mutex_unlock(&check_lock);
-    if (!in_test) {
+    if (!counted) {
         fprintf(stderr, "%s\n", text);
     }
 }
@@ -379,6 +395,7 @@ int rask_test_call(test_fn fn, char **error_msg, int *expects_fail) {
     rask_check_last_len = 0;
     texts_clear();
     if (rask_check_last_msg) rask_check_last_msg[0] = '\0';
+    current_run++;
     rask_in_test = 1;
     pthread_mutex_unlock(&check_lock);
 
