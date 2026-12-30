@@ -5185,7 +5185,7 @@ impl TypeChecker {
     /// The type of each local these expressions are rooted in.
     fn root_types<'e>(&self, exprs: impl Iterator<Item = &'e Expr>) -> std::collections::HashMap<String, Type> {
         exprs
-            .filter_map(|e| Self::root_ident_name(e))
+            .filter_map(|e| Self::access_path(e).and_then(|p| p.into_iter().next()).or_else(|| Self::root_ident_name(e)))
             .filter_map(|n| Some((n.clone(), self.lookup_local(&n)?)))
             .collect()
     }
