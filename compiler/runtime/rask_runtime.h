@@ -730,8 +730,8 @@ void        rask_compiler_fence(int64_t ordering);
 // Atomic<T>: the payload crosses as its bits in an int64_t, the order as its tag.
 RASK_PANICS int64_t rask_atomic_new(int64_t bits, int64_t size, int64_t kind);
 RASK_PANICS int64_t rask_atomic_default(int64_t size, int64_t kind);
-int64_t     rask_atomic_load(int64_t ptr, int64_t ordering);
-void        rask_atomic_store(int64_t ptr, int64_t bits, int64_t ordering);
+RASK_PANICS int64_t rask_atomic_load(int64_t ptr, int64_t ordering);
+RASK_PANICS void rask_atomic_store(int64_t ptr, int64_t bits, int64_t ordering);
 int64_t     rask_atomic_swap(int64_t ptr, int64_t bits, int64_t ordering);
 int64_t     rask_atomic_compare_exchange(int64_t ptr, int64_t expected, int64_t desired,
                                          int64_t ordering, int64_t *out_ok);
