@@ -45,15 +45,16 @@ if you'd rather read it first.
 The tour is a set of files you run and edit, so get a copy of them:
 
 ```bash
-git clone --depth 1 https://github.com/rask-lang/rask
+git clone --depth 1 --branch release https://github.com/rask-lang/rask
 cd rask/docs/book/src/learn
 rask run 01-hello.rk
 ```
 
 Open `README.md` in that directory, or [read it here](../learn/README.md).
-The tour follows the repository's main branch, which can be ahead of the
-latest release. If a step fails with an error its text doesn't mention, your
-`rask` is older than the tour: build it from source as below.
+The `release` branch is the commit the latest release was built from, so its
+tour matches the binary you installed. This site follows main, which can be
+ahead of the release; if a step here fails with an error its text doesn't
+mention, read that step from your clone instead.
 
 ## Build from source
 
