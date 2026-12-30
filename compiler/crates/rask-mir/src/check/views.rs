@@ -46,39 +46,91 @@ use crate::{
 /// Bytes `[off, off + len)` of what `root` holds or points at. A `len` of
 /// `u32::MAX` runs to the end.
 ///
-/// `block` is `Some(s)` for bytes in the block the pointer at byte `s` of
-/// `root` leads to (a `Heap`'s payload), with `off` counted from the
-/// block's start. Without it `(*hb).n` and the box's own pointer both sat
-/// at offset 0 or 8 of `hb`, so a read of the payload after
-/// `mut c = *hb` was caught only when the field happened to share the
-/// pointer's offset (#2784). Bytes deeper than one block share that
-/// block's offsets.
+/// `block` names the boxes followed to reach the bytes: the byte of the
+/// pointer in `root`, then the byte of the next pointer in the block that
+/// one leads to, and so on (a `Heap`'s payload, a box in a box's payload).
+/// `off` counts from the start of the last block. Without it `(*hb).n` and
+/// the box's own pointer both sat at offset 0 or 8 of `hb`, so a read of
+/// the payload after `mut c = *hb` was caught only when the field happened
+/// to share the pointer's offset (#2784); with one step only, a box inside
+/// a box had nowhere to put its payload (#2888).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Region {
     root: LocalId,
-    block: Option<u32>,
+    block: Blocks,
     off: u32,
     len: u32,
 }
 
+/// The pointers followed from a root, each a byte offset in the block the
+/// one before it led to. Past `DEPTH` boxes the last block stands for
+/// everything deeper (see `Frame::past`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Blocks {
+    depth: u8,
+    at: [u32; Blocks::DEPTH],
+}
+
+impl Blocks {
+    const DEPTH: usize = 4;
+    const NONE: Blocks = Blocks { depth: 0, at: [0; Blocks::DEPTH] };
+
+    fn is_none(self) -> bool {
+        self.depth == 0
+    }
+
+    fn steps(&self) -> &[u32] {
+        &self.at[..self.depth as usize]
+    }
+
+    fn first(self) -> Option<u32> {
+        self.steps().first().copied()
+    }
+
+    /// One box further, through the pointer at byte `s` of the last block;
+    /// `None` when already `DEPTH` deep.
+    fn then(self, s: u32) -> Option<Blocks> {
+        let d = self.depth as usize;
+        (d < Blocks::DEPTH).then(|| {
+            let mut b = self;
+            b.at[d] = s;
+            b.depth += 1;
+            b
+        })
+    }
+
+    /// `self`, counted from a value that sits at byte `by` of the last
+    /// block of `base`: what a callee reached through its parameter, seen
+    /// from the caller. `None` when the two don't fit in `DEPTH`.
+    fn after(self, base: Blocks, by: u32) -> Option<Blocks> {
+        let mut out = base;
+        for (i, &s) in self.steps().iter().enumerate() {
+            out = out.then(if i == 0 { by.saturating_add(s) } else { s })?;
+        }
+        Some(out)
+    }
+}
+
 impl Region {
     fn new(root: LocalId, off: u32, len: u32) -> Region {
-        Region { root, block: None, off, len }
+        Region { root, block: Blocks::NONE, off, len }
     }
 
     /// Bytes `[off, off + len)` of `block` in a value whose own bytes are
     /// `self`: a capture's bytes as a sequence loop's body saw them, placed
     /// where the enclosing frame keeps that capture. Bytes in a box the
     /// value holds sit in the block of the box at that byte of `self`.
-    fn inner(self, block: Option<u32>, off: u32, len: u32) -> Region {
-        match block {
-            None => Region {
+    fn inner(self, block: Blocks, off: u32, len: u32) -> Region {
+        if block.is_none() {
+            return Region {
                 off: self.off.saturating_add(off),
                 len: if self.len == u32::MAX || len == u32::MAX { len } else { len.min(self.len.saturating_sub(off)) },
                 ..self
-            },
-            Some(s) if self.block.is_none() && self.len != u32::MAX => Region { block: Some(self.off.saturating_add(s)), off, len, ..self },
-            Some(_) => Region { len: u32::MAX, ..self },
+            };
+        }
+        match block.after(self.block, self.off).filter(|_| self.len != u32::MAX) {
+            Some(block) => Region { block, off, len, ..self },
+            None => Region { len: u32::MAX, ..self },
         }
     }
 
@@ -87,28 +139,32 @@ impl Region {
     }
 
     /// Reaching the pointer a block hangs off reaches the block: giving
-    /// `hb` away or writing a new box over it covers the payload too.
+    /// `hb` away or writing a new box over it covers the payload too, and
+    /// so does `*hh = …` over a box `**hh` follows.
     fn overlaps(self, other: Region) -> bool {
+        let (a, b) = (self.block.steps(), other.block.steps());
         self.root == other.root
-            && match (self.block, other.block) {
-                (a, b) if a == b => {
-                    self.off < other.off.saturating_add(other.len) && other.off < self.off.saturating_add(self.len)
-                }
-                (None, Some(s)) => self.holds_byte(s),
-                (Some(s), None) => other.holds_byte(s),
-                _ => false,
+            && if a == b {
+                self.off < other.off.saturating_add(other.len) && other.off < self.off.saturating_add(self.len)
+            } else if b.starts_with(a) {
+                self.holds_byte(b[a.len()])
+            } else if a.starts_with(b) {
+                other.holds_byte(a[b.len()])
+            } else {
+                false
             }
     }
 
     /// Every byte of `other` lies inside `self`.
     fn covers(self, other: Region) -> bool {
+        let (a, b) = (self.block.steps(), other.block.steps());
         self.root == other.root
-            && match (self.block, other.block) {
-                (a, b) if a == b => {
-                    self.off <= other.off && other.off.saturating_add(other.len) <= self.off.saturating_add(self.len)
-                }
-                (None, Some(s)) => self.holds_byte(s),
-                _ => false,
+            && if a == b {
+                self.off <= other.off && other.off.saturating_add(other.len) <= self.off.saturating_add(self.len)
+            } else if b.starts_with(a) {
+                self.holds_byte(b[a.len()])
+            } else {
+                false
             }
     }
 }
@@ -126,15 +182,15 @@ struct Place {
     /// The local holds bytes copied out of the root (a pointer, a number),
     /// not an address into it.
     loaded: bool,
-    /// Reached through the pointer at this byte of the root (`w.h.body`
-    /// with `h` a `Heap`): the bytes live in another block, and `off`
-    /// counts from its start (see `Region`).
-    block: Option<u32>,
+    /// Reached through these pointers (`w.h.body` with `h` a `Heap`): the
+    /// bytes live in another block, and `off` counts from its start (see
+    /// `Region`).
+    block: Blocks,
 }
 
 impl Place {
     fn through(&self) -> bool {
-        self.block.is_some()
+        !self.block.is_none()
     }
 
     fn region(&self) -> Region {
@@ -171,11 +227,11 @@ pub enum Through {
 
 /// What each function writes over in what its parameters or captures point
 /// at, by name: the way in, the bytes, and what the write changes there.
-pub type Replaces = HashMap<FuncId, BTreeSet<(Through, Option<u32>, u32, u32, Wrote)>>;
+pub type Replaces = HashMap<FuncId, BTreeSet<(Through, Blocks, u32, u32, Wrote)>>;
 
 /// What each function reads of what its parameters or captures point at:
 /// the way in and the bytes.
-pub type Reads = HashMap<FuncId, BTreeSet<(Through, Option<u32>, u32, u32)>>;
+pub type Reads = HashMap<FuncId, BTreeSet<(Through, Blocks, u32, u32)>>;
 
 /// The call a resize happened inside.
 pub enum Via {
@@ -719,12 +775,12 @@ impl<'a> Frame<'a> {
                         // the box pointer: `_b` is the word at `a`, and what
                         // goes through it is that box's block. Without a
                         // place, those writes reached no view of the block.
-                        // A box inside a box would need a second block
-                        // coordinate, which `Region` doesn't have.
+                        // With `a` itself a box (`**hh`), `_b` is the word
+                        // in `a`'s payload, one block further on (#2888).
                         if let MirRValue::Deref(MirOperand::Local(s)) = rvalue {
-                            if matches!(func.local_ty(*dst), Some(MirType::Heap(_) | MirType::Ptr)) && matches!(frame.ty_of(*s), Some(MirType::Ptr)) {
+                            if matches!(func.local_ty(*dst), Some(MirType::Heap(_) | MirType::Ptr)) && matches!(frame.ty_of(*s), Some(MirType::Ptr | MirType::Heap(_))) {
                                 let p = frame.past(*s, frame.place(*s));
-                                if p.block.is_none() && !frame.places.contains_key(dst) {
+                                if !frame.places.contains_key(dst) {
                                     frame.places.insert(*dst, Place { len: 8, loaded: true, ..p });
                                 }
                             }
@@ -869,6 +925,17 @@ impl<'a> Frame<'a> {
                         Some(r) => (*dst, *r),
                         None => continue,
                     },
+                    // A box loaded out of an element (`*vs[0]` of a
+                    // `Vec<Heap<Heap<T>>>`) points into a block the element
+                    // owns: a store through it writes inside that element.
+                    MirStmtKind::Assign { dst, rvalue: MirRValue::Deref(MirOperand::Local(u)) }
+                        if matches!(func.local_ty(*dst), Some(MirType::Heap(_) | MirType::Ptr)) =>
+                    {
+                        match frame.containers.get(u) {
+                            Some(r) => (*dst, *r),
+                            None => continue,
+                        }
+                    }
                     // `hs[0].o?.tags` stores the element's field into the
                     // optional's payload: the optional reads the same
                     // container (#2664).
@@ -921,10 +988,13 @@ impl<'a> Frame<'a> {
                 let off = if p.dynamic { p.off } else { p.off.saturating_add(r.off) };
                 // Bytes in a box the temporary holds sit in the block of
                 // the box at that byte of `p`, as `handed` maps them.
-                let joined = match r.block {
-                    None => Region { root: p.root, block: p.block, off, len },
-                    Some(s) if p.block.is_none() && !p.dynamic => Region { root: p.root, block: Some(p.off.saturating_add(s)), off: r.off, len: r.len },
-                    Some(_) => Region { root: p.root, block: p.block, off: p.off, len: u32::MAX },
+                let joined = if r.block.is_none() {
+                    Region { root: p.root, block: p.block, off, len }
+                } else {
+                    match r.block.after(p.block, p.off).filter(|_| !p.dynamic) {
+                        Some(block) => Region { root: p.root, block, off: r.off, len: r.len },
+                        None => Region { root: p.root, block: p.block, off: p.off, len: u32::MAX },
+                    }
                 };
                 out.push(joined);
                 todo.push(joined);
@@ -939,7 +1009,7 @@ impl<'a> Frame<'a> {
 
     /// Where `l` points, or which bytes of a variable it holds.
     fn place(&self, l: LocalId) -> Place {
-        self.places.get(&l).copied().unwrap_or(Place { root: l, off: 0, len: u32::MAX, dynamic: false, loaded: false, block: None })
+        self.places.get(&l).copied().unwrap_or(Place { root: l, off: 0, len: u32::MAX, dynamic: false, loaded: false, block: Blocks::NONE })
     }
 
     /// Where going past `b`, which sits at `p`, leads. When `b` holds a
@@ -947,10 +1017,14 @@ impl<'a> Frame<'a> {
     /// the root), into the block it points at; otherwise `p` itself.
     fn past(&self, b: LocalId, p: Place) -> Place {
         let pointer = matches!(self.ty_of(b), Some(MirType::Heap(_))) || (p.loaded && matches!(self.ty_of(b), Some(MirType::Ptr)));
-        match (pointer, p.block) {
-            (false, _) => p,
-            (true, None) => Place { block: Some(p.off), off: 0, len: u32::MAX, loaded: false, ..p },
-            (true, Some(_)) => Place { loaded: false, ..p },
+        if !pointer {
+            return p;
+        }
+        match p.block.then(p.off) {
+            Some(block) => Place { block, off: 0, len: u32::MAX, loaded: false, ..p },
+            // Deeper than `Blocks` follows: everything from the pointer on
+            // in the deepest block it does.
+            None => Place { len: u32::MAX, loaded: false, ..p },
         }
     }
 
@@ -1124,12 +1198,14 @@ impl<'a> Frame<'a> {
     /// Bytes `[off, off + len)` of `block` in what a callee's parameter
     /// or capture holds, seen from the caller handing it `a`: the
     /// parameter's own bytes are `a`'s.
-    fn handed(&self, a: LocalId, block: Option<u32>, off: u32, len: u32) -> Region {
+    fn handed(&self, a: LocalId, block: Blocks, off: u32, len: u32) -> Region {
         let p = self.place(a);
-        match (block, p.block) {
-            (None, _) => self.bytes_at(a, p, off, len),
-            (Some(s), None) if !p.dynamic => Region { root: p.root, block: Some(p.off.saturating_add(s)), off, len },
-            _ => Region { root: p.root, block: p.block, off: p.off, len: u32::MAX },
+        if block.is_none() {
+            return self.bytes_at(a, p, off, len);
+        }
+        match block.after(p.block, p.off).filter(|_| !p.dynamic) {
+            Some(block) => Region { root: p.root, block, off, len },
+            None => Region { root: p.root, block: p.block, off: p.off, len: u32::MAX },
         }
     }
 
@@ -2092,7 +2168,7 @@ pub struct SeqUse {
     outer: Vec<(u64, Vec<SeqPart>)>,
     /// What it reads, moves included: the capture's offset and the bytes,
     /// relative to the capture.
-    reads: BTreeSet<(u32, Option<u32>, u32, u32)>,
+    reads: BTreeSet<(u32, Blocks, u32, u32)>,
 }
 
 /// What took the part a read moved out (`field_moves`): the name it was

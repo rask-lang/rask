@@ -1031,6 +1031,13 @@ impl TypeChecker {
             | ExprKind::Field { .. }
             | ExprKind::Index { .. }
             | ExprKind::Unary { op: UnaryOp::Deref, .. } => return,
+            // `(unsafe *p) = v`: the block's one expression names the place.
+            ExprKind::Unsafe { body } if matches!(body.as_slice(), [s] if matches!(s.kind, rask_ast::stmt::StmtKind::Expr(_))) => {
+                if let rask_ast::stmt::StmtKind::Expr(inner) = &body[0].kind {
+                    self.check_assignment_target(inner);
+                }
+                return;
+            }
             // `s.write() += 1`: the guard with nothing chained, which R5
             // already has words for.
             _ if self.is_sync_access(target).is_some() => {

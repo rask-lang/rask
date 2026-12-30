@@ -3299,6 +3299,16 @@ impl TypeChecker {
                             span: binding.source.span,
                         });
                     }
+                    // ST1: the working copy is a clone taken at entry. A
+                    // payload that can't be cloned (a rack, a file, a
+                    // resource) would be shared by the copy, and the commit
+                    // frees the original under it.
+                    self.pending_staged.push(super::PendingStaged {
+                        name: Self::source_text_for(recv).unwrap_or_else(|| "shared".to_string()),
+                        payload: elem_ty.clone(),
+                        bounds: self.current_type_param_bounds.clone(),
+                        span: binding.source.span,
+                    });
                 }
                 // W9 (tool.warnings, W0907): two or more fields of the
                 // locked value written without staging. Checked here rather

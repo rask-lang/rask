@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// conc.sync/ST1–ST3: `with s.staged()` works on a clone of the payload. A panic
+// throws the clone away and leaves the box as it was; a normal exit moves the
+// clone in. The copy used to be a byte copy, so a Vec or string replaced inside
+// the block was freed under the box on a panic, and the old one leaked on commit.
+
+import sync.Shared
+import sync.Mutex
+import thread.Thread
+
+struct Big {
+    v: Vec<string>
+    name: string
+    n: i64
+}
+
+func risky(n: i64) -> i64 {
+    if n > 0 {
+        panic("boom")
+    }
+    return n
+}
+
+func replace_then_fail(s: Shared<Big, Mutex>, n: i64) {
+    with s.staged() as x {
+        x = Big(v: ["x-long-string-{n}"], name: "big-name-long-{n}", n: n)
+        x.n = risky(n)
+    }
+}
+
+func edit_then_fail(s: Shared<Big, Mutex>, n: i64) {
+    with s.staged() as x {
+        x.v.push("pushed-before-the-panic")
+        x.name = "renamed-before-the-panic"
+        x.n = risky(n)
+    }
+}
+
+func replace_text_then_fail(s: Shared<string, Mutex>, n: i64) {
+    with s.staged() as x {
+        x = "new string that is long enough {n}"
+        let _ = risky(n)
+    }
+}
+
+test "ST3: a panic after replacing the payload leaves the old one" {
+    let c = Shared.mutex(Big(v: ["c0-long-string-xx"], name: "c-initial-long", n: 0))
+    mut failed = false
+    using Multitasking {
+        let c2 = c.clone()
+        let h = Thread.spawn { replace_then_fail(c2, 5) }
+        failed = h.join() is JoinError
+    }
+    assert failed
+    with c.read() as x {
+        assert x.name == "c-initial-long"
+        assert x.n == 0
+        assert x.v.len() == 1
+        assert x.v[0] == "c0-long-string-xx"
+    }
+}
+
+test "ST3: a panic after editing fields in place leaves the old ones" {
+    let c = Shared.mutex(Big(v: ["only"], name: "kept", n: 1))
+    mut failed = false
+    using Multitasking {
+        let c2 = c.clone()
+        let h = Thread.spawn { edit_then_fail(c2, 5) }
+        failed = h.join() is JoinError
+    }
+    assert failed
+    with c.read() as x {
+        assert x.name == "kept"
+        assert x.n == 1
+        assert x.v.len() == 1
+    }
+}
+
+test "ST3: a panic after replacing a string leaves the old string" {
+    let t = Shared.mutex("start string long enough to allocate")
+    mut failed = false
+    using Multitasking {
+        let t2 = t.clone()
+        let h = Thread.spawn { replace_text_then_fail(t2, 5) }
+        failed = h.join() is JoinError
+    }
+    assert failed
+    with t.read() as x {
+        assert x == "start string long enough to allocate"
+    }
+}
+
+test "ST2: a normal exit commits every edit" {
+    let c = Shared.mutex(Big(v: ["first"], name: "before", n: 0))
+    edit_then_fail(c, 0)
+    with c.read() as x {
+        assert x.name == "renamed-before-the-panic"
+        assert x.v.len() == 2
+        assert x.v[1] == "pushed-before-the-panic"
+    }
+    replace_then_fail(c, 0)
+    with c.read() as x {
+        assert x.name == "big-name-long-0"
+        assert x.v.len() == 1
+    }
+}

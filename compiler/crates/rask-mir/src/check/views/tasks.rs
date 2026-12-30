@@ -146,7 +146,7 @@ pub(super) fn footprint_writes(frame: &Frame, replaces: &super::Replaces, closur
 
 /// The frame's bytes a closure body reaches through a capture it holds by
 /// reference.
-fn by_ref(frame: &Frame, captures: &[crate::ClosureCapture], via: Through, block: Option<u32>, off: u32, len: u32) -> Option<Region> {
+fn by_ref(frame: &Frame, captures: &[crate::ClosureCapture], via: Through, block: super::Blocks, off: u32, len: u32) -> Option<Region> {
     match via {
         Through::Capture(k) => captures.iter().find(|c| c.by_ref && c.offset == k).map(|c| frame.handed(c.local_id, block, off, len)),
         Through::Param(_) => None,

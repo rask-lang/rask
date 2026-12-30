@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// conc.sync/ST2: the exit of `with s.staged() as x` moves the working copy into
+// the box, so the block can't give `x` away. It used to be accepted: the copy
+// was moved out, the box got its bytes back anyway, and both ended up freeing it.
+
+import sync.Shared
+
+struct Ledger4 {
+    checking: i64
+    owner: string
+}
+
+func spend(take l: Ledger4) -> i64 {
+    return l.checking
+}
+
+func main() {
+    let books = Shared.mutex(Ledger4(checking: 100, owner: "a"))
+    with books.staged() as b {
+        // ERROR: the box still owns the working copy [E0919]
+        println(spend(b).to_string())
+    }
+}

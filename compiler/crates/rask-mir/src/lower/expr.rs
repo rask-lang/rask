@@ -4447,10 +4447,20 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
-    /// `w.h`, `a.b.c`: fields straight off a name.
-    fn field_path_of_name(expr: &Expr) -> bool {
+    /// `w.h`, `(*h).a`, `*hh`, `*vs[0]`: fields and box payloads down from a
+    /// local or from a value something lends.
+    fn box_path_of_name(&self, expr: &Expr) -> bool {
+        // A value already lent from somewhere: an element (`vs[0]` in
+        // `(**vs[0]).v`) or a field view.
+        if self.viewing_local(expr).is_some() {
+            return true;
+        }
         match &expr.kind {
-            ExprKind::Field { object, .. } => matches!(object.kind, ExprKind::Ident(_)) || Self::field_path_of_name(object),
+            ExprKind::Field { object, .. } => self.box_path_of_name(object),
+            ExprKind::Unary { op: UnaryOp::Deref, operand } => {
+                matches!(self.ctx.lookup_node_type(operand.id), Some(MirType::Heap(_))) && self.box_path_of_name(operand)
+            }
+            ExprKind::Ident(n) => self.locals.contains_key(n),
             _ => false,
         }
     }
@@ -4463,7 +4473,14 @@ impl<'a> MirLowerer<'a> {
             ExprKind::OptionalField { object, field, .. } => format!("{}?.{field}", Self::place_text(object)),
             ExprKind::Unwrap { expr: inner, .. } => format!("{}!", Self::place_text(inner)),
             ExprKind::NullCoalesce { value, .. } => format!("({} ?? …)", Self::place_text(value)),
-            ExprKind::Unary { op: UnaryOp::Deref, operand } => format!("(*{})", Self::place_text(operand)),
+            // `(**hh)`, not `(*(*hh))`.
+            ExprKind::Unary { op: UnaryOp::Deref, operand } => match &operand.kind {
+                ExprKind::Unary { op: UnaryOp::Deref, .. } => {
+                    let inner = Self::place_text(operand);
+                    format!("(*{})", inner.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(&inner))
+                }
+                _ => format!("(*{})", Self::place_text(operand)),
+            },
             ExprKind::Index { object, index } => {
                 let i = match &index.kind {
                     ExprKind::Int(n, _) => n.to_string(),
@@ -4508,6 +4525,7 @@ impl<'a> MirLowerer<'a> {
         let mut base = expr;
         let mut fields = Vec::new();
         let mut forced = false;
+        let mut through_box = false;
         loop {
             match &base.kind {
                 ExprKind::Field { object, field, .. } | ExprKind::OptionalField { object, field, .. } => {
@@ -4547,16 +4565,18 @@ impl<'a> MirLowerer<'a> {
                 }
                 // `(*hb).v` reads the storage of the block `hb` owns
                 // (mem.heap/HP3): a view of `hb`, which can't lose it.
-                // `(*w.h).v` is one of `w`, through its field `h`. Not a
-                // box reached through another box (`(*(*h).a).y`): the
-                // checker places a part by one block, so that view would
-                // sit on the outer block's bytes.
+                // `(*w.h).v` is one of `w`, through its field `h`, and
+                // `(*(*h).a).y` and `(**hh).y` are `h`'s and `hh`'s,
+                // through each box on the way (#2888). `(*vs[0]).v` and
+                // `(*ws[0].h).v` are part of the element the container
+                // lends (#2896).
                 ExprKind::Unary { op: UnaryOp::Deref, operand }
                     if operand.name().is_some_and(|n| matches!(self.locals.get(n), Some((_, MirType::Heap(_)))))
-                        || (Self::field_path_of_name(operand)
+                        || (self.box_path_of_name(operand)
                             && matches!(self.ctx.lookup_node_type(operand.id), Some(MirType::Heap(_)))) =>
                 {
                     forced = true;
+                    through_box = true;
                     base = operand;
                 }
                 _ => break,
@@ -4585,7 +4605,12 @@ impl<'a> MirLowerer<'a> {
                     _ if view.path.starts_with('*') => format!("({})", view.path),
                     _ => view.path.clone(),
                 };
-                view.path = std::iter::once(head.as_str()).chain(fields).collect::<Vec<_>>().join(".");
+                // The fields don't say which boxes were followed.
+                view.path = if through_box {
+                    Self::place_text(expr)
+                } else {
+                    std::iter::once(head.as_str()).chain(fields).collect::<Vec<_>>().join(".")
+                };
                 view.ty = ty_text;
                 view.at = expr.span;
                 view.bound = None;
@@ -4657,11 +4682,8 @@ impl<'a> MirLowerer<'a> {
             return Some(*t);
         }
         // `(unsafe *p).tags`: the block is its one expression.
-        if let ExprKind::Unsafe { body } = &expr.kind {
-            return match body.as_slice() {
-                [rask_ast::stmt::Stmt { kind: rask_ast::stmt::StmtKind::Expr(e), .. }] => self.viewing_local(e),
-                _ => None,
-            };
+        if let Some(e) = Self::unsafe_operand(expr) {
+            return self.viewing_local(e);
         }
         let ExprKind::Ident(name) = &expr.kind else { return None };
         self.locals.get(name).map(|(l, _)| *l).filter(|l| self.builder.view(*l).is_some())
@@ -6883,7 +6905,7 @@ impl<'a> MirLowerer<'a> {
                             } else {
                                 strategy.with_syms(method == "write")
                             };
-                            return self.lower_box_with_block(object, binding, method != "staged", method == "read", body, &syms);
+                            return self.lower_box_with_block(object, binding, method == "read", body, &syms);
                         }
                     }
                 }
@@ -9817,7 +9839,17 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Unary { op: UnaryOp::Deref, operand } => raw(operand),
             ExprKind::Index { object, .. } => raw(object),
             ExprKind::Field { object, .. } => raw(object) || self.through_pointer(object),
-            _ => false,
+            _ => Self::unsafe_operand(expr).is_some_and(|e| self.through_pointer(e)),
+        }
+    }
+
+    /// `unsafe e`: the one expression an `unsafe` block is. It names the
+    /// place `e` does, so `(unsafe *p).x = v` writes through `p`.
+    pub(crate) fn unsafe_operand(expr: &Expr) -> Option<&Expr> {
+        let ExprKind::Unsafe { body } = &expr.kind else { return None };
+        match body.as_slice() {
+            [rask_ast::stmt::Stmt { kind: rask_ast::stmt::StmtKind::Expr(e), .. }] => Some(e),
+            _ => None,
         }
     }
 
@@ -9896,7 +9928,10 @@ impl<'a> MirLowerer<'a> {
                 }
                 Ok((offset(self, base, moved, MirOperand::Constant(MirConst::Int(foff as i64))), fty, true))
             }
-            _ => Err(LoweringError::InvalidConstruct("not a place through a pointer".to_string())),
+            _ => match Self::unsafe_operand(expr) {
+                Some(e) => self.pointer_place_steps(e, write),
+                None => Err(LoweringError::InvalidConstruct("not a place through a pointer".to_string())),
+            },
         }
     }
 

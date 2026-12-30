@@ -1929,10 +1929,13 @@ void    rask_shared_release(int64_t shared);
 // acquire registers the discard on the unwind stack — so a panic runs one and an
 // ordinary exit the other, without either path knowing about the other.
 int64_t rask_mutex_staged_acquire(int64_t mutex);
+int64_t rask_mutex_staged_open(int64_t mutex);
 int64_t rask_mutex_staged_data(int64_t mutex);
 void    rask_mutex_staged_commit(int64_t mutex);
 void    rask_mutex_staged_discard(int64_t mutex);
 int64_t rask_shared_staged_acquire(int64_t shared);
+int64_t rask_shared_staged_open(int64_t shared);
+void    rask_staged_filled(int64_t handle);
 int64_t rask_shared_staged_data(int64_t shared);
 void    rask_shared_staged_commit(int64_t shared);
 void    rask_shared_staged_discard(int64_t shared);

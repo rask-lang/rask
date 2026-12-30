@@ -129,6 +129,24 @@ impl TypeChecker {
     /// type-arg vars are resolved. Type args that are still generic (a bound
     /// param forwarded to another generic call) or unresolved are skipped —
     /// they're checked at the outermost concrete call site.
+    /// ST1: a staged block's working copy is a clone, so the payload must
+    /// clone. A type parameter does through its bounds, a type built from
+    /// them through its parts; one still unsolved says nothing.
+    pub(super) fn validate_pending_staged(&mut self) {
+        let cloneable = rask_ast::ty::TypeExpr::named("Cloneable");
+        for st in std::mem::take(&mut self.pending_staged) {
+            let payload = self.resolve_named(&self.ctx.apply(&st.payload));
+            if matches!(payload, Type::Error) || self.param_culprit(&payload, &cloneable, &st.bounds).is_none() {
+                continue;
+            }
+            self.errors.push(TypeError::StagedNotCloneable {
+                payload: self.types.display_type(&payload),
+                name: st.name,
+                span: st.span,
+            });
+        }
+    }
+
     pub(super) fn validate_pending_bound_checks(&mut self) {
         for b in std::mem::take(&mut self.pending_inferred_bounds) {
             let ty = self.resolve_named(&self.ctx.apply(&b.ty));
