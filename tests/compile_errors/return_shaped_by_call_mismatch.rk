@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A function with no `->` settles its return from its own body, then meets
+// the shape its call asked for. When they disagree, that's a mismatch, even
+// when the value returned is an unsuffixed number: `?? "x"` wants a
+// `string?`, and `k + 1` is a number. Accepted, both backends read the number
+// as a string and crashed.
+
+func g(k) {
+    if k < 0 {
+        return none
+    }
+    // ERROR: a number returned where the call wants a string [E0308]
+    return k + 1
+}
+
+func first(xs) {
+    if xs.len() == 0 {
+        return none
+    }
+    // ERROR: an element of a number vector where the call wants a string [E0308]
+    return xs[0]
+}
+
+func main() {
+    println(g(1) ?? "x")
+    println(first([1, 2].to_vec()) ?? "nothing")
+}
