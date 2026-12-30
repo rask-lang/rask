@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `(*hb).eat()` with `eat(take self)` hands the payload on, the same as
+// `eat_it(*hb)` does: it moves out and the box is dropped empty. It used to
+// hand the method the box's address as its `self`, so the method consumed
+// the payload, the checker counted `hb` as consumed, and nothing freed the
+// block (#2858). A resource payload moves out the same way, and the box
+// left empty drops without losing anything.
+import memory.Heap
+import sync.Atomic
+
+const CLOSED: Atomic<i64> = Atomic<i64>.new(0)
+
+@resource
+struct Conn { n: i64 }
+
+extend Conn {
+    func close(take self) -> i64 {
+        CLOSED.fetch_add(1)
+        return self.n
+    }
+}
+
+struct Bag { label: string, v: Vec<i64> }
+
+extend Bag {
+    func eat(take self) -> i64 {
+        return self.v.len().to<i64>()! + self.label.len().to<i64>()!
+    }
+}
+
+func eat_it(take b: Bag) -> i64 {
+    return b.eat()
+}
+
+test "a take-self method on a box's payload moves it out" {
+    let hb = Heap(Bag(label: "a-label-long-enough-to-own-memory", v: Vec.from([1, 2, 3])))
+    ensure drop(hb)
+    assert (*hb).eat() == 36
+}
+
+test "a take parameter on a box's payload moves it out" {
+    let hb = Heap(Bag(label: "abc", v: Vec.from([1, 2])))
+    ensure drop(hb)
+    assert eat_it(*hb) == 5
+}
+
+test "a resource payload used up through the box moves out once" {
+    let h = Heap(Conn(n: 6))
+    ensure drop(h)
+    assert (*h).close() == 6
+    assert CLOSED.load() == 1
+}

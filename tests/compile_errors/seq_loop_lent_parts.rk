@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `for` over a sequence (`s.chars()`) whose body gives away a part of
+// something the enclosing function only borrows: a `mutate` parameter's
+// field, a loop item, a `with` binding, a closure's capture. The body is a
+// callback that reaches those variables by address, and the check judged a
+// part there as if the body owned it outright, so these built: the callee
+// or the caller then freed the part a second time. Outside a sequence loop
+// each is rejected the same way. The legal versions are in
+// tests/suite/t_seq_loop_parts.rk.
+
+struct Two {
+    a: Vec<i64>,
+    b: Vec<i64>,
+}
+
+func from_mutate_param(mutate t: Two, s: string, mutate out: Vec<Vec<i64>>) {
+    for c in s.chars() {
+        out.push(t.a)   // ERROR: `t` still holds `t.a` for the caller [E0909]
+        break
+    }
+}
+
+extend Two {
+    func from_self(mutate self, s: string) -> Vec<i64> {
+        mut r: Vec<i64> = Vec.new()
+        for c in s.chars() {
+            r = self.a   // ERROR: `r` and `self.a` would share one Vec [E0909]
+            break
+        }
+        return r
+    }
+}
+
+func from_loop_item(s: string, xs: Vec<Two>) -> Vec<Vec<i64>> {
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for x in xs {
+        for c in s.chars() {
+            out.push(x.a)   // ERROR: `x` still holds `x.a` for `xs` [E0909]
+            break
+        }
+        break
+    }
+    return out
+}
+
+func from_with_binding(s: string, mutate xs: Vec<Two>) -> Vec<Vec<i64>> {
+    mut out: Vec<Vec<i64>> = Vec.new()
+    with xs[0] as x {
+        for c in s.chars() {
+            out.push(x.a)   // ERROR: `x` still holds `x.a` for `xs` [E0909]
+            break
+        }
+    }
+    return out
+}
+
+func from_closure_capture(s: string) -> usize {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    let g = |k: i64| {
+        for c in s.chars() {
+            out.push(t.a)   // ERROR: the closure only holds `t` [E0909]
+            break
+        }
+    }
+    g(1)
+    g(2)
+    return out.len()
+}
+
+// `r = v` hands the payload to `r`, a variable of the enclosing function
+// that outlives the match, so it is giving `v` away, not renaming it.
+func payload_of_mutate_param(mutate o: Vec<i64>?, s: string) -> Vec<i64> {
+    mut r: Vec<i64> = Vec.new()
+    for c in s.chars() {
+        if o? as v {
+            r = v   // ERROR: `v` is part of `o`, lent with `mutate` [E0899]
+            break
+        }
+    }
+    return r
+}
+
+func discard_loop_item(s: string, xs: Vec<Two>) {
+    for x in xs {
+        for c in s.chars() {
+            discard x   // ERROR: the loop only lends `x` [E0902]
+            break
+        }
+        break
+    }
+}
+
+func push_loop_item(s: string, xs: Vec<Two>) {
+    mut out: Vec<Two> = Vec.new()
+    for x in xs {
+        for c in s.chars() {
+            out.push(x)   // ERROR: the loop only lends `x` [E0902]
+            break
+        }
+        break
+    }
+}
+
+func main() {
+}

@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Taking the payload out of an optional and putting a new value back
+// before anything else reads it (#2566). The take empties the payload as
+// it reads it, so the refill isn't wiped out when the old value is handed
+// on later.
+
+struct Bag {
+    items: Vec<i64>
+}
+
+func mk(n: i64) -> Bag {
+    return Bag(items: [n])
+}
+
+func swap_in(mutate o: Bag?, n: i64) -> Bag {
+    let a = o!
+    o = mk(n)
+    return a
+}
+
+func local_refill() -> i64 {
+    mut o: Bag? = mk(1)
+    let a = o!
+    o = mk(2)
+    return a.items[0] * 10 + o!.items[0]
+}
+
+func loop_refill() -> i64 {
+    mut p: Bag? = mk(3)
+    for i in 0..3 {
+        let b = p!
+        p = mk(b.items[0] + i)
+    }
+    return p!.items[0]
+}
+
+func copy_out(mutate a: i64?) -> i64 {
+    let x = a ?? 0
+    a = 5
+    return x
+}
+
+test "a mutate optional hands on its payload and is refilled" {
+    mut o: Bag? = mk(1)
+    let a = swap_in(mutate o, 2)
+    assert a.items[0] == 1
+    assert o!.items[0] == 2
+}
+
+test "a local optional refilled after its payload moves" {
+    assert local_refill() == 12
+    assert loop_refill() == 6
+}
+
+test "a copied payload leaves the optional alone" {
+    mut o: i64? = 3
+    assert copy_out(mutate o) == 3
+    assert o! == 5
+}

@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Parts moved out inside a `for` over a sequence (`s.chars()`) by a pass
+// that leaves the loop right after (#2755). The body is a callback the
+// sequence calls once per item && reaches the loop's variables by address;
+// these must compile, && must free each value once. The check used to call
+// every such move an error (E0909), && the whole-value versions freed
+// twice: the frame released `t` through the struct literal's temporary
+// while the body had emptied `t`'s own slot. The rejected versions are in
+// tests/compile_errors/seq_loop_part_moves.rk.
+
+struct Two {
+    a: Vec<i64>,
+    b: Vec<i64>,
+}
+
+enum Ev {
+    A(Vec<i64>),
+    B,
+}
+
+func payload_then_break(s: string) -> Vec<Vec<i64>> {
+    let o: Vec<i64>? = Vec.from([1])
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        if o? as v {
+            out.push(v)
+            break
+        }
+    }
+    return out
+}
+
+func match_then_break(s: string) -> Vec<Vec<i64>> {
+    let e = Ev.A(Vec.from([1]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        match e {
+            Ev.A(v) => {
+                out.push(v)
+                break
+            }
+            Ev.B => {}
+        }
+    }
+    return out
+}
+
+func destructure_then_break(s: string) -> Vec<Vec<i64>> {
+    let t = (Vec.from([1]), Vec.from([2]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        let (a, b) = t
+        out.push(a)
+        out.push(b)
+        break
+    }
+    return out
+}
+
+// The other field is still there after the loop.
+func field_then_break(s: string) -> Vec<Vec<i64>> {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2, 3]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        out.push(t.a)
+        break
+    }
+    out.push(t.b)
+    return out
+}
+
+// A second loop reading only the field the first left.
+func second_loop_reads_the_rest(s: string) -> usize {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2, 3]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    for c in s.chars() {
+        out.push(t.a)
+        break
+    }
+    mut n: usize = 0
+    for c in s.chars() {
+        n += t.b.len()
+    }
+    return n + out.len()
+}
+
+func whole_then_break(s: string) -> Vec<Two> {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2]))
+    mut out: Vec<Two> = Vec.new()
+    for c in s.chars() {
+        out.push(t)
+        break
+    }
+    return out
+}
+
+func discard_then_break(s: string) -> usize {
+    let v = Vec.from([1, 2])
+    let n = v.len()
+    for c in s.chars() {
+        discard v
+        break
+    }
+    return n
+}
+
+func discard_then_return(s: string) -> usize {
+    let v = Vec.from([1, 2])
+    mut n: usize = 0
+    for c in s.chars() {
+        if c == 'z' {
+            discard v
+            return 7
+        }
+        n += 1
+    }
+    return n + v.len()
+}
+
+// An ordinary closure storing a new value in a variable it holds by
+// reference: the frame released `t` through the literal's temporary, which
+// still held the first value, freed already by the store.
+func closure_refills(k: i64) -> usize {
+    mut t = Two(a: Vec.from([1]), b: Vec.from([2]))
+    let set = |n: i64| {
+        t = Two(a: Vec.from([n, n]), b: Vec.from([n]))
+    }
+    set(k)
+    set(k + 1)
+    return t.a.len()
+}
+
+// `break outer` from a nested sequence loop leaves both: the outer loop's
+// next pass never comes, so the part isn't taken twice, and the outer loop
+// may still not have run at all.
+func nested_break_outer(s: string) -> Vec<Vec<i64>> {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2, 3]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    outer: for c in s.chars() {
+        for d in s.chars() {
+            out.push(t.a)
+            break outer
+        }
+    }
+    out.push(t.b)
+    return out
+}
+
+func break_outer_vec_loop(s: string) -> usize {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    outer: for x in Vec.from([1]) {
+        for c in s.chars() {
+            out.push(t.a)
+            break outer
+        }
+    }
+    return out.len() + t.b.len()
+}
+
+// Reading a `mutate` parameter's payload inside the body, and giving away
+// a payload of a value the function owns, are both fine.
+func peek_payload(mutate o: Vec<i64>?, s: string) -> i64 {
+    mut n = 0
+    for c in s.chars() {
+        if o? as v {
+            let w = v
+            n += w.len().to<i64>()!
+        }
+    }
+    return n
+}
+
+func own_payload(s: string) -> Vec<i64> {
+    let o: Vec<i64>? = Vec.from([1, 2])
+    mut r: Vec<i64> = Vec.new()
+    for c in s.chars() {
+        if o? as v {
+            r = v
+            break
+        }
+    }
+    return r
+}
+
+test "a part moved by a pass that leaves the loop" {
+    mut x = payload_then_break("ab")
+    x[0].push(9)
+    assert x.len() == 1 && x[0].len() == 2
+    mut y = match_then_break("ab")
+    y[0].push(9)
+    assert y.len() == 1 && y[0].len() == 2
+    assert destructure_then_break("ab").len() == 2
+    let w = field_then_break("ab")
+    assert w.len() == 2 && w[1].len() == 2
+    assert second_loop_reads_the_rest("ab") == 5
+}
+
+test "a whole value moved by a pass that leaves the loop" {
+    mut x = whole_then_break("ab")
+    x[0].a.push(9)
+    assert x.len() == 1 && x[0].a.len() == 2
+    assert whole_then_break("").len() == 0
+}
+
+test "a variable discarded inside the loop" {
+    assert discard_then_break("ab") == 2
+    assert discard_then_break("") == 2
+    assert discard_then_return("ab") == 4
+    assert discard_then_return("az") == 7
+}
+
+test "a closure storing over a variable it holds by reference" {
+    assert closure_refills(1) == 2
+    assert closure_refills(5) == 2
+}
+
+test "break outer from a nested sequence loop" {
+    let x = nested_break_outer("ab")
+    assert x.len() == 2 && x[0].len() == 1 && x[1].len() == 2
+    assert nested_break_outer("").len() == 1
+    assert break_outer_vec_loop("ab") == 2
+    assert break_outer_vec_loop("") == 1
+}
+
+test "payloads in a sequence loop's body" {
+    mut o: Vec<i64>? = Vec.from([1])
+    assert peek_payload(mutate o, "ab") == 2
+    assert own_payload("ab").len() == 2
+    assert own_payload("").len() == 0
+}

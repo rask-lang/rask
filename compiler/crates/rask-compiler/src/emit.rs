@@ -1239,6 +1239,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::EnsureMaybeConsumed { name, ensure_at, consumed_at }, ensure_at)
                 }
                 Finding::Discarded { ty, at } => (K::ResourceDiscardedAsStatement { type_name: ty }, at),
+                Finding::UnnamedLeaksEarly { ty, made, at, on_try } => (K::UnnamedLeaksEarly { type_name: ty, made_at: made, on_try }, at),
                 Finding::NotConsumed { name, at, heap: true, .. } => (K::OwnedNotConsumed { name }, at),
                 Finding::NotConsumed { name, at, on_try: Some(acquired_at), consume, borrows, .. } => {
                     (K::ResourceLeaksOnTry { name, acquired_at, consume, borrows }, at)
@@ -1427,7 +1428,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::ViewStored { view, into, at, kept } => {
                     let into = sink_of(into);
                     (
-                        K::FieldViewStored { into, path: view.path, root: view.root, field_ty: view.ty, bound: view.bound, kept },
+                        K::FieldViewStored { into, path: view.path, root: view.root, field_ty: view.ty, bound: view.bound, kept, owed: view.owed },
                         at,
                     )
                 }
