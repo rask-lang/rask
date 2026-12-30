@@ -7,6 +7,10 @@
 // compiled and ran. `z - s` and `z == s` with `z: i64` went through too. `T`
 // is any type the caller picks, so none of these has a meaning. With
 // `T: Numeric` the literal is a `T` and `0 - s` is fine (`ok`).
+//
+// A decimal literal takes `T: Float`. A `Numeric` may be an `i64`, and
+// `0.5 * s` there was cut down to `0 * s`: `half_numeric(5)` gave 2 (`ok_float`
+// is the way through).
 
 func neg<T>(s: T) -> T {
     // ERROR: cannot apply `-` to `i64` and `T` [E0382]
@@ -27,6 +31,15 @@ func same<T>(s: T) -> bool {
 
 func half<T>(s: T) -> T {
     // ERROR: cannot apply `*` to `f64` and `T` [E0382]
+    return 0.5 * s
+}
+
+func half_numeric<T: Numeric>(s: T) -> T {
+    // ERROR: cannot apply `*` to `f64` and `T` [E0382]
+    return 0.5 * s
+}
+
+func ok_float<T: Float>(s: T) -> T {
     return 0.5 * s
 }
 

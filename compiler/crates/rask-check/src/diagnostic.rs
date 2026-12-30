@@ -641,10 +641,16 @@ impl ToDiagnostic for crate::TypeError {
                 } else if let crate::Type::UnresolvedNamed(param) = right {
                     // Only a type parameter in scope reaches here unresolved
                     // (`reject_incomparable_operand`). Nobody can `extend T`,
-                    // so the answer is a bound, or a value of a known type.
+                    // so the answer is a bound, or a value of a known type. A
+                    // decimal takes `Float`: a `Numeric` may be an `i64`.
+                    let (bound, example) = if matches!(left, crate::Type::F32 | crate::Type::F64) {
+                        ("Float", "0.5")
+                    } else {
+                        ("Numeric", "0")
+                    };
                     diag.with_fix(format!(
-                        "make both sides `{r}`: with `<{param}: Numeric>` a literal can be a `{r}` \
-                         (`0 {op} value`), or apply `{op}` to a value whose type you know"
+                        "make both sides `{r}`: with `<{param}: {bound}>` a literal can be a `{r}` \
+                         (`{example} {op} value`), or apply `{op}` to a value whose type you know"
                     ))
                     .with_why(format!(
                         "`{r}` is whatever type the caller picks, and most types have no `{op}` with \

@@ -313,7 +313,9 @@ impl TypeChecker {
     /// A number literal where a type parameter is expected: `let y: T = 5`.
     /// Only a numeric bound gives the literal a way to become a `T`
     /// (type.generics, numeric literals): `Integer`, `Float` or `Numeric` for
-    /// `5`, and not `Integer` for `5.0`. Any other `T` may be a `string`.
+    /// `5`, and only `Float` for `5.0`. A `Numeric` may be an `i64`, which a
+    /// `0.5` would have been cut down to: `half(5)` with `0.5 * s` gave 2.
+    /// Any other `T` may be a `string`.
     fn literal_into_rigid_param(&self, kind: super::inference::LiteralKind, ty: &Type) -> bool {
         let Type::UnresolvedNamed(name) = ty else { return false };
         if !self.types.is_type_param_in_scope(name) {
@@ -323,7 +325,7 @@ impl TypeChecker {
             super::inference::LiteralKind::Integer => {
                 b.is_name("Integer") || b.is_name("Float") || b.is_name("Numeric")
             }
-            super::inference::LiteralKind::Float => b.is_name("Float") || b.is_name("Numeric"),
+            super::inference::LiteralKind::Float => b.is_name("Float"),
         };
         let fits = self
             .current_type_param_bounds
