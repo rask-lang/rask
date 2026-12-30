@@ -2,7 +2,9 @@
 // Where a rack sits in a vector is followed across `if` blocks only
 // through steps that run on every path (#2868). A push that may or may
 // not have run leaves the rack's place unknown, and a pop inside a loop
-// may run many times, so both may take the linked rack.
+// may run many times, so both may take the linked rack. A copy of the
+// vector (`mut w = v`) keeps the old vector after `v` gets a new one, so
+// pushes on the new `v` don't move the rack in `w`.
 import memory.Rack
 
 struct Conn { fd: i64 }
@@ -43,7 +45,37 @@ func pops_in_a_loop() {
     println("{a.fd}")
 }
 
+func push_on_the_new_vector() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    v = Vec.new()
+    v.push(Rack.new())
+    w.pop()
+    // ERROR: w's only element was the linked rack [E0328]
+    println("{a.fd}")
+}
+
+func push_on_the_new_vector_under_if() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    if cond() {
+        v = Vec.new()
+        v.push(Rack.new())
+        w.pop()
+    }
+    // ERROR: w's only element was the linked rack [E0328]
+    println("{a.fd}")
+}
+
 func main() {
     push_under_if()
     pops_in_a_loop()
+    push_on_the_new_vector()
+    push_on_the_new_vector_under_if()
 }

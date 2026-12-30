@@ -79,3 +79,16 @@ test "replacing and popping another element's vector under an if" {
     }
     assert a.fd == 5
 }
+
+test "popping a new vector given to the variable a copy was taken from" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 6))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    v = Vec.new()
+    v.push(Rack.new())
+    v.pop()
+    assert a.fd == 6
+    assert w.len() == 1
+}
