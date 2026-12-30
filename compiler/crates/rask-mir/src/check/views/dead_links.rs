@@ -1525,10 +1525,19 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             matches!(&func.blocks[bi].statements[si].kind, MirStmtKind::Call { func: f, .. } if f.is_native(crate::runtime_ops::FIELD_TAKE))
         };
         let between = |p: (usize, usize)| p != put && p != taken && surely_before(put, p) && surely_before(p, taken);
+        // The vector `put` filled. Storing it into the field (`Holder(v: v)`)
+        // moves it there rather than writing over it.
+        let filled = match &func.blocks[put.0].statements[put.1].kind {
+            MirStmtKind::Call { args, .. } => args.first().and_then(uses::operand_local).map(|l| known.root(l)),
+            _ => None,
+        };
         taken_out.values().any(|&(t, _, when, _)| is_field_take(when) && t.at.covers(c.at) && between(when))
             || func.blocks.iter().enumerate().any(|(bi, b)| {
                 b.statements.iter().enumerate().any(|(si, st)| {
-                    let MirStmtKind::Store { addr, offset, store_size, .. } = &st.kind else { return false };
+                    let MirStmtKind::Store { addr, offset, store_size, value, .. } = &st.kind else { return false };
+                    if filled.is_some() && uses::operand_local(value).map(|l| known.root(l)) == filled {
+                        return false;
+                    }
                     let p = frame.place(*addr);
                     let at = Region::new(known.root(p.root), p.off.saturating_add(*offset), *store_size);
                     !p.dynamic && !p.through() && at.covers(c.at) && between((bi, si))
