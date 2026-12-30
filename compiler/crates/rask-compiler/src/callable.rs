@@ -98,7 +98,7 @@ impl Callable {
             Reach::World => &|_| Allowed::Call,
         };
         f(&Limits { quota: usize::MAX, max_depth: MAX_DEPTH, allow }).map_err(|stop| match stop {
-            Stop::Panic { message, trace } => match trace.first() {
+            Stop::Panic { message, trace, .. } => match trace.first() {
                 Some(f) => format!("panicked in `{}`: {message}", f.function),
                 None => format!("panicked: {message}"),
             },

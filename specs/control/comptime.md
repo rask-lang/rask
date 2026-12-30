@@ -347,13 +347,13 @@ const CONFIG: Config = comptime parse_config(@embed_file("config.toml"))
 |------|-------------|
 | **CT45: Error-type support** | Comptime functions can use `T or E` and `try` |
 | **CT46: Panics as compile errors** | Comptime panics become compile errors with call stack |
-| **CT47: Error propagation** | Errors propagate to compile error with context |
+| **CT47: Errors stop the build** | A comptime value that is `T or E` stays one until code handles it. `!` on it, `comptime f()!`, makes an error a compile error that quotes the error's `message()`. `try` can't do this at a constant: it leaves to a caller, and a constant's initializer has none (E0317) |
 
 <!-- test: parse -->
 ```rask
 enum DivError { ByZero }
 extend DivError {
-    func message(self) -> string { "Division by zero" }
+    func message(self) -> string { return "Division by zero" }
 }
 
 comptime func safe_divide(a: i32, b: i32) -> i32 or DivError {
@@ -363,8 +363,8 @@ comptime func safe_divide(a: i32, b: i32) -> i32 or DivError {
     return a / b
 }
 
-const X = try comptime safe_divide(10, 2)  // OK: unwraps to 5
-const Y = try comptime safe_divide(10, 0)  // Compile error: "Division by zero"
+const X = comptime safe_divide(10, 2)!     // OK: unwraps to 5
+const Y = comptime safe_divide(10, 0)!     // Compile error: "Division by zero"
 
 comptime func get_value(i: usize) -> u8 {
     let table = [1u8, 2, 3]
@@ -373,6 +373,17 @@ comptime func get_value(i: usize) -> u8 {
 
 const A = comptime get_value(1)  // OK: 2
 const B = comptime get_value(5)  // Compile error: "Index out of bounds: 5 >= 3"
+```
+
+**Checking a literal while compiling.** A parser called under `comptime` checks its input before the program exists. A bad literal stops the build with the parser's own message. A runtime call is unchanged, because the `comptime` at the call site is what moves the check.
+
+<!-- test: skip -->
+```rask
+import url
+
+const HOME = comptime url.parse("https://example.com:8080/")!   // checked while compiling
+const BAD  = comptime url.parse("ht!tp://example.com")!
+// error[E0383]: ... URL scheme "ht!tp" must start with a letter ...
 ```
 
 ## Edge Cases
@@ -395,7 +406,7 @@ const B = comptime get_value(5)  // Compile error: "Index out of bounds: 5 >= 3"
 | Comptime task spawn | CT33 | Compile error: "Concurrency not allowed at compile time" |
 | Exceeding comptime memory limit | CT37 | Compile error: "Comptime execution exceeded memory limit" |
 | Comptime string concat (bounded) | CT20 | Works via compiler intrinsic (up to size limit) |
-| Comptime Result propagation | CT45 | Works; error becomes compile error |
+| Comptime result at a constant | CT47 | `comptime f()!` unwraps it; an error is a compile error quoting its message |
 | Comptime array out of bounds | CT46 | Compile error: "Index out of bounds" |
 | Recursive comptime (within limit) | CT35 | Works; memoized to avoid recomputation |
 | Comptime type mismatch | - | Regular type error (type checking still applies) |

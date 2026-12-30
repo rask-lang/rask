@@ -957,6 +957,48 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// Under `comptime`, `!` on an error or `none` says what it met and points at
+/// the `!`, even inside a function the call reaches; a plain panic whose text
+/// looks the same is still a panic, and a `!` in an `ensure` running after
+/// another panic doesn't take over the report (#309).
+#[test]
+fn a_comptime_bang_says_what_it_met() {
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        (
+            "comptime_parse_rejects_literal.rk",
+            &["the value computed here is an error: URL scheme \"ht!tp\"", "`!` found an error here"],
+            &[],
+        ),
+        (
+            "comptime_forced_error_in_callee.rk",
+            &["the value computed here is an error: URL scheme", "8 |     let u = url.parse", "`!` found an error here"],
+            &[],
+        ),
+        ("comptime_forced_none.rk", &["the value computed here is `none`", "`!` found `none` here"], &[]),
+        (
+            "comptime_panic_reads_like_forced.rk",
+            &["can't compute this at compile time: ! on a value that was an error: fake"],
+            &["the value computed here is an error", "`!` found"],
+        ),
+        (
+            "comptime_bang_in_ensure_is_secondary.rk",
+            &["error[R0001]"],
+            &["is `none`", "`!` found", "is called here"],
+        ),
+    ];
+    for (fixture, says, not) in cases {
+        let (failed, out) = compile_error_output(fixture);
+        assert!(failed, "{fixture}: {out}");
+        assert_eq!(out.matches("error[").count(), 1, "{fixture}: {out}");
+        for s in *says {
+            assert!(out.contains(s), "{fixture}: should say `{s}`: {out}");
+        }
+        for s in *not {
+            assert!(!out.contains(s), "{fixture}: shouldn't say `{s}`: {out}");
+        }
+    }
+}
+
 /// A name bound inside `unsafe p.q? as q` ends with the `unsafe`, so the
 /// branch's `q` is the parameter: one unused-binding error, no mismatch
 /// (#2932).
