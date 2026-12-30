@@ -624,6 +624,20 @@ impl<'a> Monomorphizer<'a> {
                         Some(pkg) => rask_types::conformance_symbol(&plain, pkg),
                         None => plain,
                     };
+                    // `new` filed this method by the bare name its block
+                    // writes. When that isn't the symbol it goes by now (a
+                    // program `Wide` beside the stdlib's is `Wide#id`), the
+                    // old entry is a second copy with the other `Wide`'s
+                    // parameters: a stand-in made of it left the program's
+                    // `comptime N` unbound (#2864).
+                    if let Some(written) = target.name().map(|t| format!("{t}_{name}")) {
+                        let stale = written != qualified
+                            && matches!(self.method_table.get(&written), Some(d) if matches!(&d.kind, DeclKind::Fn(f) if f.id == method.id));
+                        if stale {
+                            self.method_table.remove(&written);
+                            self.symbols.owners.remove(&written);
+                        }
+                    }
                     let body = Decl {
                         id: decl.id,
                         kind: DeclKind::Fn(with_self_type(method, &self_owner)),
