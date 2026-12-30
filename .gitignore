@@ -53,3 +53,4 @@ tests/packages/*/app/rask.lock
 # Generated on every build, never content.
 docs/book/src/https:/
 tools/fuzz/out/
+.shrinkray/

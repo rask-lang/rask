@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Two calls of `counter` build two closures, each with its own `n`, so a
+// task may run one while the code beside it runs the other (#2926).
+import thread.ThreadPool
+
+func counter() -> func() -> i64 {
+    mut n = 0
+    return || {
+        n += 1
+        return n
+    }
+}
+
+func both(f: func() -> i64, g: func() -> i64) {
+    let h = ThreadPool.spawn(requires_pool: false) { f() }
+    g()
+    h.join()!
+}
+
+func main() {
+    let c = counter()
+    let d = counter()
+    let h = ThreadPool.spawn(requires_pool: false) { c() }
+    d()
+    h.join()!
+    both(c, d)
+    println("{c()} {d()}")
+}

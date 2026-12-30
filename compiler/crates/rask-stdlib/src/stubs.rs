@@ -908,8 +908,8 @@ impl StubRegistry {
             };
             for (stub_index, (filename, source)) in all_sources().iter().enumerate() {
                 registry.sources.insert(filename.to_string(), source);
-                let Some(decls) = parsed_stdlib()[stub_index].clone() else { continue };
-                for decl in &decls {
+                let Some(decls) = &parsed_stdlib()[stub_index] else { continue };
+                for decl in decls {
                     registry.process_decl(decl, filename, source);
                 }
             }
@@ -956,37 +956,31 @@ impl StubRegistry {
         }
     }
 
-    /// Return declarations from stdlib .rk files that have compilable function
-    /// bodies. Includes struct/enum definitions so the resolver can find types
-    /// referenced by impl blocks and function bodies.
-    /// All stdlib declarations with full method signatures preserved.
-    /// Used by the type checker which needs to see every method name and
-    /// its parameter/return types, even when the body is empty.
-    pub fn typecheck_decls() -> Vec<Decl> {
-        let mut decls = Vec::new();
-
-        for stub_index in 0..all_sources().len() {
-            let Some(parsed) = parsed_stdlib()[stub_index].clone() else { continue };
-            for decl in parsed {
-                match &decl.kind {
+    /// All stdlib declarations, parsed, with full method signatures
+    /// preserved: every method name and its parameter and return types, even
+    /// where the body is empty. Built once per process.
+    pub fn typecheck_decls() -> &'static [Decl] {
+        static CACHE: OnceLock<Vec<Decl>> = OnceLock::new();
+        CACHE.get_or_init(|| {
+            parsed_stdlib()
+                .iter()
+                .flatten()
+                .flatten()
+                .filter(|decl| matches!(&decl.kind,
                     DeclKind::Fn(_) | DeclKind::Impl(_) | DeclKind::Extern(_)
                     | DeclKind::Struct(_) | DeclKind::Enum(_) | DeclKind::Import(_)
-                    | DeclKind::TypeAlias(_) | DeclKind::Interface(_) | DeclKind::Const(_) => {
-                        decls.push(decl);
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        decls
+                    | DeclKind::TypeAlias(_) | DeclKind::Interface(_) | DeclKind::Const(_)))
+                .cloned()
+                .collect()
+        })
     }
 
     /// Stdlib declarations with empty-body methods stripped.
     /// Used by the monomorphizer, interpreter, and codegen which need
-    /// real implementations, not stub signatures.
-    pub fn compilable_decls() -> Vec<Decl> {
-        Self::compilable().decls
+    /// real implementations, not stub signatures. A caller that rewrites
+    /// them takes its own copy with `to_vec`.
+    pub fn compilable_decls() -> &'static [Decl] {
+        &Self::compilable().decls
     }
 
     /// The same, with what desugaring recorded about the stdlib's own bodies.
@@ -994,24 +988,30 @@ impl StubRegistry {
     /// The checker checks those bodies along with the program, and the stdlib
     /// writes operators too — so it needs to know which of its calls were
     /// operators for the same reason it needs to know about the program's.
-    pub fn compilable() -> CompilableStdlib {
-        let desugared = desugared_stdlib();
-        let mut decls: Vec<Decl> = desugared
-            .decls
-            .iter()
-            .filter(|d| !desugared.dropped.contains(&d.id))
-            .cloned()
-            .collect();
-        for decl in &mut decls {
-            // Strip empty-body methods from Impl blocks so they don't reach
-            // the monomorphizer as no-op stubs that shadow C runtime
-            // implementations.
-            if let DeclKind::Impl(ref mut i) = decl.kind {
-                i.methods.retain(|m| !m.body.is_empty());
+    ///
+    /// Built once per process. Building it per call cloned, stripped and
+    /// lifted the whole stdlib about six times on every `rask check` (#2903).
+    pub fn compilable() -> &'static CompilableStdlib {
+        static COMPILABLE: OnceLock<CompilableStdlib> = OnceLock::new();
+        COMPILABLE.get_or_init(|| {
+            let desugared = desugared_stdlib();
+            let mut decls: Vec<Decl> = desugared
+                .decls
+                .iter()
+                .filter(|d| !desugared.dropped.contains(&d.id))
+                .cloned()
+                .collect();
+            for decl in &mut decls {
+                // Strip empty-body methods from Impl blocks so they don't reach
+                // the monomorphizer as no-op stubs that shadow C runtime
+                // implementations.
+                if let DeclKind::Impl(ref mut i) = decl.kind {
+                    i.methods.retain(|m| !m.body.is_empty());
+                }
             }
-        }
-        lift_inline_methods(&mut decls);
-        CompilableStdlib { decls, operator_calls: desugared.operator_calls.clone() }
+            lift_inline_methods(&mut decls);
+            CompilableStdlib { decls, operator_calls: desugared.operator_calls.clone() }
+        })
     }
 
     /// Every stdlib declaration, desugared: the type checker's view, with each
@@ -1042,20 +1042,17 @@ impl StubRegistry {
         static CACHE: OnceLock<Vec<Decl>> = OnceLock::new();
         CACHE.get_or_init(|| {
             let mut decls = Vec::new();
-            for stub_index in 0..all_sources().len() {
-                let Some(parsed) = parsed_stdlib()[stub_index].clone() else { continue };
-                for decl in parsed {
-                    let keep = match &decl.kind {
-                        DeclKind::Impl(i) => i.methods.iter().any(|m| m.name == "message"),
-                        DeclKind::Enum(_) | DeclKind::Struct(_) => true,
-                        // A program type conforming to one inherits its
-                        // defaults (type.generics/TD2).
-                        DeclKind::Interface(_) => true,
-                        _ => false,
-                    };
-                    if keep {
-                        decls.push(decl);
-                    }
+            for decl in parsed_stdlib().iter().flatten().flatten() {
+                let keep = match &decl.kind {
+                    DeclKind::Impl(i) => i.methods.iter().any(|m| m.name == "message"),
+                    DeclKind::Enum(_) | DeclKind::Struct(_) => true,
+                    // A program type conforming to one inherits its
+                    // defaults (type.generics/TD2).
+                    DeclKind::Interface(_) => true,
+                    _ => false,
+                };
+                if keep {
+                    decls.push(decl.clone());
                 }
             }
             decls
@@ -1065,19 +1062,12 @@ impl StubRegistry {
     /// Return struct and enum declarations from ALL stdlib files (not just those
     /// with function bodies). Used to register type definitions (fields, variants)
     /// that the type checker needs for field access and pattern matching.
-    pub fn all_type_decls() -> Vec<Decl> {
-        let mut decls = Vec::new();
-
-        for stub_index in 0..all_sources().len() {
-            let Some(parsed) = parsed_stdlib()[stub_index].clone() else { continue };
-            for decl in parsed {
-                if matches!(&decl.kind, DeclKind::Struct(_) | DeclKind::Enum(_) | DeclKind::Impl(_)) {
-                    decls.push(decl);
-                }
-            }
-        }
-
-        decls
+    pub fn all_type_decls() -> impl Iterator<Item = &'static Decl> {
+        parsed_stdlib()
+            .iter()
+            .flatten()
+            .flatten()
+            .filter(|decl| matches!(&decl.kind, DeclKind::Struct(_) | DeclKind::Enum(_) | DeclKind::Impl(_)))
     }
 
     /// Every public interface the stub sources declare, with the file it's in.

@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
-from . import langs, tasks
+from . import hatches, langs, tasks
 from .langs import Language, Verdict
 from .models import Model, Reply
 
@@ -38,8 +38,8 @@ PREAMBLE = {
 }
 
 ANSWER_RULES = (
-    "Answer with {display} source and nothing else — one ```{fence} fenced block, no "
-    "prose before or after it, no explanation. Do not restate the task. Do not write "
+    "Answer with {display} source and nothing else — one ```{fence} fenced block, or "
+    "one per file when the task says so; no prose before or after, no explanation. Do not restate the task. Do not write "
     "`main` or tests; the grader supplies its own `main`, which calls `solve`."
 )
 
@@ -91,6 +91,37 @@ Hidden tests check more cases than these. Reply with one ```{fence} block \
 containing the whole changed file.
 """
 
+CHANGE_FILES_TURN = """\
+{prompt}
+
+This program works today. It is these files:
+
+{files}
+
+Change it as described. `solve` keeps its signature and still gets the whole \
+input as one string and returns the whole output as one string:
+
+```{fence}
+{signature}
+```
+
+A `\\n` ends a line of input: an empty input has no lines, and a `\\n` at the \
+very end doesn't start another one. Trailing whitespace at the ends of lines \
+and at the end of the output is ignored.
+
+{examples}
+
+Hidden tests check more cases than these. {resend}
+"""
+
+# How a retry asks for the program again: the whole file, or for a package
+# the files that change, merged over what the model has sent so far.
+RESEND_FILE = ("Reply with the complete solution as one ```{fence} block. Send the whole "
+               "program again, not a patch.")
+RESEND_FILES = ("Reply with one ```{fence} block per file you change or add, each "
+                "starting with a `// file: <path>` line and holding the whole file. "
+                "Files you don't send stay as they are now.")
+
 RETRY_BUILD = """\
 That did not build. The compiler said:
 
@@ -98,8 +129,7 @@ That did not build. The compiler said:
 {feedback}
 ```
 
-Fix it and reply with the complete corrected solution as one ```{fence} block. \
-Send the whole program again, not a patch.
+Fix it. {resend}
 """
 
 RETRY_CASES = """\
@@ -107,8 +137,7 @@ That built, but {summary}
 
 {details}
 
-Fix it and reply with the complete corrected solution as one ```{fence} block. \
-Send the whole program again, not a patch.
+Fix it. {resend}
 """
 
 RETRY_DIVERGENCE = """\
@@ -117,8 +146,11 @@ compiler bug, not your mistake, but the program still needs to work on both.
 
 {details}
 
-Reply with the complete solution as one ```{fence} block.
+{resend}
 """
+
+NO_FILES = ("error: the reply has no ```{fence} block starting with a `// file: <path>` "
+            "line, so nothing was changed")
 
 
 def system_prompt(lang: Language) -> str:
@@ -138,7 +170,13 @@ def first_turn(task: tasks.Task, lang: Language) -> str:
     for i, case in enumerate(task.visible, 1):
         examples.append(f"Example {i} input:\n```\n{case.input}\n```\n"
                         f"Example {i} output:\n```\n{case.output}\n```")
-    if lang.name in task.starters:
+    starter = task.starters.get(lang.name)
+    if isinstance(starter, dict):
+        return CHANGE_FILES_TURN.format(
+            prompt=task.prompt, fence=lang.fence, files=tasks.render_files(starter, lang.fence),
+            signature=lang.signature, examples="\n\n".join(examples),
+            resend=resend(task, lang))
+    if starter is not None:
         return CHANGE_TURN.format(prompt=task.prompt, fence=lang.fence,
                                   starter=task.starters[lang.name].rstrip(),
                                   signature=lang.signature, examples="\n\n".join(examples))
@@ -146,11 +184,19 @@ def first_turn(task: tasks.Task, lang: Language) -> str:
                              signature=lang.signature, examples="\n\n".join(examples))
 
 
+def multi_file(task: tasks.Task, lang: Language) -> bool:
+    return isinstance(task.starters.get(lang.name), dict)
+
+
+def resend(task: tasks.Task, lang: Language) -> str:
+    return (RESEND_FILES if multi_file(task, lang) else RESEND_FILE).format(fence=lang.fence)
+
+
 @dataclass
 class Attempt:
     index: int
     reply: str
-    code: str
+    code: str                  # what the reply sent: the program, or the changed files
     outcome: str
     error_codes: list[str]
     failed_cases: list[int]
@@ -182,6 +228,10 @@ class TaskResult:
     # drops out of the scored set instead of counting as a miss.
     aborted: str | None = None
     stalls: list[dict] = field(default_factory=list)
+    # Escape hatches in the last program built (`hatches.count`), every file
+    # of it for a package, less those already in a change task's starter.
+    # None when no program was built, or the run predates the count.
+    escape_hatches: dict[str, int] | None = None
 
     @property
     def solved(self) -> bool:
@@ -252,11 +302,11 @@ def _strip_markers(text: str) -> str:
     return "\n".join(l for l in text.splitlines() if not langs._MARKER_LINE.match(l))
 
 
-def feedback(verdict: Verdict, cases: list[langs.Case], fence: str, lines: int) -> str:
-    """What the model sees after a failed attempt."""
+def feedback(verdict: Verdict, cases: list[langs.Case], resend: str, lines: int) -> str:
+    """What the model sees after a failed attempt. `resend` asks for the program again."""
     if verdict.outcome == langs.COMPILE_ERROR:
         source = verdict.build if verdict.build and verdict.build.exit_code != 0 else verdict.runs[0]
-        return RETRY_BUILD.format(feedback=_clip(source.output, lines), fence=fence)
+        return RETRY_BUILD.format(feedback=_clip(source.output, lines), resend=resend)
 
     details = []
     for c in verdict.cases:
@@ -270,7 +320,7 @@ def feedback(verdict: Verdict, cases: list[langs.Case], fence: str, lines: int) 
     if verdict.outcome == langs.DIVERGENCE:
         runs = "\n".join(f"--- {r.label} (exit {r.exit_code}) ---\n{_clip(_strip_markers(r.output), lines // 2)}"
                          for r in ([verdict.build] if verdict.build else []) + verdict.runs)
-        return RETRY_DIVERGENCE.format(details=runs, fence=fence)
+        return RETRY_DIVERGENCE.format(details=runs, resend=resend)
 
     failed = len(verdict.failed_cases)
     if verdict.outcome == langs.CRASH:
@@ -281,7 +331,7 @@ def feedback(verdict: Verdict, cases: list[langs.Case], fence: str, lines: int) 
         summary = "the program ran out of time:"
     else:
         summary = f"{failed} of {len(cases)} examples gave the wrong answer:"
-    return RETRY_CASES.format(summary=summary, details="\n\n".join(details), fence=fence)
+    return RETRY_CASES.format(summary=summary, details="\n\n".join(details), resend=resend)
 
 
 def _log(verdict: Verdict) -> str:
@@ -342,6 +392,9 @@ def run_task(task: tasks.Task, lang: Language, model: Model, *, max_attempts: in
     conversation: list[dict] = [{"role": "user", "content": first_turn(task, lang)}]
     result = TaskResult(task.id, lang.name, task.title, task.horizon, list(task.concepts))
     started = time.monotonic()
+    ask_again = resend(task, lang)
+    # A package task's program so far: the starter, then each reply's files on top.
+    current = dict(task.starters[lang.name]) if multi_file(task, lang) else None
 
     if quota and quota.tripped:
         result.aborted = f"not started: {quota.reason}"
@@ -362,8 +415,23 @@ def run_task(task: tasks.Task, lang: Language, model: Model, *, max_attempts: in
             result.aborted = f"{reply.error_kind or 'error'}: {reply.error}"
             break
 
-        code = tasks.extract_code(reply.text, lang.fence_aliases)
-        verdict = lang.evaluate(code, task.visible, timeout, task.run_limit)
+        if current is None:
+            code = program = tasks.extract_code(reply.text, lang.fence_aliases)
+            verdict = lang.evaluate(program, task.visible, timeout, task.run_limit)
+        else:
+            sent = tasks.extract_files(reply.text)
+            code = tasks.render_files(sent, lang.fence)
+            if sent:
+                current = current | sent
+                program = current
+                verdict = lang.evaluate(program, task.visible, timeout, task.run_limit)
+            else:
+                program = None
+                verdict = Verdict(langs.COMPILE_ERROR, build=langs.Run(
+                    "files", 1, NO_FILES.format(fence=lang.fence), 0.0))
+        if program is not None:
+            result.escape_hatches = hatches.added(lang.name, program,
+                                                  task.starters.get(lang.name))
         attempt = Attempt(
             index=index, reply=reply.text, code=code, outcome=verdict.outcome,
             error_codes=verdict.error_codes, failed_cases=verdict.failed_cases,
@@ -376,7 +444,7 @@ def run_task(task: tasks.Task, lang: Language, model: Model, *, max_attempts: in
 
         if verdict.ok:
             result.passed_visible = True
-            hidden = lang.evaluate(code, task.hidden, timeout, task.run_limit)
+            hidden = lang.evaluate(program, task.hidden, timeout, task.run_limit)
             result.hidden_outcome = hidden.outcome
             result.hidden_failed = hidden.failed_cases
             result.hidden_log = _log(hidden)
@@ -384,7 +452,7 @@ def run_task(task: tasks.Task, lang: Language, model: Model, *, max_attempts: in
 
         conversation = conversation + [
             {"role": "assistant", "content": reply.text},
-            {"role": "user", "content": feedback(verdict, task.visible, lang.fence,
+            {"role": "user", "content": feedback(verdict, task.visible, ask_again,
                                                  feedback_lines)},
         ]
 

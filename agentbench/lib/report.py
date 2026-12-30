@@ -9,7 +9,11 @@ Per language, over the same tasks:
   compile loops   attempts that didn't build; the retry-on-the-compiler cost
   tokens          in and out, per task. Rask's input carries the card
   bugs survived   visible cases passed, hidden failed: the model stopped with
-                  a bug that compiling and testing didn't catch
+                  a bug that compiling and testing didn't catch. Split into a
+                  wrong answer (or running out of time) and a panic
+  escape hatches  per solution that passed the visible cases: the places it
+                  stepped around the language (`hatches.py`). Go has none to
+                  count; what it leaves unchecked shows up as panics
 
 Two numbers are about Rask's toolchain rather than the model:
 
@@ -28,7 +32,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import langs
+from . import hatches, langs
 from .attempts import TaskResult
 
 
@@ -50,6 +54,8 @@ class Score:
     first_try: int
     passed_visible: int
     bugs_survived: list[str]
+    bugs_wrong: list[str]        # hidden cases gave a wrong answer or timed out
+    bugs_panicked: list[str]     # hidden cases crashed the program
     attempts_mean: float
     compile_failures: int
     tasks_with_compile_failure: int
@@ -67,6 +73,10 @@ class Score:
     # Input tokens spent resending the system prompt (for Rask, the card),
     # estimated at four characters a token. None for runs that predate it.
     system_tokens: int | None = None
+    # Hatches over the solutions that passed the visible cases, and how many
+    # solutions that is. hatch_solutions is 0 when none were counted.
+    hatches: Counter = field(default_factory=Counter)
+    hatch_solutions: int = 0
 
     @property
     def pass_rate(self) -> float:
@@ -79,6 +89,15 @@ class Score:
     @property
     def bug_rate(self) -> float:
         return len(self.bugs_survived) / self.passed_visible if self.passed_visible else 0.0
+
+    @property
+    def hatches_text(self) -> str:
+        """Hatches per solution, with the kinds; a dash where there's nothing to count."""
+        if not hatches.PATTERNS.get(self.lang) or not self.hatch_solutions:
+            return "–"
+        per = sum(self.hatches.values()) / self.hatch_solutions
+        kinds = ", ".join(f"{k} {n}" for k, n in self.hatches.most_common())
+        return f"{per:.1f}" + (f" ({kinds})" if kinds else "")
 
     @property
     def attempts_text(self) -> str:
@@ -109,6 +128,10 @@ def score(results: list[TaskResult], lang: str, meta: dict | None = None) -> Sco
         first_try=sum(1 for r in scored if r.solved and r.attempts_used == 1),
         passed_visible=len(visible),
         bugs_survived=[r.task_id for r in scored if r.bug_survived],
+        bugs_wrong=[r.task_id for r in scored if r.bug_survived
+                    and r.hidden_outcome in (langs.WRONG_OUTPUT, langs.TIMEOUT)],
+        bugs_panicked=[r.task_id for r in scored if r.bug_survived
+                       and r.hidden_outcome == langs.CRASH],
         attempts_mean=(sum(r.attempts_used for r in visible) / len(visible)) if visible else 0.0,
         compile_failures=sum(r.compile_failures for r in scored),
         tasks_with_compile_failure=sum(1 for r in scored if r.compile_failures),
@@ -124,6 +147,9 @@ def score(results: list[TaskResult], lang: str, meta: dict | None = None) -> Sco
         aborted_tasks=[(r.task_id, r.aborted) for r in mine if r.aborted],
         waited_seconds=sum(r.waited_seconds for r in mine),
         system_tokens=_system_tokens(mine, lang, meta or {}),
+        hatches=sum((Counter(r.escape_hatches) for r in visible
+                     if r.escape_hatches is not None), Counter()),
+        hatch_solutions=sum(1 for r in visible if r.escape_hatches is not None),
     )
 
 
@@ -229,6 +255,9 @@ def render_report(scores: list[Score], results: list[TaskResult], meta: dict) ->
         row("passed what the model could see", lambda s: f"{s.passed_visible}/{s.total}"),
         row("**bugs that survived** (hidden failed)",
             lambda s: f"{len(s.bugs_survived)} ({s.bug_rate:.0%} of those)"),
+        row("… wrong answer or timeout", lambda s: str(len(s.bugs_wrong))),
+        row("… panic", lambda s: str(len(s.bugs_panicked))),
+        row("escape hatches per solution (visible passed)", lambda s: s.hatches_text),
         row("mean attempts (visible passed)", lambda s: s.attempts_text),
         row("attempts that didn't build", lambda s: str(s.compile_failures)),
         row("tasks with a compile-retry loop", lambda s: f"{s.tasks_with_compile_failure}/{s.total}"),
@@ -350,7 +379,11 @@ def render_transcript(result: TaskResult, task) -> str:
         if attempt.model_error:
             lines += [f"The model call failed: {attempt.model_error}", ""]
             continue
-        lines += ["```" + fence, attempt.code.strip(), "```", ""]
+        # A package task's attempt is already labelled blocks.
+        if attempt.code.lstrip().startswith("```"):
+            lines += [attempt.code.strip(), ""]
+        else:
+            lines += ["```" + fence, attempt.code.strip(), "```", ""]
         if attempt.outcome == langs.OK:
             lines += ["Every visible case passed.", ""]
             continue
@@ -405,6 +438,12 @@ def render_spread(runs: list[tuple[str, list[TaskResult], dict]]) -> str:
         ("pass rate", lambda s: s.pass_rate * 100, "{:.0f}%"),
         ("pass@1", lambda s: s.pass_at_1 * 100, "{:.0f}%"),
         ("bugs survived", lambda s: len(s.bugs_survived), "{:.1f}"),
+        ("… wrong answer or timeout", lambda s: len(s.bugs_wrong), "{:.1f}"),
+        ("… panic", lambda s: len(s.bugs_panicked), "{:.1f}"),
+        ("escape hatches/solution",
+         lambda s: (sum(s.hatches.values()) / s.hatch_solutions
+                    if s.hatch_solutions and hatches.PATTERNS.get(s.lang) else None),
+         "{:.1f}"),
         ("mean attempts", lambda s: s.attempts_mean, "{:.2f}"),
         ("attempts that didn't build", lambda s: s.compile_failures, "{:.1f}"),
         ("input tokens/task", lambda s: s.input_tokens / s.total if s.total else 0, "{:,.0f}"),
@@ -416,7 +455,9 @@ def render_spread(runs: list[tuple[str, list[TaskResult], dict]]) -> str:
     def cell(scores, fn, fmt):
         if not scores:
             return "–"
-        vals = [fn(s) for s in scores]
+        vals = [v for v in (fn(s) for s in scores) if v is not None]
+        if not vals:
+            return "–"
         mean = sum(vals) / len(vals)
         if len(vals) == 1:
             return fmt.format(mean)

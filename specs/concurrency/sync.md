@@ -190,7 +190,7 @@ with account.write() as data {
 | **DL1: Direct nesting** | Nested `with` on different sync primitives is a compile error |
 | **DL2: Same lock** | `with shared.read() as v { with shared.write() as v2 { ... } }` is a compile error |
 | **DL3: Indirect — your responsibility** | Locks acquired through function calls or dynamic dispatch are NOT detected |
-| **DL4: Multiple inline accesses** | Multiple `.read()`/`.write()` calls in the same expression is a compile error — same deadlock risk as DL1 |
+| **DL4: Multiple inline accesses** | Multiple `.read()`/`.write()` calls in the same statement is a compile error — same deadlock risk as DL1. A `let`, a `return`, an `assert` and both sides of an assignment each count as one statement; an `if` or `match` lets go of its condition's lock before a branch runs and runs only one branch, so its condition, guards and branches don't add up; a closure body is a statement of its own. Accesses on a `Local` box don't count: it takes no lock |
 
 ```
 ERROR [conc.sync/DL1]: nested lock acquisition

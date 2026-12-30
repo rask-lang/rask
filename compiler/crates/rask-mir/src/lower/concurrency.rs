@@ -185,7 +185,7 @@ impl<'a> MirLowerer<'a> {
     /// (1) of `Shared<T, S>`, the `T` of `Mutex<T>`.
     pub(super) fn sync_type_arg(&self, object: &Expr, i: usize) -> Option<rask_types::Type> {
         let ty = self.checked_type_of(object)?;
-        let (_, args) = self.generic_head(&ty)?;
+        let args = self.generic_args(&ty)?;
         match args.get(i)? {
             rask_types::GenericArg::Type(t) => Some((**t).clone()),
         }
@@ -247,29 +247,28 @@ impl<'a> MirLowerer<'a> {
         let binding_name = binding.name.as_str();
         let (box_op, _) = self.lower_expr(object)?;
 
-        // The binding is the box's payload where it sits. A payload with its own
-        // storage is aliased through the pointer acquire hands back. A
-        // word-sized one is bound to the payload's slot (`BindPlace`), the way
-        // `with v[i] as x` binds an element: acquire would load it, and a copy
-        // written back on exit dropped the value `x = new` replaced (#2039).
+        // The binding is the box's payload where it sits (`BindPlace`), the way
+        // `with v[i] as x` binds an element: acquire takes access, and `data`
+        // hands back the payload's address. A write to `x`, or `&x` passed to
+        // a `mutate` parameter, lands in the box. A copy written back on exit
+        // dropped the value `x = new` replaced (#2039), and an aggregate bound
+        // as acquire's pointer got a slot of its own when `&x` was taken, so
+        // `sets(mutate x)` changed that copy and left the box as it was
+        // (#2800).
         let guard_ty = self.resolve_sync_payload_mir(object).unwrap_or_else(|| crate::fallback::unknown_type("lower/concurrency:278"));
-        let by_address = guard_ty.passed_by_address();
-
         let guard_local = self.builder.alloc_local(binding_name.to_string(), guard_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-            dst: by_address.then_some(guard_local),
+            dst: None,
             func: syms.acquire.call(),
             args: vec![box_op.clone()],
         }));
-        if !by_address {
-            let slot = self.builder.alloc_temp(MirType::Ptr);
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                dst: Some(slot),
-                func: syms.data.call(),
-                args: vec![box_op.clone()],
-            }));
-            self.bind_place(guard_local, slot);
-        }
+        let slot = self.builder.alloc_temp(MirType::Ptr);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(slot),
+            func: syms.data.call(),
+            args: vec![box_op.clone()],
+        }));
+        self.bind_place(guard_local, slot);
 
         let saved_binding = self.locals.insert(binding_name.to_string(), (guard_local, guard_ty.clone()));
         if read_only {
@@ -279,12 +278,6 @@ impl<'a> MirLowerer<'a> {
         // included.
         let saved_meta = self.local_meta.remove(binding_name);
         self.meta_mut(binding_name).checked_type = self.sync_type_arg(object, 0);
-        // The binding is the box's own payload, so `p = v` replaces what the
-        // box holds. It used to rebind the local, and the box kept its old
-        // value.
-        if by_address {
-            self.meta_mut(binding_name).assigns_through = true;
-        }
         let depth = self.ensure_stack.len();
         self.push_guard_cleanup(&box_op, syms);
 
