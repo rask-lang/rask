@@ -206,6 +206,12 @@ func in_a_field() {
     // ERROR: emptying the field's vector frees the rack the task reads [E0962]
     w.rs.clear()
     println("{h.join()!}")
+    w.rs.push(Rack.new())
+    let b = w.rs[0].insert(Entity(id: 2, health: 1, target: none))
+    let h2 = ThreadPool.spawn(requires_pool: false) { b.health }
+    // ERROR: a new vector in `w.rs` frees the old one's racks [E0962]
+    w.rs = Vec.new()
+    println("{h2.join()!}")
 }
 
 func in_a_map() {
@@ -219,13 +225,22 @@ func in_a_map() {
     println("{h.join()!}")
 }
 
-// Adding racks and reading the collection keep every rack it holds.
+func add_one(mutate rs: Vec<Rack<Entity>>) {
+    rs.push(Rack.new())
+}
+
+// Adding racks, reordering them and reading the collection keep every rack
+// it holds. So does a function taking it plain `mutate`: one that frees its
+// racks has to say `deleting`.
 func kept() {
     mut rs: Vec<Rack<Entity>> = Vec.new()
     rs.push(Rack.new())
     let a = rs[0].insert(Entity(id: 1, health: 1, target: none))
     let h = ThreadPool.spawn(requires_pool: false) { a.health }
     rs.push(Rack.new())
+    rs.swap(0, 1)
+    rs.reverse()
+    add_one(mutate rs)
     println("{rs.len()}")
     println("{h.join()!}")
 }

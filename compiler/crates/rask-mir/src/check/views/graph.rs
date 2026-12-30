@@ -296,7 +296,8 @@ fn writes(frame: &Frame, stmt: &MirStmt, edges: &Edges, summary: &GraphWrites) -
 /// node type, so the type alone doesn't clear one. Only
 /// the frame's own statements: a callee freeing a rack it made frees no
 /// rack the task can see.
-fn ends_rack(frame: &Frame, stmt: &MirStmt, edges: &Edges, modes: &Modes) -> Option<&'static str> {
+fn ends_rack(frame: &Frame, stmt: &MirStmt, program: &Program, modes: &Modes) -> Option<&'static str> {
+    let edges = &program.edges;
     let func = frame.func;
     let holds = |l: LocalId| func.rack_locals.contains(&l) || func.local_ty(l).is_some_and(|t| edges.holds_rack(t));
     // A variable's rack: `let t = Rack.new()` hands a fresh one to `t`.
@@ -319,7 +320,9 @@ fn ends_rack(frame: &Frame, stmt: &MirStmt, edges: &Edges, modes: &Modes) -> Opt
             (assigned > 1).then_some("this replaces the rack and frees the old one")
         }
         // `h.r = Rack.new()` releases the rack the field held first.
-        MirStmtKind::ReleaseSlot { ty, .. } if edges.holds_rack(ty) => {
+        // A `Vec<Rack<T>>` field's slot type is a bare `vec`, so the struct's
+        // checked field types say whether it holds racks.
+        MirStmtKind::ReleaseSlot { addr, offset, ty } if edges.holds_rack(ty) || slot_holds_rack(frame, edges, *addr, *offset) => {
             Some("this replaces the rack and frees the old one")
         }
         // `racks.clear()`, `racks[0] = Rack.new()`, `racks.pop()`: a call
@@ -328,7 +331,7 @@ fn ends_rack(frame: &Frame, stmt: &MirStmt, edges: &Edges, modes: &Modes) -> Opt
         MirStmtKind::Call { func: f, args, .. } => args
             .iter()
             .enumerate()
-            .any(|(k, a)| uses::operand_local(a).is_some_and(|l| holds_racks(frame, l)) && may_drop_racks(f, k, modes))
+            .any(|(k, a)| uses::operand_local(a).is_some_and(|l| holds_racks(frame, l)) && may_drop_racks(f, k, &program.deleting))
             .then_some("this can free a rack the collection holds"),
         _ => None,
     }
@@ -342,21 +345,31 @@ fn holds_racks(frame: &Frame, l: LocalId) -> bool {
 }
 
 /// Can a call free or take out what argument `k`, a collection, holds?
-/// Reading it can't, nor can adding to it, nor can a rack's own methods: they
-/// change its nodes, never end the rack. A runtime call changing it can, and
-/// so can a function taking it `mutate`.
-fn may_drop_racks(f: &crate::FunctionRef, k: usize, modes: &Modes) -> bool {
+/// A stdlib method can when its declaration says it removes, drops or hands
+/// out elements (`clear`, `pop`, `remove`, `replace`, `Map.insert` over a
+/// key); adding (`push`) or reordering (`swap`) can't. Nor can a rack's own
+/// methods: they change its nodes, never end the rack. A function of the
+/// program can only when it takes the collection `deleting`: freeing a
+/// caller's racks through a plain `mutate` is refused in its body (E0329).
+fn may_drop_racks(f: &crate::FunctionRef, k: usize, deleting: &HashMap<FuncId, Vec<bool>>) -> bool {
     if f.returns_a_view() && f.viewed_argument() == Some(k) {
         return false;
     }
-    match f.native_name() {
-        Some("Vec_push" | "Vec_insert") => false,
-        Some(name) if name.starts_with("Rack_") => false,
-        Some(name) => {
-            k == 0 && rask_stdlib::mir_metadata::lookup(name).is_some_and(|m| m.takes_self && (m.mutate_self || m.take_self))
-        }
-        None => modes.of(f).and_then(|m| m.get(k)).is_some_and(|m| *m == rask_ast::ty::ParamMode::Mutate),
+    if f.native_name().is_some_and(|n| n.starts_with("Rack_")) {
+        return false;
     }
+    let e = f.effects();
+    if k == 0 && (e.shrinks || e.drops_elements || e.moves_out) {
+        return true;
+    }
+    f.func_id().and_then(|id| deleting.get(&id)).and_then(|d| d.get(k)).copied().unwrap_or(false)
+}
+
+/// Does the field slot at `offset` past `addr` hold a rack, by the checked
+/// types of the struct it sits in?
+fn slot_holds_rack(frame: &Frame, edges: &Edges, addr: LocalId, offset: u32) -> bool {
+    let p = frame.place(addr);
+    !p.loaded && frame.func.local_ty(p.root).and_then(|t| edges.holds_rack_at(t, p.off + offset, 1)) == Some(true)
 }
 
 /// A closure as one side: does it reach a rack, and how does it write one,
@@ -438,7 +451,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 }
             }
             if other_writes.is_none() {
-                other_writes = ends_rack(frame, stmt, edges, modes)
+                other_writes = ends_rack(frame, stmt, program, modes)
                     .map(|w| (w, stmt.span, true))
                     .or_else(|| writes(frame, stmt, edges, &program.graph_writes).map(|w| (w, stmt.span, false)));
             }
