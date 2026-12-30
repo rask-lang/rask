@@ -2203,6 +2203,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("`=` through a pointer writes the bytes and drops nothing, so the value it writes over would never be freed or consumed. A plain store is only for a type that holds nothing: numbers, pointers, and structs, enums, tuples and arrays made only of those [mem.unsafe/PT9]")
             }
 
+            PointeeReadMoves { ty, span } => {
+                Diagnostic::error(format!("`read()` through a pointer can't copy a `{ty}`"))
+                    .with_code("E1028")
+                    .with_primary(*span, format!("`{ty}` moves, and the one at the pointer would still own the same memory"))
+                    .with_fix("take it out and leave another in its place:\n    let old = p.replace(v)\nor copy what it holds:\n    let copy = (unsafe *p).clone()\nor use it where it lies: `unsafe p.len()`, `unsafe p.name`")
+                    .with_why("`read()` copies the bytes and leaves the value where it is. For a type that moves, those bytes name a block only one owner may free, so the copy and the original would free it twice. Only a type that copies can be read out this way [mem.unsafe]")
+            }
+
             RepeatNotCopy { ty, cause, span } => {
                 use crate::MoveCause;
                 let because = match cause {
@@ -4780,19 +4788,6 @@ impl ToDiagnostic for crate::TypeError {
                          back and consume it"
                             .to_string(),
                     ),
-                    L::Drops if container == "Heap" => (
-                        format!("dropping this `Heap` would lose the `{}` in it", elem),
-                        format!(
-                            "`{}` must be consumed, and there are no destructors: freeing the box \
-                             can't consume what it holds [mem.resource-types/RC5]",
-                            elem
-                        ),
-                        format!(
-                            "nothing takes a value back out of a `Heap`, so keep the `{}` where it \
-                             can be taken from: a `{}?` field, a `Vec` or a `Rack`",
-                            elem, elem
-                        ),
-                    ),
                     L::Drops => {
                         let what = if method == "=" {
                             "assigning over an element".to_string()
@@ -4810,14 +4805,6 @@ impl ToDiagnostic for crate::TypeError {
                                 "take the old one out first and consume it: `let old = v.remove(i)`, \
                                  then `v.insert(i, new)`"
                                     .to_string()
-                            } else if container == "Heap" {
-                                // Nothing moves a value back out of a box yet
-                                // (mem.heap, Drop Behavior).
-                                format!(
-                                    "a box can't hand its `{}` back, so keep it where it can come \
-                                     out: a `{}?`, a `Vec` or a `Rack`",
-                                    elem, elem
-                                )
                             } else if rack {
                                 "take the node out and consume it: `rack.take(n)` hands it back, \
                                  and `rack.consume(|take x| …)` hands back all of them"

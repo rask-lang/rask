@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `with` binding over a `Shared` payload that may hold nothing (an optional
+// or an enum) can be filled where it holds nothing, or after its value was
+// consumed. Writing over a live value is refused;
+// tests/compile_errors/shared_resource_overwritten.rk holds those cases.
+import sync.Shared
+
+@resource
+struct Conn { id: i64 }
+
+extend Conn {
+    func close(take self) -> i64 { return self.id }
+}
+
+enum Slot { Empty, Full(Conn) }
+
+func holds(take o: Conn?, id: i64) {
+    if o? as c {
+        assert c.close() == id
+    } else {
+        assert false
+    }
+}
+
+func holds_slot(take s: Slot, id: i64) {
+    match s {
+        Slot.Empty => { assert false }
+        Slot.Full(c) => { assert c.close() == id }
+    }
+}
+
+test "an optional payload is filled when empty and refilled after closing" {
+    let start: Conn? = none
+    let m = Shared.mutex(start)
+    ensure holds(m.take(), 2)
+    mut closed = 0
+    with m.write() as s {
+        if s == none {
+            s = Conn(id: 1)
+        }
+    }
+    with m.write() as s {
+        if s? as c {
+            closed = closed + c.close()
+        }
+        s = Conn(id: 2)
+    }
+    assert closed == 1
+}
+
+test "an enum payload is refilled after its value is matched out" {
+    let m = Shared.mutex(Slot.Full(Conn(id: 3)))
+    ensure holds_slot(m.take(), 4)
+    mut closed = 0
+    with m.write() as s {
+        match s {
+            Slot.Empty => {}
+            Slot.Full(c) => closed = closed + c.close(),
+        }
+        s = Slot.Full(Conn(id: 4))
+    }
+    assert closed == 3
+}

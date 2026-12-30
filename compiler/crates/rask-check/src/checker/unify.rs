@@ -3118,19 +3118,24 @@ impl TypeChecker {
         if let (Type::RawPtr(from), Type::RawPtr(to)) = (&source, &target) {
             let from_inner = self.resolve_named(&self.ctx.apply(from));
             let to_inner = self.resolve_named(&self.ctx.apply(to));
-            // An open pointee has nothing to compare yet.
-            let open = matches!(from_inner, Type::Var(_) | Type::Error)
-                || matches!(to_inner, Type::Var(_) | Type::Error);
             // `*T` into a `*void` slot is the whole point of `*void`. The other
             // direction isn't: an address with no element type doesn't become
             // one by being assigned somewhere, so it needs `cast<T>()`.
             if to_inner == Type::Unit {
                 return Ok(());
             }
-            if !open && from_inner != to_inner {
+            // A pointer reads and writes its pointee, so the two pointees are
+            // one type. Unify first so a pointee still open inside (`Vec<?T>`
+            // from `Vec.from([1])`) settles to the `Vec<i64>` it is about to
+            // become (#2611); then compare, because `unify` lets integers
+            // widen and `*i64` is not a `*i32` (#947).
+            let settled = self.unify(&from_inner, &to_inner, span).is_ok()
+                && self.resolve_named(&self.ctx.apply(&from_inner))
+                    == self.resolve_named(&self.ctx.apply(&to_inner));
+            if !settled {
                 return Err(TypeError::PointeeMismatch {
-                    from: source,
-                    to: target,
+                    from: self.ctx.apply(&source),
+                    to: self.ctx.apply(&target),
                     span,
                 });
             }

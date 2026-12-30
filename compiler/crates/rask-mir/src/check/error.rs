@@ -123,6 +123,12 @@ pub enum OwnershipErrorKind {
         root: String,
     },
 
+    /// mem.heap/HP3: `drop(h)` with a resource still in the box. Freeing
+    /// the box can't consume it; `mut c = *h` takes it out first.
+    HeapDropLoses {
+        ty: String,
+    },
+
     /// mem.borrowing/S1, S3: a non-Copy field read handed to something that
     /// owns what it holds: `out.items = src.items`, `Bag(items: src.items)`,
     /// `v.push(src.items)`. The read is a view, so the two would be one value
@@ -160,6 +166,15 @@ pub enum OwnershipErrorKind {
     ///
     /// Storing a box in a field moves it in and the aggregate's release gives it
     /// back. A hand-drop is a second owner, and both of them run.
+    /// An `if`/`match` giving a part something else holds on one path and
+    /// a value of its own on another (#2736).
+    MixedJoin {
+        part: String,
+        holder: String,
+        ty: String,
+        part_at: Span,
+    },
+
     DropOfAnOwnedField {
         /// `h.inner`, `direct.inner`.
         path: String,
@@ -191,6 +206,22 @@ pub enum OwnershipErrorKind {
         clone_form: Option<String>,
         /// The lookup, which may be lines above the `return`.
         lent_at: Span,
+    },
+
+    /// A value that moves, read through a raw pointer (`unsafe *p`) and given
+    /// an owner of its own: handed to a `take`, returned, stored, or bound
+    /// `mut`. It still lives where `p` points and its owner there frees it,
+    /// so the new owner would free it a second time (#2805).
+    PointeeTaken {
+        /// `pn`, as written.
+        pointer: String,
+        /// What moves: `*pn` itself, or a part of it (`(*pn).tags`, `m.tags`
+        /// with `m` read from `*pn`).
+        path: String,
+        ty: String,
+        into: Sink,
+        /// The read, which may be lines above the use.
+        read_at: Span,
     },
 
     /// mem.borrowing/S3 at a `take`: a value a container lent, handed to a
@@ -292,9 +323,9 @@ pub enum OwnershipErrorKind {
         viewed_at: Span,
         /// The read of the view after the write: what makes the write wrong.
         read_at: Span,
-        /// The view is a payload a pattern bound (`Running(job)`) and `path`
-        /// the place it was bound out of: there's no field of its own to
-        /// read out and refill.
+        /// The view is a payload: one a pattern bound out of `path`
+        /// (`Running(job)`), or a box's (`let c = *hb`). There's no field of
+        /// its own to read out and refill.
         payload: bool,
         /// The view is of an element (`rows[i]`, `rows.get(i)!`, a pick),
         /// and the write reaches some element of the same collection.
@@ -468,6 +499,8 @@ pub enum OwnershipErrorKind {
         /// The link or element `name` is reached through: the old value
         /// can't be moved out of it, so no order of statements fixes this.
         through: Option<crate::Through>,
+        /// `name` is a box's payload: `mut old = *h` moves it out.
+        payload: bool,
     },
 
     /// Resource type not consumed before scope exit.

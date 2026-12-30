@@ -4027,10 +4027,7 @@ impl TypeChecker {
                     return Type::Unit;
                 }
                 for arg in args {
-                    let ty = self.infer_expr(&arg.expr);
-                    if name == "drop" {
-                        self.pending_element_uses.push((span, ty, "drop".to_string()));
-                    }
+                    self.infer_expr(&arg.expr);
                 }
                 // What the declaration in `builtins.rk` says it returns: a
                 // `@noreturn` one (`panic`, `exit`) never comes back.

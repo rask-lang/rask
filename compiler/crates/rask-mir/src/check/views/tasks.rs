@@ -115,14 +115,14 @@ pub(super) fn footprint(frame: &Frame, program: &Program, closure: LocalId) -> (
     let mut reads = Vec::new();
     for c in footprint_closures(frame, closure) {
         let (body, captures) = frame.closure_fn[&c];
-        let through = |via: Through, off: u32, len: u32| match via {
+        let through = |via: Through, block: Option<u32>, off: u32, len: u32| match via {
             Through::Capture(k) => {
-                captures.iter().find(|c| c.by_ref && c.offset == k).map(|c| frame.written(c.local_id, off, len))
+                captures.iter().find(|c| c.by_ref && c.offset == k).map(|c| frame.handed(c.local_id, block, off, len))
             }
             Through::Param(_) => None,
         };
-        writes.extend(program.replaces.get(&body).into_iter().flatten().filter_map(|&(via, off, len, _)| through(via, off, len)));
-        reads.extend(program.reads.get(&body).into_iter().flatten().filter_map(|&(via, off, len)| through(via, off, len)));
+        writes.extend(program.replaces.get(&body).into_iter().flatten().filter_map(|&(via, block, off, len, _)| through(via, block, off, len)));
+        reads.extend(program.reads.get(&body).into_iter().flatten().filter_map(|&(via, block, off, len)| through(via, block, off, len)));
     }
     (writes, reads)
 }

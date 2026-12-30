@@ -30,7 +30,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // Per field (mem.borrowing/F4): a closure writing `w.physics` holds
     // those bytes of `w`, and `w.meshes` stays free.
     let written = |closure: LocalId| -> Vec<Region> { tasks::footprint(frame, program, closure).0 };
-    let whole = |root: LocalId| Region { root, off: 0, len: u32::MAX };
+    let whole = |root: LocalId| Region::new(root, 0, u32::MAX);
     let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
     // The named variable a `mutate` argument lends.
     let lent = |a: &MirOperand| {
@@ -150,7 +150,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
 /// body reads and writes there, or all of it when it copies `var` in;
 /// anything else reaches the whole variable.
 fn reached(frame: &Frame, program: &Program, stmt: &crate::MirStmt, var: LocalId) -> Vec<Region> {
-    let whole = vec![Region { root: var, off: 0, len: u32::MAX }];
+    let whole = vec![Region::new(var, 0, u32::MAX)];
     match &stmt.kind {
         MirStmtKind::ClosureCreate { dst, captures, .. } => {
             if captures.iter().any(|c| c.local_id == var && !c.by_ref) {
@@ -162,7 +162,7 @@ fn reached(frame: &Frame, program: &Program, stmt: &crate::MirStmt, var: LocalId
         // A store into a field (`w.count = 3`) reaches that field.
         // The stored value is read where it was made.
         MirStmtKind::Store { addr, offset, store_size, .. } if root_of(frame, *addr) == var => {
-            vec![frame.written(*addr, *offset, *store_size)]
+            vec![frame.pointee(*addr, *offset, *store_size)]
         }
         _ => match uses::stmt_def(stmt) {
             Some(d) if d != var => {
@@ -201,7 +201,7 @@ fn parts_used(frame: &Frame, stmt: &crate::MirStmt, var: LocalId) -> Option<Vec<
 /// The variable `l` is a fixed part of, or `l` itself.
 fn root_of(frame: &Frame, l: LocalId) -> LocalId {
     let p = frame.place(l);
-    if p.dynamic || frame.derefs(l) { l } else { p.root }
+    if p.dynamic || frame.past(l, p).through() { l } else { p.root }
 }
 
 /// Whether every use of `d` defines a further fixed part of `var`.

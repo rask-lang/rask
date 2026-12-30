@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A field reached through boxes in boxes, `hh.tag` on a `Heap<Heap<Item>>`,
+// reads and writes the innermost payload (mem.heap/HP5). Lowering looked
+// for the field on the outer box and failed (#2680).
+import memory.Heap
+
+struct Item {
+    tag: string
+    n: i64
+}
+
+func label(n: i64) -> string {
+    return "item{n}"
+}
+
+test "a field reads through two and three boxes" {
+    let hh: Heap<Heap<Item>> = Heap(Heap(Item(tag: label(1), n: 1)))
+    ensure drop(hh)
+    assert hh.tag == "item1"
+    assert hh.n == 1
+    let h3: Heap<Heap<Heap<Item>>> = Heap(Heap(Heap(Item(tag: label(7), n: 7))))
+    ensure drop(h3)
+    assert h3.tag == "item7"
+    assert h3.n == 7
+}
+
+test "a field writes through two boxes" {
+    mut hh: Heap<Heap<Item>> = Heap(Heap(Item(tag: label(1), n: 1)))
+    ensure drop(hh)
+    hh.n = 5
+    hh.tag = label(5)
+    assert hh.tag == "item5"
+    assert (**hh).n == 5
+}
+
+test "a payload writes at each depth" {
+    mut hh: Heap<Heap<Item>> = Heap(Heap(Item(tag: label(1), n: 1)))
+    ensure drop(hh)
+    (**hh).n = 3
+    **hh = Item(tag: label(4), n: 4)
+    assert hh.tag == "item4"
+    assert hh.n == 4
+    *hh = Heap(Item(tag: label(6), n: 6))
+    assert hh.tag == "item6"
+    assert (**hh).n == 6
+}

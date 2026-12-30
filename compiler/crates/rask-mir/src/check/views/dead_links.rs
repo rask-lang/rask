@@ -769,7 +769,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         let p = frame.place(l);
         let len = if p.dynamic { u32::MAX } else { p.len };
-        Spot { at: Region { root: known.root(p.root), off: p.off, len }, dynamic: p.dynamic, nested: false }
+        Spot { at: Region { root: known.root(p.root), len, ..p.region() }, dynamic: p.dynamic, nested: false }
     };
     // The index an element access named, for a pointer into an element:
     // `outer[1]` is `rask_vec_get(outer, 1)`.
@@ -968,7 +968,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                         // anywhere else it is lost track of.
                         MirStmtKind::Store { addr, value, .. } => {
                             let p = frame.place(*addr);
-                            uses::operand_local(value).is_some_and(rooted) && (p.dynamic || p.through)
+                            uses::operand_local(value).is_some_and(rooted) && (p.dynamic || p.through())
                         }
                         MirStmtKind::Call { func: f, args, .. } => {
                             if vec_calls.iter().any(|&(c, p, _)| c.same(on) && p == (bi, si)) {
@@ -1330,10 +1330,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         .filter_map(|(bi, si, s)| {
             let MirStmtKind::Store { addr, offset, value: MirOperand::Local(v), store_size, .. } = &s.kind else { return None };
             let p = frame.place(*addr);
-            if p.dynamic || p.through || rack_free(*v) {
+            if p.dynamic || p.through() || rack_free(*v) {
                 return None;
             }
-            let at = Region { root: known.root(p.root), off: p.off.saturating_add(*offset), len: *store_size };
+            let at = Region::new(known.root(p.root), p.off.saturating_add(*offset), *store_size);
             Some((known.root(*v), at, (bi, si)))
         })
         .collect();
@@ -1434,7 +1434,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         links.iter().filter_map(|&l| held.get(&known.inserted_into(l)?).map(|&how| (l, how))).collect::<Vec<_>>()
     };
-    let whole = |l: LocalId| Region { root: known.root(l), off: 0, len: u32::MAX };
+    let whole = |l: LocalId| Region::new(known.root(l), 0, u32::MAX);
 
     // Writing over part of an element (`ps[0].racks = Vec.new()`) frees
     // what that part held. Which part isn't followed, so a rack moved into
@@ -1498,10 +1498,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         for &(o, off, len) in emptied {
             for c in captures.iter().filter(|c| c.offset == o) {
                 let p = frame.place(c.local_id);
-                let here = match p.dynamic {
-                    true => Region { root: known.root(p.root), off: 0, len: u32::MAX },
-                    false => Region { root: known.root(p.root), off: p.off.saturating_add(off), len },
-                };
+                let (off, len) = if p.dynamic { (0, u32::MAX) } else { (p.off.saturating_add(off), len) };
+                let here = Region { root: known.root(p.root), block: p.block, off, len };
                 for &(v, c, put, _, _) in &put_in {
                     if c.at.root == here.root && c.at.overlaps(here) && reaches(put, at) {
                         gone.extend(element_racks(v, put, at));
@@ -1523,7 +1521,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // other pointer isn't traced.
     let slot_freed = |at: (usize, usize), addr: LocalId, offset: u32, ty: &MirType| -> Vec<(LocalId, LinkLoss)> {
         let place = frame.place(addr);
-        if place.dynamic || place.through || element_of(addr).is_some() {
+        if place.dynamic || place.through() || element_of(addr).is_some() {
             return in_element(addr, at);
         }
         let holder = known.root(place.root);
@@ -1535,14 +1533,14 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             for (si, s) in b.statements.iter().enumerate() {
                 let MirStmtKind::Store { addr: a, offset: o, value: MirOperand::Local(v), store_size, .. } = &s.kind else { continue };
                 let p = frame.place(*a);
-                if known.root(p.root) == holder && !p.dynamic && !p.through && overlaps(p.off.saturating_add(*o), *store_size) && comes_before((bi, si), at) {
+                if known.root(p.root) == holder && !p.dynamic && !p.through() && overlaps(p.off.saturating_add(*o), *store_size) && comes_before((bi, si), at) {
                     held.insert(known.root(*v));
                 }
             }
         }
         for l in func.locals.iter().map(|l| l.id) {
             let p = frame.place(l);
-            if l != addr && p.root != l && known.root(p.root) == holder && !p.dynamic && is_rack(l) && overlaps(p.off, p.len) {
+            if l != addr && p.root != l && known.root(p.root) == holder && !p.dynamic && !p.through() && is_rack(l) && overlaps(p.off, p.len) {
                 held.insert(known.root(l));
             }
         }
@@ -1562,7 +1560,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // And what was moved into a container there (`p.racks.push(r)`
         // then `p.racks = Vec.new()`).
         // A move an earlier pass of a loop may have made counts as maybe.
-        let here = Region { root: holder, off: lo, len: hi - lo };
+        let here = Region::new(holder, lo, hi - lo);
         let maybe = held_in(here, &|p| reaches(p, at), &|p| !comes_before(at, p));
         gone.extend(maybe.into_iter().map(|(l, _)| (l, LinkLoss::ElementFreed)));
         gone.extend(held_in(here, &|p| comes_before(p, at), &|p| !comes_before(at, p)));
