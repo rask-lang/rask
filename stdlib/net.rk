@@ -173,6 +173,27 @@ extend TcpListener {
 @handle
 public struct TcpConnection { }
 
+/// Any byte stream a connection can be: a TCP one, or a TLS one a package
+/// made out of it (N12). An `any Connection` has to be closed like the
+/// connection it holds.
+@resource
+public interface Connection: Reader, Writer {
+    /// How long each read or write may wait; past it a call fails with
+    /// `IoError.TimedOut` (N11). `none` waits as long as it takes.
+    func set_timeout(mutate self, limit: Duration?) -> void or IoError
+    func close(take self) -> void or IoError
+}
+
+/// Turns a TCP connection into some other `Connection`, a TLS one most of the
+/// time (N13). `host` is the name the far end has to prove it is; `within`
+/// bounds the handshake. It takes `raw`, so on failure it closes it.
+public interface Wrap {
+    func wrap(self, take raw: TcpConnection, host: string, within: Duration?) -> any Connection or any Error
+    func clone(self) -> any Wrap
+}
+
+TcpConnection implements Connection { }
+
 /// N6: TCP is a byte stream, so a connection is a `Reader`. `read_text` and
 /// `read_exact` come from the interface.
 TcpConnection implements Reader {
