@@ -798,15 +798,15 @@ fn module_const_keys(decls: &[Decl], typed: &TypedProgram) -> Vec<String> {
         .collect()
 }
 
-/// Nominal newtype name → the type it wraps.
+/// Nominal newtype symbol (`type_name`) → the type it wraps.
 ///
 /// `type Id = u64 implements …` has no layout: it *is* a u64 with its own
 /// identity, so MIR treats it as transparent (#445).
 pub(crate) fn nominal_underlying(typed: &TypedProgram) -> HashMap<String, rask_types::Type> {
-    typed.types.iter()
-        .filter_map(|def| match def {
-            rask_types::TypeDef::NominalAlias { name, underlying, .. } => {
-                Some((name.clone(), underlying.clone()))
+    typed.types.iter().enumerate()
+        .filter_map(|(i, def)| match def {
+            rask_types::TypeDef::NominalAlias { underlying, .. } => {
+                Some((typed.types.type_name(rask_types::TypeId(i as u32)), underlying.clone()))
             }
             _ => None,
         })

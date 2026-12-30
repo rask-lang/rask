@@ -993,6 +993,11 @@ impl<'a> MirLowerer<'a> {
             }
 
             StmtKind::Assign { target, value, .. } => {
+                // `(unsafe *p) = v` stores where `*p` does.
+                let mut target = target;
+                while let Some(inner) = Self::unsafe_operand(target) {
+                    target = inner;
+                }
                 let reuses_old = self.ctx.field_reuses.contains(&stmt.id) || self.take_writes.contains(&stmt.id);
                 self.note_lent_replacement(target, stmt.span);
                 // `c = if cond { c } else { new }`: on one way in the new value

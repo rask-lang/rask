@@ -98,6 +98,7 @@ impl Parser {
         self.span(t.span.start, t.span.end)
     }
 
+
     /// Record error, return if should continue.
     fn record_error(&mut self, error: ParseError) -> bool {
         self.errors.push(error);
@@ -642,36 +643,20 @@ impl Parser {
             self.skip_newlines();
         }
 
-        // Script mode: when there's no explicit main(), top-level const
-        // declarations become statements so everything executes in source
-        // order. Without this, consts are evaluated at registration time
-        // (before any statements run), which is surprising when consts
-        // read from sync primitives modified by earlier statements.
+        // Script mode (PS4): with no main(), top-level statements run in a
+        // synthetic entry point. A const runs there too, in source order,
+        // unless a declaration reads it; which ones that is takes name
+        // resolution, so the parser marks them and
+        // `rask_resolve::place_script_consts` places them.
         let has_main = decls.iter().any(|d| matches!(&d.kind,
             DeclKind::Fn(f) if f.name == "main" || rask_ast::attr::has(&f.attrs, "entry")));
 
         if !has_main && !top_level_stmts.is_empty() {
-            // Move const decls into the statement list
-            let mut const_stmts: Vec<Stmt> = Vec::new();
-            decls.retain(|d| {
-                if let DeclKind::Const(c) = &d.kind {
-                    const_stmts.push(Stmt {
-                        id: d.id,
-                        kind: StmtKind::Let {
-                            name: c.name.clone(),
-                            name_span: d.span,
-                            ty: c.ty.clone(),
-                            init: c.init.clone(),
-                        },
-                        span: d.span,
-                    });
-                    false
-                } else {
-                    true
+            for d in &mut decls {
+                if let DeclKind::Const(c) = &mut d.kind {
+                    c.script = Some(rask_ast::decl::ScriptConst::Unplaced);
                 }
-            });
-            top_level_stmts.extend(const_stmts);
-            top_level_stmts.sort_by_key(|s| s.span.start);
+            }
         }
 
         // Wrap top-level statements in a synthetic main function
@@ -2834,7 +2819,7 @@ impl Parser {
         self.expect(&TokenKind::Eq)?;
         let init = self.parse_expr()?;
         self.expect_terminator()?;
-        Ok(DeclKind::Const(ConstDecl { name, ty, init, is_pub, attrs, doc, name_span: decl_name_span }))
+        Ok(DeclKind::Const(ConstDecl { name, ty, init, is_pub, attrs, doc, name_span: decl_name_span, script: None }))
     }
 
     /// Parse type declaration:

@@ -639,9 +639,14 @@ impl TypeChecker {
 
         if let Some(id) = type_id {
             // User-defined types: check the internal method table.
+            // A nominal type's methods are its own, like a struct's. Left to
+            // the stdlib lookup below, they all read as borrowing `self`, so a
+            // `mutate self` method on `type Stack = Vec<string>` could be
+            // called on a `let`.
             let methods = match self.types.get(id) {
-                Some(TypeDef::Struct { methods, .. }) |
-                Some(TypeDef::Enum { methods, .. }) => Some(methods),
+                Some(TypeDef::Struct { methods, .. })
+                | Some(TypeDef::Enum { methods, .. })
+                | Some(TypeDef::NominalAlias { methods, .. }) => Some(methods),
                 _ => None,
             };
             if let Some(methods) = methods {

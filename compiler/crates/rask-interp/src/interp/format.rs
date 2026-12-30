@@ -8,6 +8,17 @@ use crate::value::Value;
 use super::{Interpreter, RuntimeError};
 
 impl Interpreter {
+    /// A type name as the program wrote it. Part of the workaround in
+    /// `type_names` (#2344): this interpreter's copy of the program calls a
+    /// type that shares its name by its symbol (`ParseError#57`), which a
+    /// printed value doesn't show.
+    fn written_type_name(&self, name: &str) -> String {
+        match self.types.get_type_id(name) {
+            Some(id) if self.types.type_name(id) == name => self.types.written_type_name(id),
+            _ => name.to_string(),
+        }
+    }
+
     pub(super) fn format_string(&self, template: &str, args: &[Value]) -> Result<String, RuntimeError> {
         let mut result = String::new();
         let mut chars = template.chars().peekable();
@@ -233,7 +244,7 @@ impl Interpreter {
                 // Printed the way it's built: `Point(x: 1, y: 2)`. A program
                 // type sharing a stdlib type's name carries a symbol of its
                 // own; it prints as written.
-                let name = self.types.written_name(&guard.name);
+                let name = self.written_type_name(&guard.name);
                 let field_strs: Vec<String> = guard.fields
                     .iter()
                     .map(|(k, v)| format!("{}: {}", k, self.debug_format(v)))
@@ -293,7 +304,7 @@ impl Interpreter {
                     .and_then(|e| e.variants.iter().find(|v| v.name == *variant))
                     .map(|v| v.fields.iter().map(|f| f.name.clone()).collect())
                     .unwrap_or_default();
-                let name = self.types.written_name(name);
+                let name = self.written_type_name(name);
                 if fields.is_empty() {
                     format!("{}.{}", name, variant)
                 } else {

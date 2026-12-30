@@ -12707,3 +12707,25 @@ fn a_read_only_rack_loop_registers_nothing() {
     // `prune`'s loop may be inlined into `main`; it registers wherever it is.
     assert!(mir.contains("rask_link_register_vec"), "the deleting loop registered nothing:\n{mir}");
 }
+
+/// A script's const read from a function is a module const; one read only
+/// by the script's statements runs in source order (#2820).
+#[test]
+fn a_script_const_is_visible_to_functions() {
+    for mode in ["--interp", "--native"] {
+        let (out, err, code) = run_capture(mode, "script_const_read_by_function.rk");
+        assert_eq!((out.as_str(), code), ("3 6 5\n", 0), "{mode}: {err}");
+    }
+}
+
+#[test]
+fn a_name_like_a_script_const_reads_nothing() {
+    for mode in ["--interp", "--native"] {
+        let (out, err, code) = run_capture(mode, "script_const_names_that_read_nothing.rk");
+        assert_eq!(
+            (out.as_str(), code),
+            ("first\ninit\n1 6 5 9 3 2 0 5\nlimit 3\n", 0),
+            "{mode}: {err}"
+        );
+    }
+}
