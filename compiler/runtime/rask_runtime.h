@@ -1089,14 +1089,16 @@ int64_t   rask_elem_strs_are_links(const RaskElemStrs *s);
 int64_t   rask_vec_holds_struct_links(RaskVec *v);
 const RaskElemStrs *rask_vec_elem_strs(const RaskVec *v);
 int64_t   rask_map_holds_struct_links(RaskMap *m);
-// Keys that are links (`Map<Link<T>, V>`, `Set<Link<T>>`), and values that hold
-// links, bare or inside a struct.
-int64_t   rask_map_keys_are_links(const RaskMap *m);
+// Keys that hold links (`Map<Link<T>, V>`, `Set<(Link<T>, Link<T>)>`), and
+// values that hold links, bare or inside a struct.
+int64_t   rask_map_keys_hold_links(const RaskMap *m);
+void      rask_map_key_links(const RaskMap *m, char *key, RaskLinkSlotFn fn, void *ctx);
+void      rask_map_each_key_link(RaskMap *m, RaskLinkSlotFn fn, void *ctx);
 int64_t   rask_map_values_are_links(RaskMap *m);
 const RaskElemStrs *rask_map_val_strs(const RaskMap *m);
 void      rask_map_each_value(RaskMap *m, void (*fn)(char *value, void *ctx), void *ctx);
 void      rask_map_each_key(RaskMap *m, void (*fn)(char *key, void *ctx), void *ctx);
-void      rask_map_rekey(RaskMap *m, void (*fn)(char *key, void *ctx), void *ctx);
+void      rask_map_rekey_links(RaskMap *m, RaskLinkSlotFn fn, void *ctx);
 void      rask_link_register_element_fields(RaskVec *v, const void *elem);
 void      rask_link_register_entry_fields(RaskMap *m, const void *value);
 // A `for` over a vector of links registers its cursor, so a delete in the body
