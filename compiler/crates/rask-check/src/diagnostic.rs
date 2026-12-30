@@ -2579,7 +2579,7 @@ impl ToDiagnostic for crate::TypeError {
                     ),
                 };
                 Diagnostic::error(why.message())
-                    .with_code("E1016")
+                    .with_code("E1026")
                     .with_primary(*span, label)
                     .with_fix(fix)
                     .with_why(why_text)
