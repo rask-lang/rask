@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A vector moved into a name local to one branch is freed when that branch
+// ends, even if the other branch moved the vector somewhere else (#3055).
+// Only a move that may run before the scope end takes the vector away.
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+func cond() -> bool {
+    return true
+}
+
+func moved_away_on_the_other_branch() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    if cond() {
+        let t = v
+        println("{t.len()}")
+    } else {
+        outer.push(v)
+    }
+    // ERROR: `t`'s scope end freed `r` on the then branch [E0328]
+    println("{a.fd} {outer.len()}")
+}
+
+func through_a_reused_variable() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 2))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    if cond() {
+        mut t = w
+        w = Vec.new()
+        println("{t.len()}")
+    } else {
+        outer.push(w)
+    }
+    // ERROR: `t`'s scope end freed `r` on the then branch [E0328]
+    println("{a.fd} {outer.len()}")
+}
+
+func main() {
+    moved_away_on_the_other_branch()
+    through_a_reused_variable()
+}

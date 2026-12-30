@@ -666,12 +666,14 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let root = known.root(l);
         keeps_rack(root) || is_container(root) && container_racks(root).is_some()
     };
-    let ends_here = |l: LocalId| {
+    // Is `l`'s value still this body's at its release at `at`? Only a
+    // move that may run before then takes it away.
+    let ends_here = |l: LocalId, at: (usize, usize)| {
         if handed_on.contains(&l) {
             return false;
         }
         let root = known.own_root(l);
-        (is_rack(l) || holds_rack(l) || racks_in(l)) && owned(root) && known.stays_home(root)
+        (is_rack(l) || holds_rack(l) || racks_in(l)) && owned(root) && known.stays_home_at(root, at)
     };
     let overwritten = overwrites(frame, &known, modes, &program.edges, &|l| is_rack(l) || holds_rack(l) || racks_in(l));
     let mut defs_of: HashMap<LocalId, Vec<(usize, usize)>> = HashMap::new();
@@ -689,10 +691,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     };
     // Where a death is shown. `scope_end` has no place in the source; the
     // variable's `let` stands in for it.
-    let shown_at = |stmt: &MirStmt| match &stmt.kind {
+    let shown_at = |stmt: &MirStmt, at: (usize, usize)| match &stmt.kind {
         MirStmtKind::ScopeEnd { locals } => locals
             .iter()
-            .find(|&&l| ends_here(l))
+            .find(|&&l| ends_here(l, at))
             .and_then(|&l| func.blocks.iter().flat_map(|b| &b.statements).find(|s| uses::stmt_def(s) == Some(l)))
             .map_or(stmt.span, |s| s.span),
         _ => stmt.span,
@@ -2072,7 +2074,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // its scope end: a rack it may have handed back (`v.remove(0)`)
         // isn't freed with it.
         if let MirStmtKind::Drop { local } = &stmt.kind {
-            if is_container(known.root(*local)) && !ends_here(*local) {
+            if is_container(known.root(*local)) && !ends_here(*local, at) {
                 return Vec::new();
             }
             let mut killed = freed_value(*local);
@@ -2090,7 +2092,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         if let MirStmtKind::ScopeEnd { locals } = &stmt.kind {
             return locals
                 .iter()
-                .filter(|&&l| ends_here(l))
+                .filter(|&&l| ends_here(l, at))
                 .flat_map(|&l| {
                     let defs: HashSet<Def> = defs_of.get(&l).into_iter().flatten().map(|&at| Some(at)).collect();
                     let gone = freed_value(l)
@@ -2239,7 +2241,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     killed.extend(element_freed(*d));
                 }
             }
-            let at = if killed.is_empty() { stmt.span } else { shown_at(stmt) };
+            let at = if killed.is_empty() { stmt.span } else { shown_at(stmt, (bi, si)) };
             // A `[T]` of the node handed to the same call keeps its address
             // and length while the callee deletes the node under it:
             // `fill_kill(mutate a.v[..], deleting w)`.

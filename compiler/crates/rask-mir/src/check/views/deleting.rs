@@ -225,6 +225,8 @@ pub(super) struct Links<'f> {
     /// Locals holding another's address (`_35 = &a`), by the address: a
     /// call handed it may write a value over that local.
     lent: HashMap<LocalId, LocalId>,
+    /// By block index: the blocks control may reach after leaving it.
+    after: Vec<HashSet<crate::BlockId>>,
 }
 
 /// Links something else may have written a value over: one lent to a call
@@ -389,7 +391,12 @@ impl<'f> Links<'f> {
                 _ => None,
             })
             .collect();
-        let mut links = Links { frame, modes, edges, placed, found, kept_in: HashMap::new(), kept_at: Vec::new(), capture_writes, rewritten_in: Vec::new(), lent };
+        let after = frame.func
+            .blocks
+            .iter()
+            .map(|b| crate::analysis::cfg::successors(&b.terminator).into_iter().flat_map(|s| crate::analysis::cfg::reachable_from(frame.func, s)).collect())
+            .collect();
+        let mut links = Links { frame, modes, edges, placed, found, kept_in: HashMap::new(), kept_at: Vec::new(), capture_writes, rewritten_in: Vec::new(), lent, after };
         links.rewritten_in = links.rewritten_entries();
         let mut kept_at = Vec::new();
         let stmts = frame.func.blocks.iter().enumerate().flat_map(|(bi, b)| b.statements.iter().enumerate().map(move |(si, s)| ((bi, si), s)));
@@ -719,17 +726,31 @@ impl<'f> Links<'f> {
     /// `if` or `match` that yields it, a call that returns it. Such a rack
     /// may be the one that left, so its links can't be vouched for.
     pub(super) fn stays_home(&self, rack: LocalId) -> bool {
-        self.stays(rack, false)
+        self.stays(rack, false, None)
+    }
+
+    /// Like `stays_home`, but only the uses that may run before the
+    /// statement at `at` count: is the rack still this body's there? A
+    /// scope end on one branch frees a vector the other branch moved away
+    /// (#3055).
+    pub(super) fn stays_home_at(&self, rack: LocalId, at: (usize, usize)) -> bool {
+        self.stays(rack, false, Some(at))
+    }
+
+    /// May the statement at `p` (`statements.len()` for the terminator)
+    /// run before the one at `at`, on some path?
+    fn runs_before(&self, p: (usize, usize), at: (usize, usize)) -> bool {
+        (p.0 == at.0 && p.1 < at.1) || self.after[p.0].contains(&self.frame.func.blocks[at.0].id)
     }
 
     /// Like `stays_home`, but moving the whole value on (`w = v`,
     /// `v = grow(v)` with `grow` taking it) counts as staying: nothing
     /// left it piecemeal while it held what it held.
     pub(super) fn stays_whole(&self, rack: LocalId) -> bool {
-        self.stays(rack, true)
+        self.stays(rack, true, None)
     }
 
-    fn stays(&self, rack: LocalId, whole: bool) -> bool {
+    fn stays(&self, rack: LocalId, whole: bool, before: Option<(usize, usize)>) -> bool {
         let func = self.frame.func;
         // The address a `mutate` argument is passed by (`&world`) counts as
         // the rack: its uses are checked like the rack's own.
@@ -806,9 +827,10 @@ impl<'f> Links<'f> {
             }
             _ => false,
         };
-        func.blocks.iter().all(|b| {
-            b.statements.iter().all(|s| stmt_ok(s) || !uses::stmt_uses(s).into_iter().any(ours))
-                && !uses::terminator_uses(&b.terminator).into_iter().any(ours)
+        let counts = |p: (usize, usize)| before.is_none_or(|at| self.runs_before(p, at));
+        func.blocks.iter().enumerate().all(|(bi, b)| {
+            b.statements.iter().enumerate().all(|(si, s)| !counts((bi, si)) || stmt_ok(s) || !uses::stmt_uses(s).into_iter().any(ours))
+                && (!counts((bi, b.statements.len())) || !uses::terminator_uses(&b.terminator).into_iter().any(ours))
         })
     }
 
