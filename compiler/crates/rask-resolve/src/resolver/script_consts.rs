@@ -74,9 +74,13 @@ fn kept_consts(file_decls: &[Decl]) -> HashMap<NodeId, ConstReader> {
             DeclKind::Fn(f) if is_entry(f) => continue,
             _ => {}
         }
+        let reader = match &d.kind {
+            DeclKind::Fn(f) => ConstReader::Function(f.name.clone()),
+            _ => ConstReader::Declaration(d.name().map(str::to_string)),
+        };
         for c in consts_read(i) {
             if !kept.contains_key(&c) {
-                kept.insert(c, ConstReader::Declaration(d.name().map(str::to_string)));
+                kept.insert(c, reader.clone());
                 queue.push_back(c);
             }
         }
@@ -88,6 +92,16 @@ fn kept_consts(file_decls: &[Decl]) -> HashMap<NodeId, ConstReader> {
                 kept.insert(c, ConstReader::Const(name.clone()));
                 queue.push_back(c);
             }
+        }
+    }
+    // A read lands on one of two consts with one name. Both stay, so
+    // `resolve` reports the duplicate rather than the script reading one
+    // and the function the other.
+    let names: HashMap<&str, ConstReader> =
+        kept.iter().map(|(&i, r)| (file_decls[i].name().unwrap_or_default(), r.clone())).collect();
+    for &i in consts.values() {
+        if let Some(r) = names.get(file_decls[i].name().unwrap_or_default()) {
+            kept.entry(i).or_insert_with(|| r.clone());
         }
     }
     kept.into_iter().map(|(i, reader)| (file_decls[i].id, reader)).collect()

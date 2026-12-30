@@ -2443,6 +2443,15 @@ impl Resolver {
                         .flat_map(|s| s.bound_names())
                         .map(|n| (n, Hidden::SetByScript))
                         .collect();
+                    if script_vars.iter().any(|(n, _)| *n == const_decl.name) {
+                        self.errors.push(ResolveError {
+                            kind: ResolveErrorKind::ScriptRebindsKeptConst {
+                                konst: const_decl.name.clone(),
+                                reader: reader.clone(),
+                            },
+                            span: const_decl.name_span,
+                        });
+                    }
                     self.kept_const = Some((const_decl.name.clone(), reader.clone()));
                     self.hidden_names.push(script_vars);
                     self.resolve_expr(&const_decl.init);

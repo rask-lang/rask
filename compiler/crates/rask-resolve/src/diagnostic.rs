@@ -131,9 +131,13 @@ impl ToDiagnostic for crate::ResolveError {
             ConstReadsScriptVariable { name, konst, reader } => {
                 use rask_ast::decl::ConstReader;
                 let (who, fix) = match reader {
-                    ConstReader::Declaration(Some(d)) => (
+                    ConstReader::Function(d) => (
                         format!("`{d}` reads `{konst}`"),
                         format!("pass `{name}` to `{d}` as an argument, or compute `{konst}` without it"),
+                    ),
+                    ConstReader::Declaration(Some(d)) => (
+                        format!("`{d}` reads `{konst}`"),
+                        format!("compute `{konst}` without `{name}`"),
                     ),
                     ConstReader::Declaration(None) => (
                         format!("a declaration reads `{konst}`"),
@@ -149,6 +153,15 @@ impl ToDiagnostic for crate::ResolveError {
                     .with_primary(self.span, format!("{who}, so `{konst}` has its value before the script runs"))
                     .with_fix(fix)
                     .with_why("in a file without main(), a const only the script reads runs in source order with the statements around it; one a declaration reads has its value before any statement runs")
+            }
+
+            ScriptRebindsKeptConst { konst, reader } => {
+                let who = reader.describe();
+                Diagnostic::error(format!("the script binds `{konst}`, the name of a const {who} reads"))
+                    .with_code("E0235")
+                    .with_primary(self.span, format!("{who} reads this const, so it stays at module level"))
+                    .with_fix(format!("rename the const or the script's `{konst}`"))
+                    .with_why("in a file without main(), a const a declaration reads has its value before the script runs, so a statement after it would read the script's variable, not the const")
             }
 
             BoundInsideUnsafe { name, unsafe_span, test } => {

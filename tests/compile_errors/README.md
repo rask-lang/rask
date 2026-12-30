@@ -539,6 +539,7 @@ go down.
 | [bitwise_mixing.rk](bitwise_mixing.rk) | `1 << bits - 1`, `a \| b & m`, `a & 0xff + b`, `a << 2 >> 1` (E0100). A bitwise operator beside arithmetic or a different bitwise one needs parentheses; the wrong reading gave a wrong number, not an error |
 | [try_in_unwrap_message.rk](try_in_unwrap_message.rk) | `lookup(k)! "no {k}: {try reason()}"` (E0853). The message is built on the way to the panic, so a failing `try` there returned early instead of panicking |
 | [script_const_reads_script_var.rk](script_const_reads_script_var.rk) | A script const a function reads, set from a script `let` (E0234): directly, through another const, inside `"{…}"`, or bound by a pattern. It stays at module level so the function sees it, so it has its value before the `let` runs |
+| [script_const_name_clash.rk](script_const_name_clash.rk) | A script const a function reads, named like a script `let` (E0235) or like another const (E0201). The read keeps it out of the script's source order, so the names would mean different things in the function and the script |
 
 ## Running Tests
 

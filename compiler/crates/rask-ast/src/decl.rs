@@ -139,10 +139,23 @@ pub enum ScriptConst {
 /// The declaration that keeps a script's const at module level.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConstReader {
-    /// A function, type or other non-const declaration; `None` when it has no name.
+    /// A function, which could take the value as an argument instead.
+    Function(String),
+    /// A type or other declaration; `None` when it has no name.
     Declaration(Option<String>),
     /// Another kept const, whose initializer reads this one.
     Const(String),
+}
+
+impl ConstReader {
+    /// For a message: "`area`", "const `B`", "a declaration".
+    pub fn describe(&self) -> String {
+        match self {
+            ConstReader::Function(n) | ConstReader::Declaration(Some(n)) => format!("`{n}`"),
+            ConstReader::Declaration(None) => "a declaration".to_string(),
+            ConstReader::Const(n) => format!("const `{n}`"),
+        }
+    }
 }
 
 impl ConstDecl {
