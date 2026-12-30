@@ -3083,12 +3083,13 @@ pub enum Growing {
 }
 
 /// What a `for` loop was handed instead of something it can walk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotIterableShape {
     /// A plain value, a number or a program's own type.
     Value,
     /// A channel end: asked for its next value, not walked.
     ChannelEnd,
-    /// A `Heap<C>`: the loop walks the payload, named with `*`.
-    Heap,
+    /// A `Heap<C>`: the loop walks the payload, named with `*`. `source`
+    /// is the loop's source as written (`hp`, `b.h`), when it's a path.
+    Heap { source: Option<String> },
 }

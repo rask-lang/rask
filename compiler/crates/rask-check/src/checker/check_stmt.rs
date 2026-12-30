@@ -80,7 +80,11 @@ impl TypeChecker {
     /// the same field to resolve: indexing a container and iterating it don't
     /// agree on a Map. `m[k]` is a `V` while `for e in m` is a `(K, V)`,
     /// and `p[h]` is a `T` while `for h in p` is a `Handle<T>`.
-    fn iter_elem_type(&mut self, iter_ty: &Type, node: rask_ast::NodeId, span: Span) -> Type {
+    fn iter_elem_type(&mut self, iter_ty: &Type, iter: &Expr) -> Type {
+        let (node, span) = (iter.id, iter.span);
+        if let Some(text) = crate::lent_items::place_text(iter) {
+            self.loop_sources.insert(node, text);
+        }
         // `for x in 5`: the literal is still a variable, and an open
         // container waits. Nothing it waited for would make a number
         // iterable; native segfaulted.
@@ -459,7 +463,7 @@ impl TypeChecker {
                     self.pending_owned_loops.push((iter.span, iter_ty.clone()));
                 }
                 self.push_scope();
-                let elem_ty = self.iter_elem_type(&iter_ty, iter.id, iter.span);
+                let elem_ty = self.iter_elem_type(&iter_ty, iter);
                 if *mutate {
                     self.pending_for_mutate.push((iter.id, iter_ty.clone(), iter.span));
                     // The loop writes into what it walks, so that has to be
@@ -668,7 +672,7 @@ impl TypeChecker {
                 // iterable. `f` was then typeless for good, and `f.name` had no
                 // type to dispatch a string method from or to infer a Vec's
                 // element from (#931).
-                let elem_ty = self.iter_elem_type(&iter_ty, iter.id, iter.span);
+                let elem_ty = self.iter_elem_type(&iter_ty, iter);
                 let unrolled = self.comptime_for_bindings.len();
                 match binding {
                     ForBinding::Single(name) => {
