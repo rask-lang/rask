@@ -957,6 +957,16 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// A generic written out per instance reports a mistake every instance
+/// makes once, naming the instances (#2812).
+#[test]
+fn a_template_error_is_reported_once() {
+    let (failed, out) = compile_error_output("template_error_reported_once.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[").count(), 1, "{out}");
+    assert!(out.contains("`used<Pt>`, `used<i64>`, `used<bool>`"), "{out}");
+}
+
 /// A keyword where a name goes says so, spelled as written (#1582).
 #[test]
 fn a_keyword_as_a_name_says_it_is_a_keyword() {

@@ -2918,7 +2918,7 @@ impl<'a> MirLowerer<'a> {
     /// before lowering or the program doesn't compile, so reaching this means
     /// a block was made after the fold ran.
     fn lower_comptime(&mut self, body: &[Stmt]) -> Result<TypedOperand, LoweringError> {
-        if self.ctx.comptime_inline {
+        if self.runs_while_compiling() {
             return self.lower_block(body);
         }
         Err(LoweringError::InvalidConstruct(
@@ -2934,13 +2934,13 @@ impl<'a> MirLowerer<'a> {
         if let Some(taken) = self.try_eval_comptime_if_locally(stmt) {
             return self.lower_block(taken);
         }
-        if let Some(super::FoldedStmt::Branch(first)) = self.ctx.folded.statements.get(&stmt.id) {
+        if let Some(super::FoldedStmt::Branch(arm)) = self.ctx.folded.statements.get(&stmt.id) {
             let taken = rask_ast::comptime_if::parts(stmt)
-                .and_then(|(_, then_branch, else_branch)| rask_ast::comptime_if::branch(*first, then_branch, else_branch))
+                .and_then(|(_, then_branch, else_branch)| rask_ast::comptime_if::arm(then_branch, else_branch, *arm))
                 .ok_or_else(|| LoweringError::InvalidConstruct("a settled `comptime if` has no branch to keep".to_string()))?;
             return self.lower_block(taken);
         }
-        if self.ctx.comptime_inline {
+        if self.runs_while_compiling() {
             return self.lower_expr(if_expr);
         }
         Err(LoweringError::InvalidConstruct(
@@ -8617,8 +8617,11 @@ impl<'a> MirLowerer<'a> {
                 .is_some_and(|ty| !self.ctx.type_defs.clone_runs_program_code(&ty));
         // Dropping a rack element frees its nodes; MIR can't see that the
         // elements are racks, so the call says so (#2160). `pop` and `remove`
-        // hand the rack out instead, and its nodes live on in it.
-        let frees = func.shape.is_some() && func.effects().loses_any() && !func.moves_out()
+        // hand the rack out instead, and its nodes live on in it. A stdlib
+        // method with a Rask body (`remove_where`) counts too: its
+        // declaration says what it drops, so the caller answers for it and
+        // the body doesn't (#2667).
+        let frees = func.effects().loses_any() && !func.moves_out()
             && self.ctx.lookup_raw_type(object.id).is_some_and(|ty| {
                 !self.ctx.type_defs.is_rack(&ty) && self.carries_nodes(&ty)
             });

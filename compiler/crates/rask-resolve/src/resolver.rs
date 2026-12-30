@@ -2497,11 +2497,26 @@ impl Resolver {
     /// scope, then builtins and the stdlib.
     fn see_from(&mut self, decl: &Decl) {
         let copy = self.instances.contains(&decl.id);
-        self.code_package = if copy { None } else { Some(self.package_of(decl.span)) };
+        // A copy of a dependency's template is declared in the program, which
+        // reached it, but its body was written in the dependency and names
+        // that package's private helpers. It reads them from the dependency's
+        // scope, and falls back to the program's for what the copy added: the
+        // program's types it was written out for, and other copies.
+        let home = self
+            .package_of(decl.span)
+            .filter(|p| copy && !self.stdlib_mode && Some(*p) != self.current_package);
+        self.code_package = match home {
+            Some(pkg) => Some(Some(pkg)),
+            None if copy => None,
+            None => Some(self.package_of(decl.span)),
+        };
         let program = !self.stdlib_mode && !copy;
-        self.scopes.set_hidden_symbols(if program { self.stdlib_private.clone() } else { HashSet::new() });
-        self.scopes.set_see_root(self.stdlib_mode && copy);
-        let scope = self.top_level_scope(decl);
+        self.scopes.set_hidden_symbols(if program || home.is_some() { self.stdlib_private.clone() } else { HashSet::new() });
+        self.scopes.set_see_root((self.stdlib_mode && copy) || home.is_some());
+        let scope = match home {
+            Some(pkg) => *self.package_scopes.entry(pkg).or_insert_with(|| self.scopes.package_scope()),
+            None => self.top_level_scope(decl),
+        };
         self.scopes.enter(scope);
     }
 
