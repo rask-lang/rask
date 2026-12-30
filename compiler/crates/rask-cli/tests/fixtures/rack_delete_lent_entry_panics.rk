@@ -4,7 +4,8 @@
 // `none` to take, and removing it would leave the callee writing to whatever
 // shifted into its place. A rack passed beside the entry is refused at the
 // call (E1000); one reached through a `Vec` isn't seen there, so the
-// runtime's guard is what stops it.
+// runtime's guard is what stops it. `deleting gs` is the mode the callee
+// owes for a delete that picks its own victim (E0329).
 import memory.Link
 import memory.Rack
 
@@ -12,7 +13,7 @@ struct Nd {
     id: i64
 }
 
-func kill(mutate gs: Vec<Rack<Nd>>, mutate c: (i64, Link<Nd>)) {
+func kill(deleting gs: Vec<Rack<Nd>>, mutate c: (i64, Link<Nd>)) {
     c.0 = 5
     gs[0].delete(c.1)
 }
@@ -25,6 +26,6 @@ func main() {
     mut v: Vec<(i64, Link<Nd>)> = Vec.new()
     v.push((10, a))
     v.push((11, b))
-    kill(mutate gs, mutate v[1])
+    kill(deleting gs, mutate v[1])
     println("unreachable {v.len()}")
 }

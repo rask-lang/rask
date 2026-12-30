@@ -1471,7 +1471,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     use rask_mir::check::UnnamedDelete as D;
                     let operation = match how {
                         D::Delete => "`delete` here chooses which nodes die".to_string(),
-                        D::Clear => "`clear` here chooses which nodes die".to_string(),
+                        D::Dropped(call) => format!("`{call}` here chooses which nodes die"),
                         D::Consumed(link) => format!("handing `{link}` to something that consumes it chooses which nodes die"),
                         D::Forwarded(rack) => format!("handing `{rack}` to a `deleting` parameter chooses which nodes die"),
                         D::Replaced(param) => format!("overwriting racks held in `{param}` frees every node in them"),

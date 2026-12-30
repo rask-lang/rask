@@ -689,7 +689,20 @@ impl TypeChecker {
     /// instance boxes its own type, checked per instantiation (TR17), and the
     /// bound is what every instance promises (#2323).
     pub(super) fn boxes_as(&self, ty: &Type, interface_name: &str, decl: Option<rask_types::TypeId>, args: &[Type]) -> bool {
-        if let Some(bounds) = self.param_bounds_of(ty) {
+        self.boxes_as_bounded(ty, self.param_bounds_of(ty), interface_name, decl, args)
+    }
+
+    /// `boxes_as`, with the bounds of `ty` (when it is a type parameter)
+    /// given rather than read from the scope being checked now.
+    pub(super) fn boxes_as_bounded(
+        &self,
+        ty: &Type,
+        param_bounds: Option<Vec<TypeExpr>>,
+        interface_name: &str,
+        decl: Option<rask_types::TypeId>,
+        args: &[Type],
+    ) -> bool {
+        if let Some(bounds) = param_bounds {
             let interface_id = |name: &str| {
                 self.types.get_type_id(name).filter(|id| matches!(self.types.get(*id), Some(TypeDef::Interface { .. })))
             };
@@ -2061,9 +2074,15 @@ impl TypeChecker {
                 } else {
                     enum_path.rsplit('.').next().unwrap_or(enum_path)
                 };
+                // `json.JsonError.Refused { … }` is the module's enum even
+                // where the program declares a `JsonError` (#2758).
+                let module_enum = name.split_once('.').and_then(|(module, rest)| {
+                    let (enum_member, _) = rest.rsplit_once('.')?;
+                    self.types.module_type_id(module, enum_member)
+                });
                 // The value's type is the enum, not the variant, so methods
                 // declared via `extend Enum` resolve.
-                if let Some(type_id) = self.types.get_type_id(enum_name) {
+                if let Some(type_id) = module_enum.or_else(|| self.types.get_type_id(enum_name)) {
                     let variant_types = match self.types.get(type_id) {
                         Some(TypeDef::Enum { variants, .. }) => variants.iter()
                             .find(|(v, _)| v == variant_name)
@@ -3061,11 +3080,13 @@ impl TypeChecker {
                     package: self.boxing_package(expr.span),
                 };
                 self.interface_casts.insert(expr.id, boxed);
-                if !matches!(inner_ty, Type::Var(_) | Type::Error) {
-                    if !self.boxes_as(&inner_ty, interface_name, decl, &args) {
-                        self.errors.push(self.not_boxable(&inner_ty, interface_name, args, expr.span));
-                    }
-                }
+                // The value's type may still be open here: `Holder(h: "q")`
+                // is `Holder<_>` until the struct literal's constraints are
+                // solved, and checking it now refused a conformance that
+                // `Holder<string>` has (#2623). So it is checked once every
+                // type is settled, with the bounds in scope at the cast.
+                let boxing = self.pending_boxing(inner_ty, interface_name.clone(), decl, args.clone(), expr.span);
+                self.pending_boxings.push(boxing);
             } else if is_scalar_ty(&target) || matches!(self.ctx.apply(&inner_ty), Type::Var(_)) {
                 // CV1–CV4, CH5, BL3: `as` is lossless widening only. Defer the
                 // check until literal defaults resolve `inner_ty` — for a
@@ -7509,8 +7530,14 @@ impl TypeChecker {
             }
             _ if self.note_value_arm(reach, &arm.pattern, span) => {}
             PatternKind::Ident(n) => {
-                let tag = n.rsplit('.').next().unwrap_or(n).to_string();
-                if !reach.tags.insert(tag) {
+                // On an `A or B` scrutinee the checker has said which enum the
+                // arm names, and `A.X` and `B.X` are different values (#2757).
+                let variant = n.rsplit('.').next().unwrap_or(n).to_string();
+                let enum_id = match self.pattern_targets.get(&arm.pattern.id) {
+                    Some(rask_types::PatternTarget::Variant { enum_id, .. }) => Some(*enum_id),
+                    _ => None,
+                };
+                if !reach.tags.insert((enum_id, variant)) {
                     self.errors.push(TypeError::UnreachableArm { earlier: n.clone(), span });
                 }
             }
@@ -8762,6 +8789,21 @@ impl TypeChecker {
         }
     }
 
+    /// A boxing into `any I` to check once inference is done, with the
+    /// bounds of every type parameter in scope here: the value may turn out
+    /// to be one of them only later (`|take a| a as any Show` inside `func
+    /// f<T: Show>`, where `a` becomes `T` after the cast is read).
+    pub(super) fn pending_boxing(
+        &self,
+        source: Type,
+        interface_name: String,
+        decl: Option<rask_types::TypeId>,
+        args: Vec<Type>,
+        span: Span,
+    ) -> PendingBoxing {
+        PendingBoxing { source, interface_name, decl, args, scope_bounds: self.current_type_param_bounds.clone(), span }
+    }
+
     pub(super) fn validate_pending_casts(&mut self) {
         let pending = std::mem::take(&mut self.pending_casts);
         for pc in pending {
@@ -9618,6 +9660,19 @@ enum Integerness {
     Unknown,
 }
 
+/// A value boxed into `any I` (an `as any I` cast, or a value whose type
+/// was still open where it met an `any I`), checked to conform once its type
+/// is solved.
+pub(super) struct PendingBoxing {
+    pub source: Type,
+    pub interface_name: String,
+    pub decl: Option<rask_types::TypeId>,
+    pub args: Vec<Type>,
+    /// The bounds of the type parameters in scope where it was boxed.
+    pub scope_bounds: std::collections::HashMap<String, Vec<TypeExpr>>,
+    pub span: Span,
+}
+
 /// A cast/convert site validated after inference finalizes (mod.rs).
 pub(super) struct PendingCast {
     pub source: Type,
@@ -10256,8 +10311,9 @@ impl TypeChecker {
 struct ArmReach {
     /// The catch-all that closed the match, as written.
     closed_by: Option<String>,
-    /// Variants tested by a bare, unguarded arm.
-    tags: std::collections::HashSet<String>,
+    /// Variants tested by a bare, unguarded arm, with their enum when the
+    /// scrutinee is a `T or E` and the arm could name either side's.
+    tags: std::collections::HashSet<(Option<rask_types::TypeId>, String)>,
     /// Literals and constants tested by an unguarded arm: the value when it's
     /// known, and the pattern as written.
     values: Vec<(Option<rask_ast::expr::Literal>, String)>,
