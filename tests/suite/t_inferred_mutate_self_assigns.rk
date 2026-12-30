@@ -82,3 +82,22 @@ test "a field of a struct is the place that changes" {
     ps[0].zero()
     assert ps[0].x == 0
 }
+
+// A nominal type's methods: the inner call is what makes `refresh` mutate.
+type Stack = Vec<string>
+
+extend Stack {
+    func reset(self) {
+        self = Stack(Vec.from(["fresh", "two"]))
+    }
+
+    func refresh(self) {
+        self.reset()
+    }
+}
+
+test "a nominal type's method that calls a mutating method mutates too" {
+    mut s = Stack(Vec.from(["a"]))
+    s.refresh()
+    assert s.value.len() == 2
+}
