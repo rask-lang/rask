@@ -121,6 +121,41 @@ pub struct ConstDecl {
     pub attrs: Vec<crate::attr::Attr>,
     /// Doc comment (`/// ...`)
     pub doc: Option<String>,
+    /// Set for a const in a file without `main()` (struct.modules/PS4).
+    pub script: Option<ScriptConst>,
+}
+
+/// Where a script's const runs. One only the script reads runs in source
+/// order inside the synthetic entry point; one a declaration reads stays at
+/// module level, where the declaration can see it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScriptConst {
+    /// Not placed yet: `rask_resolve::place_script_consts` decides.
+    Unplaced,
+    /// Kept at module level because `reader` reads it.
+    Kept { reader: ConstReader },
+}
+
+/// The declaration that keeps a script's const at module level.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConstReader {
+    /// A function, which could take the value as an argument instead.
+    Function(String),
+    /// A type or other declaration; `None` when it has no name.
+    Declaration(Option<String>),
+    /// Another kept const, whose initializer reads this one.
+    Const(String),
+}
+
+impl ConstReader {
+    /// For a message: "`area`", "const `B`", "a declaration".
+    pub fn describe(&self) -> String {
+        match self {
+            ConstReader::Function(n) | ConstReader::Declaration(Some(n)) => format!("`{n}`"),
+            ConstReader::Declaration(None) => "a declaration".to_string(),
+            ConstReader::Const(n) => format!("const `{n}`"),
+        }
+    }
 }
 
 impl ConstDecl {
