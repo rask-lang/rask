@@ -1467,6 +1467,7 @@ impl ToDiagnostic for crate::TypeError {
                         "keep the value somewhere writable: a `mut` local, or a field of a value you own".to_string(),
                     ),
                     K::Let | K::Mut | K::MutateParam => ("a `let` binding".to_string(), format!("declare it `mut {name} = …`")),
+                    K::WithView => unreachable!("a `with` cut binding is writable"),
                 };
                 Diagnostic::error(format!("`take` would empty `{name}`, which is {what}"))
                     .with_code("E0366")
@@ -3475,6 +3476,67 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("method calls resolve against the type's extend blocks, and a field isn't in one. A single swappable behaviour is usually an interface — `any Handler` — which gives the call the spelling it wants [type.structs/M6]")
             }
 
+            ArrayViewWrite { how, span } => {
+                use crate::checker::ArrayViewWriteKind as W;
+                match how {
+                    W::With => Diagnostic::error("`with` over an element of a `[T]`, which is read-only")
+                        .with_code("E1023")
+                        .with_primary(*span, "the block writes this element back when it ends")
+                        .with_fix("index the element to read it, or use `with` on the array it was cut from")
+                        .with_why(
+                            "a `with` binding is written back into its source, and a `[T]` only \
+                             reads. Many of them can view one array at once [type.arrays/AR4, AR6]",
+                        ),
+                    W::Assign | W::ForMutate => Diagnostic::error(if *how == W::Assign {
+                        "this writes through a `[T]`, which is read-only"
+                    } else {
+                        "`for mutate` over a `[T]`, which is read-only"
+                    })
+                    .with_code("E1023")
+                    .with_primary(*span, "a read-only view of another array's elements")
+                    .with_fix("write through the array it was cut from (`v[i] = x`, `for mutate x in v`), or take the view as a `mutate` parameter: `func f(mutate xs: [T])`")
+                    .with_why(
+                        "a `[T]` bound with `let`, passed plainly or held in a value only reads. \
+                         Many of them can view one array at once, so a write through one would \
+                         change what the others see [type.arrays/AR4, AR6]",
+                    ),
+                    W::TakeParam => Diagnostic::error("a `take` parameter can't be a `[T]`")
+                        .with_code("E1024")
+                        .with_primary(*span, "a `[T]` owns none of its elements, so there's nothing to give")
+                        .with_fix("drop the keyword to read the elements, or take the `Vec<T>` itself to own them")
+                        .with_why(
+                            "a `[T]` lives only as long as the array it was cut from, and a `take` \
+                             parameter may keep what it's given past the call [type.arrays/AR4]",
+                        ),
+                }
+            }
+
+            RepointArrayView { name, span } => {
+                Diagnostic::error(format!("`{name}` is a writable `[T]` and can't be pointed at other elements"))
+                    .with_code("E1034")
+                    .with_primary(*span, format!("this would make `{name}` view another array"))
+                    .with_fix(format!("write the elements one by one (`for mutate x in {name}`, `{name}[i] = x`) or with a method"))
+                    .with_why(
+                        "a writable `[T]` is lent: a `mutate` parameter or a `with` binding names \
+                         elements the caller or the source still owns. Pointing it elsewhere \
+                         wouldn't write those elements, and nothing would see the change \
+                         [type.arrays/AR6, AR7]",
+                    )
+            }
+
+            WithCutSourceUsed { source_name, binding, with_span, span } => {
+                Diagnostic::error(format!("`{source_name}` is reached only through `{binding}` inside this `with`"))
+                    .with_code("E1035")
+                    .with_primary(*span, format!("`{source_name}` is lent to `{binding}` until the block ends"))
+                    .with_secondary(*with_span, "lent here")
+                    .with_fix(format!("use `{binding}`, or move this after the block; `{source_name}.len()` is fine"))
+                    .with_why(
+                        "inside `with v[a..b] as part`, `part` is the one writable name for those \
+                         elements. Reading or passing `v` would see them change under it, and \
+                         writing it would write them behind `part`'s back [type.arrays/AR7]",
+                    )
+            }
+
             TakeOnCopyType { param, ty, span } => {
                 Diagnostic::error(format!(
                     "`take` on `{}` takes nothing — a Copy value is copied, not given", ty
@@ -4898,13 +4960,12 @@ impl ToDiagnostic for crate::TypeError {
                             .to_string(),
                         Some("read or write through the link: `h.field = value`".to_string()),
                     ),
-                    K::NoSliceType => (
-                        format!("cannot slice `{}` with a range", container),
-                        "there is no slice type, so this has nothing to be. A run of \
-                         elements is a `Vec<T>` and part of one is a sequence over it; \
-                         only a string slices to another string [type.operators/IX4]"
+                    K::NotCuttable => (
+                        format!("cannot cut `{}` with a range", container),
+                        "a range index gives part of a run of elements, and only a `Vec<T>`, a \
+                         fixed array, a `[T]` or a string is one [type.arrays/AR1, type.operators/IX4]"
                             .to_string(),
-                        Some("take the part you want: `v.skip(a).take(b - a)` — add `.to_vec()` for a copy".to_string()),
+                        None,
                     ),
                     K::NotPositioned => (
                         format!("`{}` has no positions to index", container),

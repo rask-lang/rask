@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Two cuts one `with` binds whose bounds don't settle it are compared on
+// entry, and panic when they share elements (AR7, AR8).
+func main() {
+    mut v = Vec.from([1, 2, 3, 4, 5])
+    let k = 1
+    with v[..3] as a, v[k..] as b {
+        a[0] = b[0]
+    }
+}

@@ -669,6 +669,7 @@ impl TypeChecker {
             }
             // A wrapper is only as settled as what it wraps.
             Type::RawPtr(inner) => self.names_a_concrete_type(inner),
+            Type::ArrayView(inner) => self.names_a_concrete_type(inner),
             Type::Result { ok, err } => {
                 self.names_a_concrete_type(ok) && self.names_a_concrete_type(err)
             }
@@ -1959,6 +1960,17 @@ impl TypeChecker {
             }
         }
 
+        // AR2: where a `[T]` is wanted, a `Vec<T>` or `[T; N]` passes as all
+        // of it. MIR sees the two checked types differ and builds the view.
+        if let Type::ArrayView(want) = self.resolve_named(&resolved_expected) {
+            let got = self.resolve_named(&self.ctx.apply(&ret_ty));
+            if !matches!(got, Type::ArrayView(_)) {
+                if let Some(elem) = self.array_run_elem(&got) {
+                    return self.unify(&want, &elem, span);
+                }
+            }
+        }
+
         // CV1a/CV2: a position that carries a direction — `expected` is the slot
         // being filled, `ret_ty` is the value going into it — is where "does
         // every value fit" can be enforced. The general `Equal` arm can't: it's
@@ -2771,6 +2783,7 @@ impl TypeChecker {
             }
 
             (Type::RawPtr(inner1), Type::RawPtr(inner2)) => self.unify(inner1, inner2, span),
+            (Type::ArrayView(elem1), Type::ArrayView(elem2)) => self.unify(elem1, elem2, span),
 
             // `any Render<?T>` against `any Render<Html>`: the same interface
             // at arguments that unify. Different interfaces fall through to

@@ -470,6 +470,7 @@ impl InferenceContext {
             // came back "type is still open here" (#970) — the element had
             // settled, the `*T` around it just never heard.
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.apply(inner))),
+            Type::ArrayView(inner) => Type::ArrayView(Box::new(self.apply(inner))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.apply(a)),
             // A solved variable can make two members one (`Mm | ?T` with
             // `?T = Mm`); the duplicate goes, and a union left with one
@@ -524,6 +525,7 @@ impl InferenceContext {
             Type::Tuple(elems) => elems.iter().any(|e| self.occurs_in(var, e)),
             Type::Array { elem, .. } => self.occurs_in(var, elem),
             Type::RawPtr(inner) => self.occurs_in(var, inner),
+            Type::ArrayView(inner) => self.occurs_in(var, inner),
             Type::InterfaceObject { args, .. } => args.iter().any(|a| self.occurs_in(var, a)),
             Type::Union(members) => members.iter().any(|t| self.occurs_in(var, t)),
             Type::SimdVector { elem, .. } => self.occurs_in(var, elem),

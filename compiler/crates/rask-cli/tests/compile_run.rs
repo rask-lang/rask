@@ -2979,6 +2979,29 @@ fn error_rack_delete_undeclared() {
 }
 
 #[test]
+fn rack_second_delete_suggests_delete_all() {
+    let (failed, out) = compile_error_output("rack_second_delete.rk");
+    assert!(failed, "a second delete of a revoked link must be refused: {out}");
+    assert!(
+        out.contains("`a` may name the same node as `b`") && out.contains("`delete_all([a, b])`"),
+        "the error names the first delete's link and offers `delete_all`: {out}"
+    );
+    // Only a second `delete` after a sure first `delete` gets it: not a
+    // plain read, a `take`, or a first delete on one path.
+    assert_eq!(out.matches("delete_all([a, b])").count(), 1, "{out}");
+    assert!(out.contains("`delete_all([a2, b])`"), "names the variable the delete was given: {out}");
+    assert_eq!(out.matches("delete both with one call").count(), 2, "{out}");
+}
+
+#[test]
+fn generic_delete_all_of_resources_is_one_error() {
+    let (failed, out) = compile_error_output("generic_delete_all_resource.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("E0849").count(), 1, "the stdlib's inner `delete` is the same mistake: {out}");
+    assert!(!out.contains("stdlib/memory.rk"), "{out}");
+}
+
+#[test]
 fn rack_link_cascade_delete_is_rejected() {
     let rask = rask_binary();
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -6079,6 +6102,16 @@ const PANIC_MESSAGES: &[(&str, &str)] = &[
     ("index_past_end.rk", "index out of bounds: index is 5 but length is 1"),
     ("wide_index_vec.rk", "index out of bounds: index is 18446744073709551617, past any length"),
     ("wide_index_array.rk", "index out of bounds: index is 9223372036854775808, past any length"),
+    ("view_index_past_end.rk", "index out of bounds: index is 5 but length is 2"),
+    ("view_cut_past_end.rk", "range out of bounds: 1..7 of length 3"),
+    ("view_cut_through_past_end.rk", "index out of bounds: index is 3 but length is 3"),
+    ("view_mutate_args_overlap.rk", "an array passed as `mutate` overlaps another array in the same call: they share 2 elements"),
+    ("view_mutate_read_overlap.rk", "an array passed as `mutate` overlaps another array in the same call: they share 4 elements"),
+    ("view_mutate_bound_changes.rk", "an array passed as `mutate` overlaps another array in the same call: they share 2 elements"),
+    ("view_with_cuts_overlap.rk", "two `with` bindings reach overlapping parts of one array: they share 2 elements"),
+    ("view_with_shadowed_bound.rk", "two `with` bindings reach overlapping parts of one array: they share 3 elements"),
+    ("view_with_element_in_cut.rk", "two `with` bindings reach overlapping parts of one array: they share 1 element"),
+    ("rack_delete_all_foreign_link.rk", "delete_all: a link doesn't name a node in this rack [mem.racks/RK25]"),
     ("map_key_missing.rk", "key not found in map"),
     ("map_key_missing_mutate.rk", "key not found in map"),
     ("force_absent.rk", "! on a value that was absent"),
@@ -6115,6 +6148,11 @@ fn panic_message(mode: &str, fixture: &str) -> String {
             if let Some(pos) = rest.find(": ") {
                 return rest[pos + 2..].to_string();
             }
+        }
+        // No location: the panic came from a stdlib body, which has no file
+        // to name (#2880).
+        if let Some(rest) = line.strip_prefix("panic: ") {
+            return rest.to_string();
         }
         if let Some(rest) = line.strip_prefix("error[R") {
             if let Some(pos) = rest.find("]: ") {
