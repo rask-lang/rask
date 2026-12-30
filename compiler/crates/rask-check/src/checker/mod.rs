@@ -2112,20 +2112,15 @@ pub fn typecheck(
     // itself) and list each method twice (#1553).
     // The stdlib's own operators go in the same set: its bodies are checked
     // here too, and `path / "x"` in path.rk is an operator like any other.
-    let mut stdlib = rask_stdlib::StubRegistry::compilable();
-    write_header_params(&checker.resolved, &mut stdlib.decls);
-    checker.operator_calls.extend(stdlib.operator_calls);
+    let stdlib = rask_stdlib::StubRegistry::compilable();
+    checker.operator_calls.extend(stdlib.operator_calls.iter().copied());
     // A module const goes ahead of the bodies, which read its type. An
     // extern goes in for its signature, which the backends read.
-    let (consts, rest): (Vec<Decl>, Vec<Decl>) = stdlib
-        .decls
-        .into_iter()
-        .partition(|d| matches!(d.kind, rask_ast::decl::DeclKind::Const(_)));
-    let bodies: Vec<Decl> = consts
-        .into_iter()
-        .chain(rest.into_iter().filter(|d| matches!(d.kind,
-            rask_ast::decl::DeclKind::Fn(_) | rask_ast::decl::DeclKind::Impl(_) | rask_ast::decl::DeclKind::Extern(_))))
-        .collect();
+    use rask_ast::decl::DeclKind;
+    let consts = stdlib.decls.iter().filter(|d| matches!(d.kind, DeclKind::Const(_)));
+    let rest = stdlib.decls.iter().filter(|d| matches!(d.kind, DeclKind::Fn(_) | DeclKind::Impl(_) | DeclKind::Extern(_)));
+    let mut bodies: Vec<Decl> = consts.chain(rest).cloned().collect();
+    write_header_params(&checker.resolved, &mut bodies);
     let (mut typed, mut errors) = checker.check_lenient_with_stdlib(&bodies, decls);
     // Functions checked per call are compiled as their copies. Which copy
     // came from which function stays on `typed` for the tools that show it.
