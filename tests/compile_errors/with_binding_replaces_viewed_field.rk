@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `with` or `for mutate` binding on a fixed array is the element where it
+// sits: writing through it writes the array, so a view of the element's
+// field taken before the block sees the write (#3049).
+import memory.Heap
+
+struct Big { a: i64, v: Vec<i64> }
+struct Hold { hs: [Big; 2] }
+
+func big(n: i64) -> Big {
+    return Big(a: n, v: Vec.from([n]))
+}
+
+func with_block() {
+    mut arr = [big(1), big(2)]
+    let x = arr[1].v
+    with arr[1] as e {
+        // ERROR: `arr` written while `x` views one of its elements [E0958]
+        e.v = Vec.from([9])
+    }
+    println("{x[0]}")
+}
+
+func for_mutate() {
+    mut arr = [big(1), big(2)]
+    let x = arr[1].v
+    for mutate e in arr {
+        // ERROR: `arr` written while `x` views one of its elements [E0958]
+        e.v = Vec.from([9])
+    }
+    println("{x[0]}")
+}
+
+func array_in_box(i: i64) {
+    mut h: Heap<Hold> = Heap(Hold(hs: [big(1), big(2)]))
+    ensure drop(h)
+    let x = h.hs[1].v
+    with h.hs[i] as e {
+        // ERROR: `h.hs` written while `x` views one of its elements [E0958]
+        e = big(9)
+    }
+    println("{x[0]}")
+}
+
+func main() {
+    with_block()
+    for_mutate()
+    array_in_box(1)
+}
