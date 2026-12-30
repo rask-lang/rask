@@ -145,6 +145,8 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         frame.closure_fn.contains_key(&h) && footprint(h).0.iter().any(|x| x.root == part.root && x.overlaps(part))
     };
     let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
+    // A closure, or a struct, enum, tuple or optional with one inside.
+    let holds_fn = |l: LocalId| ty_of(l).is_some_and(|t| program.edges.holds_fn(t));
     let named = |l: LocalId| func.locals.iter().chain(&func.params).any(|x| x.id == l && x.name.is_some());
     // The variable a local reads or points into, when it has a name.
     let root = |l: LocalId| {
@@ -226,7 +228,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
     };
     let limiter = |l: LocalId| match () {
         _ if !lent_param(l) => Limiter::Own,
-        _ if ty_of(l).and_then(can_hold) == Some(false) => Limiter::LentClosure,
+        _ if holds_fn(l) => Limiter::LentClosure,
         _ => Limiter::Lent,
     };
     let lent_out = |l: LocalId| {
@@ -248,8 +250,9 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         }
         // A closure read from a lent parameter may point into the caller's
         // frame, and a clone of it points there too (mem.closures/CV2), so
-        // it is limited to the parameter: the call.
-        if ty_of(l).and_then(can_hold) == Some(false) {
+        // it is limited to the parameter: the call. The same for a struct
+        // holding one: its clone holds a clone of the closure.
+        if holds_fn(l) {
             if let Some(r) = root(l).filter(|r| lent_param(*r)) {
                 s.insert((r, false, None, NONE_READ));
             }
@@ -345,9 +348,19 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 }
                 set(limits, dst, from);
             }
-            // `f.clone()` points wherever `f` did, and not at `f`.
+            // `f.clone()` points wherever `f` did, and not at `f`, nor at
+            // the variable `f` was read from: `v[0].clone()` has an
+            // environment of its own, pointing where `v[0]`'s does. A lent
+            // parameter stays a limit, since what it points at is the
+            // caller's and isn't tracked here.
             MirStmtKind::Call { dst: Some(d), func: callee, args } if callee.copies_receiver() => {
-                let from = args.first().map(|a| op_of(limits, a)).unwrap_or_default();
+                let from = match args.first() {
+                    Some(MirOperand::Local(a)) => {
+                        let holder = root(*a).filter(|r| r != a);
+                        of(limits, *a).into_iter().filter(|&(l, _, _, bytes)| Some(l) != holder || bytes == NONE_READ).collect()
+                    }
+                    _ => BTreeSet::new(),
+                };
                 set(limits, *d, from);
             }
             // A part moved out (`let (f, _) = p`) points wherever it did
@@ -388,6 +401,10 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 }
                 match (dst, link) {
                     (Some(d), Some(_)) => set(limits, *d, from),
+                    // A struct holding a closure, answered by a call that
+                    // was lent one (`h.clone()`, `wrap(f)`), holds a clone of
+                    // it: limited like a closure answered.
+                    (Some(d), None) if holds_fn(*d) => set(limits, *d, from),
                     // `Vec.from([n])`: a value built from what the call kept
                     // holds it.
                     (Some(d), None) => {
@@ -588,8 +605,9 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             for value in crossing {
                 let named_as = root(value);
                 for (limit, link, _, _) in of(&state.limits, value) {
-                    // A lent value carried itself is E0982's.
-                    if link || named_as == Some(limit) || !seen.insert((stmt.span.start, limit, None)) {
+                    // A lent value carried itself is E0982's; a Copy value
+                    // captured is the closure's own copy.
+                    if link || named_as == Some(limit) || copied.contains(&limit) || !seen.insert((stmt.span.start, limit, None)) {
                         continue;
                     }
                     found.push(Finding::OutlivesLimit {

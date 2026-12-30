@@ -35,6 +35,27 @@ func lent(f: func() -> i64) {
     Thread.spawn { println("{g()}") }.detach()
 }
 
+struct Holder {
+    cb: func() -> i64
+}
+
+// A struct holding a lent closure: its clone holds a clone of the closure.
+func lent_holder(h: Holder) {
+    let h2 = h.clone()
+    // ERROR: E0862 — the task outlives the call `h` is lent for
+    Thread.spawn { println("{(h2.cb)()}") }.detach()
+}
+
+// A struct holding a pointing closure, cloned and returned.
+func returned_holder() -> Holder {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w[0]
+    let h = Holder(cb: g.clone())
+    println("{g()}")
+    // ERROR: E0862 — the clone points at `w` too
+    return h.clone()
+}
+
 // OK: the closure itself moves in and carries `w`.
 func moved() {
     let w: Vec<i64> = Vec.from([7, 8, 9])
@@ -51,6 +72,24 @@ func joined() {
     println("{h.join()!} {g()}")
 }
 
+// OK: a Copy value captured is the closure's own copy, and the clone's.
+func copied(k: i64) {
+    let n = k
+    let g = || n + 1
+    let g2 = g.clone()
+    Thread.spawn { println("{g2()}") }.detach()
+    println("{g()}")
+}
+
+// OK: a clone read out of a vector has an environment of its own; it points
+// where the element does, not at the vector.
+func from_vec() {
+    mut v: Vec<func() -> i64> = Vec.new()
+    v.push(|| 41)
+    let c = v[0].clone()
+    Thread.spawn { println("{c()}") }.detach()
+}
+
 // OK: taken, the closure is this frame's to hand on.
 func taken(take f: func() -> i64) {
     Thread.spawn { println("{f()}") }.detach()
@@ -63,4 +102,8 @@ func main() {
     moved()
     joined()
     taken(|| 4)
+    lent_holder(Holder(cb: || 5))
+    println("{(returned_holder().cb)()}")
+    copied(6)
+    from_vec()
 }

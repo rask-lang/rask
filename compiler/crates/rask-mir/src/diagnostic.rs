@@ -2319,7 +2319,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             }
 
             ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Caller, limiter: Limiter::LentClosure } => {
-                Diagnostic::error(format!("the closure stored in `{name}` outlives `{local}`, a closure lent only for this call"))
+                Diagnostic::error(format!("the closure stored in `{name}` outlives `{local}`, which the caller lent only for this call"))
                     .with_code("E0862")
                     .with_primary(self.span, format!("`{name}` is the caller's and outlives this call; `{local}` is lent only for the call"))
                     .with_fix(format!("take `{local}` (`take {local}: ...`) so what's stored can carry it"))
