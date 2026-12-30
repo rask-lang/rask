@@ -31,7 +31,7 @@ macro_rules! lint_rules {
             pub const ALL: &'static [LintRule] = &[$(LintRule::$rule,)*];
 
             /// The id `--rule`, `@allow` and the report use.
-            pub fn id(self) -> &'static str {
+            pub const fn id(self) -> &'static str {
                 match self { $(LintRule::$rule => $id,)* }
             }
         }
@@ -54,6 +54,7 @@ lint_rules! {
     IdiomEqualityAbsentCheck => "idiom/equality-absent-check",
     IdiomMatchOnOptional => "idiom/match-on-optional",
     IdiomModForIndex => "idiom/mod-for-index",
+    IdiomInferredSignature => "idiom/inferred-signature",
     StyleSnakeCaseFunc => "style/snake-case-func",
     StylePascalCaseType => "style/pascal-case-type",
     StylePublicReturnType => "style/public-return-type",

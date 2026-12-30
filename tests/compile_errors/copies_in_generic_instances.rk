@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: a generic body copies values its caller made uncopyable
-// Rejects: `clone` and `chunks` on a `Vec<T>`, called with `T` = `any Grows`,
-// `T` = `Random` or `T` = a `@resource`
+// Rejects: `chunks` on a `Vec<T>`, called with `T` = `any Grows` or
+// `T` = `Random`
 //
-// The checker passes the generic body, where a `Vec<T>` clones. Called with an
-// `any Grows`, each copy would point at the same `Bag`, so growing one grew the
-// other; called with a `Random`, both copies would free one block. So each
-// instance is checked again and the call that chose the type is refused (E1002,
-// #2406). A bare `T` clones only through a `Cloneable` bound, so there the call
-// is refused by the bound (clone_needs_cloneable_bound.rk).
+// The checker passes the generic body, where `chunks` copies a `Vec<T>`'s
+// elements. Called with an `any Grows`, each copy would point at the same
+// `Bag`, so growing one grew the other; called with a `Random`, both copies
+// would free one block. So each instance is checked again and the call that
+// chose the type is refused (E1002, #2406). A `clone` of anything built from
+// `T` needs `T: Cloneable` written, so there the call is refused by the bound
+// (clone_needs_cloneable_bound.rk, clone_over_unbounded_param.rk).
 
 import random.Random
 
@@ -24,7 +25,6 @@ extend Bag {
 }
 
 func dup<T>(v: Vec<T>) -> Vec<Vec<T>> { return v.chunks(1) }
-func cl<T>(v: Vec<T>) -> Vec<T> { return v.clone() }
 func outer<T>(v: Vec<T>) -> i64 { return dup(v).len().to<i64>()! }
 // A closure is lowered as a function of its own; its copies are still the
 // generic's.
@@ -38,8 +38,6 @@ func boxes() {
     v.push(Bag(items: Vec.new()))
     // ERROR: `chunks` copies each box [E1002]
     let a = dup(v)
-    // ERROR: so does the Vec's `clone` [E1002]
-    let b = cl(v)
     // ERROR: one generic deeper [E1002]
     let n = outer(v)
     // ERROR: inside a closure in the body [E1002]
@@ -50,26 +48,7 @@ func handles() {
     mut v: Vec<Random> = Vec.new()
     v.push(Random.from_seed(1))
     // ERROR: a `Random` is a handle the runtime frees [E1002]
-    let r = cl(v)
-}
-
-@resource
-struct Conn { id: i32 }
-extend Conn {
-    public func close(take self) { print("close {self.id}\n") }
-}
-
-struct Holder<T> { item: T }
-// `Holder<T>`'s derived clone clones `item`, which the checker can't see from here.
-func duph<T>(h: Holder<T>) -> Holder<T> { return h.clone() }
-
-// A `@resource` is closed exactly once; a copy would be closed again (#2552).
-func resources() {
-    let h = Holder(item: Conn(id: 3))
-    ensure h.item.close()
-    // ERROR: the copy would close the same connection a second time [E1002]
-    let h2 = duph(h)
-    ensure h2.item.close()
+    let r = dup(v)
 }
 
 // FIX: the same generics on values that clone
@@ -77,7 +56,6 @@ func plain() {
     mut v: Vec<i64> = Vec.new()
     v.push(1)
     let a = dup(v)
-    let b = cl(v)
     let n = outer(v)
     let d = in_closure(v)
 }
@@ -85,6 +63,5 @@ func plain() {
 func main() {
     boxes()
     handles()
-    resources()
     plain()
 }

@@ -188,6 +188,15 @@ extend Sender<T> {
 @handle(release: "rask_recver_drop_i64")
 public struct Receiver<T> { }
 
+// Several workers can drain one channel (conc.async/CH5).
+Receiver<T> implements Cloneable {
+    /// Another receiver on the same channel. Each value goes to exactly one
+    /// receiver, whichever asks first. The channel stays open for senders
+    /// until every receiver has been dropped or closed.
+    @native("rask_recver_clone_i64")
+    public func clone(self) -> Receiver<T> {}
+}
+
 extend Receiver<T> {
     /// Receive a value. Pauses/blocks if buffer empty. The value leaves the
     /// channel: the caller owns it, it is no view into the receiver.

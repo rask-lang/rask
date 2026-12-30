@@ -71,7 +71,7 @@ pub use function::{BlockId, SeqBody, BorrowedCapture, BorrowingTask, CarryingTas
 pub use transform::inline::InlineRegion;
 pub use operand::{BinOp, Callee, FieldAccess, FuncId, FunctionRef, LocalId, MirConst, MirOperand, MirRValue, NodesGone, UnaryOp};
 pub use rask_ast::expr::ConvertKind;
-pub use stmt::{lay_out_captures, BoxRelease, CaptureAccess, ClosureCapture, FieldSlot, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, Span, UnwindRelease};
+pub use stmt::{lay_out_captures, BoxRelease, CaptureAccess, ClosureCapture, FieldSlot, LaneOp, LaneRight, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, Span, UnwindRelease};
 pub use lower::{ComptimeGlobalMeta, Folded, FoldedForm, FoldedNode, FoldedStmt, folded_symbol};
 pub use program::MirProgram;
 pub use types::{link_slots, required_links, required_links_by, holds_rack, rack_holding_structs, CopyLayouts, spawn_payload_is_boxed, ContainerKind, FieldTypes, LinkSlot, MirType, StructLayoutId, EnumLayoutId};

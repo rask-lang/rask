@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Cloning a Vec of channel ends gives each copy its own end; dropping both
+// Vecs must free each end once.
+import async.{Channel, Receiver, Sender}
+
+func main() {
+    let (tx, rx) = Channel<string>.buffered(4)
+    mut senders: Vec<Sender<string>> = Vec.new()
+    senders.push(tx)
+    let senders2 = senders.clone()
+    mut receivers: Vec<Receiver<string>> = Vec.new()
+    receivers.push(rx)
+    let receivers2 = receivers.clone()
+    let k = 1
+    senders2[0].send("a{k}")!
+    senders[0].send("b{k}")!
+    let x = receivers2[0].receive()!
+    let y = receivers[0].receive()!
+    println("{x} {y}")
+}

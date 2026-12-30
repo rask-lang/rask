@@ -97,7 +97,7 @@ Every check the compiler runs looks at one function body at a time. No whole-pro
 
 **Clarification:** An untyped private function is the one place a caller reaches into a body: its argument types do, and nothing else of it. Each copy is still one body checked at a time, at concrete types, and the copies never leave the package. See [Gradual Constraints](types/gradual-constraints.md).
 
-**Inference is a sketching tool, not a pillar.** Checking a private function at its callers' types means a body edit can break a caller — real action at a distance, bounded to the package but real. That's a good trade while you're exploring and a bad one in code you're maintaining, so the destination is written-out signatures, private ones included; `rask lint` nudges packages that look publishable (`type.gradual/GC11`). `duck interface` is the same story with the same enforcement line: a hard error where it could break someone else (`public duck interface`, `type.generics/DT1`), a warning where it can only affect you.
+**Inference is a sketching tool, not a pillar.** Checking a private function at its callers' types means a body edit can break a caller — real action at a distance, bounded to the package but real. That's a good trade while you're exploring and a bad one in code you're maintaining, so the destination is written-out signatures, private ones included; `rask lint` flags every inferred signature and `rask lint --fix` writes the ones with a single answer (`type.gradual/GC11`). `duck interface` is the same story with the same enforcement line: a hard error where it could break someone else (`public duck interface`, `type.generics/DT1`), a warning where it can only affect you.
 
 **Why this matters:** Rust's borrow checker does global analysis. Change one function and the ripple effects are unpredictable. I want compilation to scale linearly—doubling your codebase should double compile time, not quadruple it. Local checking plus bounded invalidation makes this possible. The bound matters: "one function = one check" is true, but "one function = one invalidation" is not — we don't claim it. What we do claim is the ceiling: the package.
 
@@ -234,7 +234,7 @@ Each mechanism has its own spec with full details. This section gives the shape 
 
 **Value semantics.** Builtin values (numbers, `string`, links) and payload-free enums copy implicitly. A struct, or an enum with payloads, moves unless its declaration says `@copies`, which is allowed only at 16 bytes or less with fields that are plain data. Tuples and fixed arrays move. An optional copies when its inside does. The cap is fixed (not configurable) for semantic stability across platforms. `@resource` requires exactly-once consumption. See [value-semantics.md](memory/value-semantics.md).
 
-**Borrowing.** References are block-scoped for fixed-layout sources (struct fields, arrays — valid until end of enclosing block). Growable sources (Vec, Map, string) use inline access: expression-scoped for one-liners, `with...as` blocks for multi-statement operations. Cannot be stored in structs, returned, or sent cross-task. See [borrowing.md](memory/borrowing.md).
+**Borrowing.** A `let` of a field or an element is a view that holds its source until its last use. A view of a struct field or array element can be read alongside anything; a view of a `Vec` or `Map` element stops that collection's elements from being written or removed until then, so writes go inline or through `with...as` blocks. Cannot be stored in structs, returned, or sent cross-task. See [borrowing.md](memory/borrowing.md).
 
 **Parameters.** Three modes declared in the signature: borrow (default, read-only), `mutate` (mutable access, caller keeps ownership), and `take` (ownership transfer). Mutation is marked at both ends — `f(mutate x)` at the call site, receivers exempt (`mem.parameters/PM4`). Passing `mutate value.field` borrows only that field — disjoint fields don't conflict. See [parameters.md](memory/parameters.md), [borrowing.md](memory/borrowing.md).
 
@@ -270,7 +270,7 @@ I'm not pretending there aren't costs to these choices. Every design has tradeof
 
 ### Clone Ergonomics
 
-**Decision:** No storable references. References are block-scoped (struct fields, arrays) or inline expression-scoped (anything with a heap buffer). Multi-statement access via `with`.
+**Decision:** No storable references. A view lasts until its last use, inline access for the expression. Multi-statement writes via `with`.
 
 **Cost:** Collections (`Vec`, `Map`) and custom types that need sharing require explicit `.clone()` calls. Strings copy freely — `string` is immutable, refcounted, and Copy (16 bytes). The remaining clones concentrate at API boundaries for collections, not strings.
 

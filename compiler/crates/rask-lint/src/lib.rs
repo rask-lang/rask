@@ -8,16 +8,24 @@ pub mod style;
 pub mod types;
 mod util;
 
-pub use types::{LintOpts, LintReport, Severity};
+pub use rules::rule_enabled;
+pub use types::{LintDiagnostic, LintOpts, LintReport, Severity};
 
 /// Parse source and run lint rules.
 pub fn lint(source: &str, file: &str, opts: LintOpts) -> LintReport {
+    lint_with(source, file, opts, Vec::new())
+}
+
+/// `lint`, plus the findings of rules that need the checked program (those
+/// `check_of` gives no syntax check for), which the caller worked out. They go
+/// through the same `--rule`/`--exclude` filter and `@allow` as the rest.
+pub fn lint_with(source: &str, file: &str, opts: LintOpts, semantic: Vec<LintDiagnostic>) -> LintReport {
     let mut lexer = rask_lexer::Lexer::new(source);
     let lex_result = lexer.tokenize();
     let mut parser = rask_parser::Parser::new(lex_result.tokens);
     let parse_result = parser.parse();
 
-    let diagnostics = rules::run_rules(&parse_result.decls, source, &opts);
+    let diagnostics = rules::run_rules(&parse_result.decls, source, &opts, semantic);
 
     let error_count = diagnostics
         .iter()
@@ -36,6 +44,13 @@ pub fn lint(source: &str, file: &str, opts: LintOpts) -> LintReport {
         error_count,
         warning_count,
     }
+}
+
+/// Whether `@allow(rule)` covers byte `offset` of `source`.
+pub fn is_allowed(source: &str, rule: &str, offset: usize) -> bool {
+    let mut lexer = rask_lexer::Lexer::new(source);
+    let mut parser = rask_parser::Parser::new(lexer.tokenize().tokens);
+    rules::is_allowed(&parser.parse().decls, source, rule, offset)
 }
 
 /// Serialize a lint report to JSON.

@@ -7,7 +7,9 @@
 //! the inferred signatures to flag and write them out (AN3). Nothing here
 //! decides anything: each label is a fact an earlier pass recorded.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+pub mod harden;
+
+use std::collections::{BTreeMap, HashSet};
 
 use rask_ast::decl::{Decl, DeclKind, FnDecl};
 use rask_ast::expr::{Expr, ExprKind};
@@ -87,7 +89,7 @@ pub struct InferredSignature {
     pub span: Span,
     /// One per copy. A function with written parameter types has exactly
     /// one. Empty when nothing calls it (type.gradual/GC17).
-    pub copies: Vec<FnSignature>,
+    pub copies: Vec<Copy>,
     /// A parameter has no written type.
     pub untyped: bool,
     /// `self` is written without a mode and the body writes through it, so
@@ -96,6 +98,13 @@ pub struct InferredSignature {
     pub mutate_self: bool,
     /// The error type is written `or _` (type.errors/ER39).
     pub infers_errors: bool,
+}
+
+/// One copy of a function: its declaration and what it was checked as.
+#[derive(Debug, Clone)]
+pub struct Copy {
+    pub decl: NodeId,
+    pub sig: FnSignature,
 }
 
 /// Every label for the program's functions, sorted by file, position and
@@ -198,7 +207,7 @@ pub fn inferred_signatures(decls: &[Decl], typed: &TypedProgram) -> Vec<Inferred
             continue;
         }
         if let Some(sig) = typed.fn_sigs.get(&f.id) {
-            entry.copies.push(sig.clone());
+            entry.copies.push(Copy { decl: f.id, sig: sig.clone() });
         }
     }
     // `func main() { … }` returning nothing is how a unit function is
@@ -206,7 +215,7 @@ pub fn inferred_signatures(decls: &[Decl], typed: &TypedProgram) -> Vec<Inferred
     by_original
         .into_values()
         .filter(|s| {
-            s.untyped || s.mutate_self || s.infers_errors || s.copies.iter().any(|c| !matches!(c.ret, Type::Unit))
+            s.untyped || s.mutate_self || s.infers_errors || s.copies.iter().any(|c| !matches!(c.sig.ret, Type::Unit))
         })
         .collect()
 }
@@ -221,7 +230,7 @@ fn infers_mutate_self(m: &FnDecl, typed: &TypedProgram) -> bool {
 /// text order so the label doesn't move when calls are reordered.
 /// `name: no callers` when nothing calls it.
 pub fn render_signature(sig: &InferredSignature, typed: &TypedProgram) -> String {
-    let mut copies: Vec<String> = sig.copies.iter().map(|c| render_copy(c, sig.mutate_self, typed)).collect();
+    let mut copies: Vec<String> = sig.copies.iter().map(|c| render_copy(&c.sig, sig.mutate_self, typed)).collect();
     copies.sort();
     copies.dedup();
     if copies.is_empty() {
@@ -242,7 +251,7 @@ pub fn render_copy(sig: &FnSignature, mutate_self: bool, typed: &TypedProgram) -
     format!("({}){}", params.join(", "), ret)
 }
 
-fn show(ty: &Type, typed: &TypedProgram) -> String {
+pub(crate) fn show(ty: &Type, typed: &TypedProgram) -> String {
     typed.types.display_type_names(ty).to_string()
 }
 
@@ -263,7 +272,7 @@ fn infers_errors(f: &FnDecl) -> bool {
 }
 
 /// The program's functions and methods, by effect-map name.
-fn functions(decls: &[Decl]) -> Vec<(String, &FnDecl)> {
+pub(crate) fn functions(decls: &[Decl]) -> Vec<(String, &FnDecl)> {
     let mut out = Vec::new();
     for decl in decls {
         match &decl.kind {

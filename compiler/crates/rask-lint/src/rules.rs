@@ -10,9 +10,11 @@ use crate::types::{Finding, LintDiagnostic, LintOpts};
 use crate::{naming, idiom, style, util};
 
 /// The check behind each rule. Exhaustive, so a rule declared in
-/// `rask_ast::allow_names` without a check here doesn't compile.
-fn check_of(rule: LintRule) -> fn(&[Decl], &str) -> Vec<Finding> {
-    match rule {
+/// `rask_ast::allow_names` without a check here doesn't compile. `None` is a
+/// rule that reads the checked program rather than the syntax: `rask lint`
+/// works its findings out itself and hands them to `lint_with`.
+fn check_of(rule: LintRule) -> Option<fn(&[Decl], &str) -> Vec<Finding>> {
+    Some(match rule {
         LintRule::NamingFrom => naming::check_from,
         LintRule::NamingInto => naming::check_into,
         LintRule::NamingAs => naming::check_as,
@@ -28,21 +30,23 @@ fn check_of(rule: LintRule) -> fn(&[Decl], &str) -> Vec<Finding> {
         LintRule::IdiomEqualityAbsentCheck => idiom::check_equality_absent_check,
         LintRule::IdiomMatchOnOptional => idiom::check_match_on_optional,
         LintRule::IdiomModForIndex => idiom::check_mod_for_index,
+        LintRule::IdiomInferredSignature => return None,
         LintRule::StyleSnakeCaseFunc => style::check_snake_case_func,
         LintRule::StylePascalCaseType => style::check_pascal_case_type,
         LintRule::StylePublicReturnType => style::check_public_return_type,
-    }
+    })
 }
 
 /// Run selected rules against declarations.
-pub fn run_rules(decls: &[Decl], source: &str, opts: &LintOpts) -> Vec<LintDiagnostic> {
-    let mut results = Vec::new();
+pub fn run_rules(decls: &[Decl], source: &str, opts: &LintOpts, semantic: Vec<LintDiagnostic>) -> Vec<LintDiagnostic> {
+    let mut results: Vec<LintDiagnostic> = semantic.into_iter().filter(|d| should_run(&d.rule, opts)).collect();
 
     for &rule in LintRule::ALL {
+        let Some(check) = check_of(rule) else { continue };
         if !should_run(rule.id(), opts) {
             continue;
         }
-        results.extend(check_of(rule)(decls, source).into_iter().map(|f| LintDiagnostic {
+        results.extend(check(decls, source).into_iter().map(|f| LintDiagnostic {
             rule: rule.id().to_string(),
             severity: f.severity,
             message: f.message,
@@ -54,6 +58,14 @@ pub fn run_rules(decls: &[Decl], source: &str, opts: &LintOpts) -> Vec<LintDiagn
     let scopes = allow_scopes(decls, source);
     results.retain(|d| !suppressed(d, &scopes));
     results
+}
+
+/// Whether an `@allow(rule)` covers byte `offset` of `source`.
+pub fn is_allowed(decls: &[Decl], source: &str, rule: &str, offset: usize) -> bool {
+    let line = util::line_col(source, offset).0;
+    allow_scopes(decls, source)
+        .iter()
+        .any(|s| line >= s.first_line && line <= s.last_line && s.allowed.iter().any(|a| a == rule))
 }
 
 /// A declaration that carries `@allow(...)`, and the lines it covers.
@@ -120,6 +132,11 @@ fn suppressed(diag: &LintDiagnostic, scopes: &[AllowScope]) -> bool {
             && diag.location.line <= s.last_line
             && s.allowed.iter().any(|a| a == &diag.rule)
     })
+}
+
+/// Whether `--rule`/`--exclude` leave `rule_id` on.
+pub fn rule_enabled(rule_id: &str, opts: &LintOpts) -> bool {
+    should_run(rule_id, opts)
 }
 
 /// Check if a rule should run based on include/exclude filters.

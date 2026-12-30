@@ -97,11 +97,11 @@ func total(tree: Tree) -> i64 {
 
 | Rule | Description |
 |------|-------------|
-| **B1: Joined here, borrowed** | `let h = <spawn> { … }` followed, later in the same block, by `h.join()` as the handle's only use: the task points at what its block names, as a closure that stays does. Nothing is copied or moved in. The join has to run whenever its statement does: not after `&&`, `\|\|` or `??`, not in a branch, a loop or a closure. The value a `match` or `if` tests runs first, so `match h.join() { … }` counts. A block that consumes something it names (hands it to a `take` parameter, calls a `take self` method on it, returns it, moves it into a binding) carries instead, since a task may use up what it carried in (S6). So does anything else done with the handle (stored, passed, detached) ([S5](#spawn-constructs)) |
+| **B1: Joined here, borrowed** | `let h = <spawn> { … }` followed, later in the same block, by `h.join()` as the handle's only use: the task points at what its block names, as a closure that stays does. Nothing is copied or moved in. The join has to run whenever its statement does: not after `&&`, `\|\|` or `??`, not in a branch, a loop or a closure. Nothing between the spawn and the join may leave the block with the task still running: a `try` there is an error (E0881). Either keep the fallible result in a variable, join, then `try` it, or catch the error and end the task before returning: `h.cancel()` followed, in the same block, by nothing that names `h` and then a `return`. Such a cancel is the one other use the handle may have, since that path never reaches the join. `ensure h.join()` doesn't cover it: an `ensure` runs on every path, the join's included, so it's a second use of the handle and the task carries instead ([S5](#spawn-constructs)). The value a `match` or `if` tests runs first, so `match h.join() { … }` counts. A block that consumes something it names (hands it to a `take` parameter, calls a `take self` method on it, returns it, moves it into a binding) carries instead, since a task may use up what it carried in (S6). So does anything else done with the handle (stored, passed, detached) ([S5](#spawn-constructs)) |
 | **B2: No conflicts** | If the task writes a place, the code before its join may not read or write it, and the other way round. Giving a value away counts as writing it, and so does calling, or handing on, a closure that writes. Places are compared by path, so `p.x` and `p.y` are separate and `p` overlaps both. Two ranges of one source are separate when `type.arrays/AR8` can show it at compile time (`v[..h]` and `v[h..]`), and two `with` bindings always are (`type.arrays/AR9`). Both may read the same thing (E0960). In the statement holding the join, what's written to the join's left runs before it |
 | **B3: One side for what stays on one thread** | A `Local` box, a `@local` value (`mem.resources/RL3`), or a value holding either, may be named by the task or the code beside it, not both (E0961). So may a function value taken from a field, a container or a call: two of those can be the same closure lent twice, or a closure and its `.clone()`, which points at the same captures (`mem.closures/CV2`), and nothing says whether it writes what it captured. Racks and links are the exception (`mem.racks/RK16`) |
 | **B4: Function values are checked where they're passed** | A task may call a function-typed parameter. Whoever calls the function is checked instead: the same closure passed where the function may run it twice at once, when it writes what it captured, or two arguments where one writes what the other touches, is an error at the call (E0964). A declared function captures nothing and always passes. A call through a function-typed parameter is followed to what each caller passes: a declared function or a closure literal by what its body runs at once, anything else as though it may run every function argument beside every argument. An argument local to the function making the call is checked there in that cautious way. A name bound more than once is followed by none of its bindings. A closure's `.clone()` counts as the closure itself, since it points at the same captures |
-| **B5: A panic waits for the task** | If the spawning code panics before the join, the unwind cancels the task and waits for it before any frame goes: the task still points into them. The cancel wakes a task parked in a receive or send (CN3), so a task waiting on a send the dying code never reached doesn't hold the unwind forever. A task parked in a join still waits; whether a cancel reaches the tasks it is joining is open (#2414). Its result and any panic are dropped. A borrowing task needs no `ensure` (E0882 doesn't apply) |
+| **B5: A panic waits for the task** | If the spawning code panics before the join, the unwind cancels the task and waits for it before any frame goes: the task still points into them. The cancel wakes a task parked in a receive or send (CN3), so a task waiting on a send the dying code never reached doesn't hold the unwind forever. The cancel reaches whatever the task is joining too (CN6), so one parked joining a task of its own doesn't hold the unwind either. Its result and any panic are dropped. A borrowing task needs no `ensure` (E0882 doesn't apply) |
 | **B6: A worker's join may run the task** | A pool worker that joins a pooled task nobody has started runs it itself. A worker then only waits for a task another thread is running, so recursive spawn-and-join can't deadlock a small pool. Any other thread waits, so the pool never runs more tasks at once than it has workers |
 
 B2 is what makes the schedule not matter. Running the task first, running it
@@ -306,7 +306,8 @@ match h.join() { }    // explicit handling
 |------|-------------|
 | **CN1: Cooperative** | Cancellation sets a flag; the work checks `cancelled()`. Same for a task, a pooled job and an OS thread: `cancelled()` reads the flag of whichever one is running it |
 | **CN2: Ensure runs** | `ensure` blocks always run, even on cancellation |
-| **CN3: A cancel ends a wait** | A task parked in a channel `receive` or `send`, a `sleep`, or a socket call wakes when it's cancelled, and the call returns `Cancelled`: `ReceiveError.Cancelled`, `SendError.Cancelled`, `SysError.Cancelled`, `IoError.Cancelled`. A call that doesn't need to wait completes: a value already in the channel is received. Joins and lock waits keep waiting, since what they wait for ends by its own code anyway |
+| **CN3: A cancel ends a wait** | A task parked in a channel `receive` or `send`, a `sleep`, or a socket call wakes when it's cancelled, and the call returns `Cancelled`: `ReceiveError.Cancelled`, `SendError.Cancelled`, `SysError.Cancelled`, `IoError.Cancelled`. A call that doesn't need to wait completes: a value already in the channel is received. Lock waits keep waiting, since what they wait for ends by its own code anyway. A join keeps waiting too, but hands the cancel on to the task it joins (CN6) |
+| **CN6: A cancel reaches what the task waits for** | A cancelled task's join cancels the task it joins before waiting for it, and a join already waiting when the cancel comes hands it on then. That task's joins do the same. So a cancel reaches everything the cancelled task is still waiting to finish, however it was spawned: a borrowing task, a `Handles` set, a handle passed to a helper, a pool job or a thread. A task it never joins (detached, or whose handle it gave away) isn't reached; whoever holds that handle cancels it |
 | **CN4: No kill at pause points** | Cancellation never terminates a task at a suspension point. A cancelled task always resumes and exits through its own control flow — the flag check or the `Cancelled` error return. Preemption pauses tasks, never kills them |
 | **CN5: The body's ending is the answer** | `cancel()` and `join()` return what the body returned, or its panic. Cancellation is not a third way to end: a body that stops early says so in its own return type |
 
@@ -346,8 +347,9 @@ that sees `cancelled()` returns like any other; if the caller needs to tell
 |------|-------------|
 | **CH1: Non-linear** | `Sender<T>` and `Receiver<T>` can go out of scope without explicit close |
 | **CH2: Buffered/unbuffered** | `Channel<T>.unbuffered()` (sync) or `Channel<T>.buffered(n)` (async buffer) |
-| **CH3: Close on scope exit** | Sender/receiver going out of scope implicitly closes; errors silently ignored |
-| **CH4: Explicit close** | `tx.close()` / `rx.close()` return `Result` for error handling |
+| **CH3: Close on scope exit** | When the last sender goes out of scope the channel closes for receiving once drained; when the last receiver does, sends fail. Errors are silently ignored |
+| **CH4: Explicit close** | `tx.close()` / `rx.close()` return `Result` for error handling. Closing one clone ends that end only; the channel closes when its last clone on that side is gone |
+| **CH5: A clone competes** | Both ends clone. Every clone of a `Receiver` takes from the same stream: each value goes to exactly one receiver, whichever asks first. A clone never broadcasts. Values leave in the order they were sent; which receiver takes each one is unspecified |
 
 <!-- test: skip -->
 ```rask
@@ -361,8 +363,8 @@ let producer = spawn {
 
 let consumer = spawn {
     loop {
-        let r = rx.receive()
-        if r? as msg { process(msg) } else { break }
+        let msg = rx.receive() catch _ => break    // closed and drained
+        process(msg)
     }
 }
 
@@ -387,8 +389,44 @@ try consumer.join()
 |----------|----------|
 | Sender closed, buffer has items | Items remain — receivers can drain |
 | All senders closed | Channel closed for writing, readable until empty |
-| Receiver closed, buffer has items | Items discarded (lost) |
+| One receiver closed, others remain | The others keep draining |
+| Last receiver closed, buffer has items | Items discarded (lost) |
 | All receivers closed | Senders get a `Closed` error on next send |
+
+**CH5 (a pool of workers on one channel):** Go's most common pool, N workers draining one jobs
+channel, is a clone per worker.
+
+<!-- test: run | 5050 -->
+```rask
+import async.{Channel, Receiver}
+
+func worker(take jobs: Receiver<i64>) -> i64 {
+    mut sum = 0
+    loop {
+        let j = jobs.receive() catch _ => break
+        sum += j
+    }
+    return sum
+}
+
+func main() {
+    using Multitasking {
+        let (tx, rx) = Channel<i64>.buffered(16)
+        let r2 = rx.clone()
+        let a = spawn { return worker(rx) }
+        ensure a.cancel()
+        let b = spawn { return worker(r2) }
+        ensure b.cancel()
+        for i in 1..=100 { tx.send(i)! }
+        tx.close()!
+        println("{a.join()! + b.join()!}")
+    }
+}
+```
+
+A clone is another consumer of the same stream, not a copy of it. That matters for a receiver that
+fires once: cloning `Timer.after(…)` or `os.signals(…)` into N workers wakes one of them. To tell
+every worker to stop, close the jobs channel or cancel the tasks.
 
 ## Error Messages
 
@@ -470,6 +508,7 @@ WHY: `both` runs one in a task and the other beside it, which may be on
 | Call to function transitively reaching `spawn`, outside any block | CC2 | Compile error at the call |
 | Closure stored / interface object dispatch reaches `spawn` outside a block | CC3 | Runtime panic — target not statically known |
 | `.join()` on cancelled task | H2, CN5 | Returns what the body returned when it stopped, or its panic |
+| Cancelled while joining | CN6 | The joined task is cancelled too, and so on down; the join returns once it ends |
 | Cancelled while parked on I/O | CN3, CN4 | Task resumes; the pending operation returns `Cancelled`; task exits via its own control flow, ensures run |
 | Cancelled while holding a lock | CN4 | No forced release — the lock releases when the task's own exit path leaves the block (`ctrl.panic/LK4`) |
 | Panic-unwind of `using` block with tasks still pending | C4 | Cancellation signalled, no drain. A task that never reaches another check point never runs again — its ensures are skipped and locks it held stay held. Teardown of a dying runtime, not a state the program continues from |
