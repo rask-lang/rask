@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A vector of racks taken out of a field goes on holding them: wherever it
+// ends up, freeing it frees every node in them (E0328).
+import memory.Rack
+
+struct Conn {
+    fd: i64
+}
+
+struct Pool {
+    racks: Vec<Rack<Conn>>
+    spare: Vec<Rack<Conn>>
+}
+
+func tru() -> bool { return true }
+
+func popped_after_assignment() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    mut old: Vec<Rack<Conn>> = Vec.new()
+    old = p.racks
+    if tru() { old.pop() }
+    // ERROR: the pop freed `a`'s rack [E0328]
+    println("{a.fd}")
+}
+
+func taken_out_in_a_block() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    if tru() {
+        mut old = p.racks
+        old.push(Rack.new())
+    }
+    // ERROR: `old` freed `a`'s rack at the end of the `if` [E0328]
+    println("{a.fd}")
+}
+
+func overwritten() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    mut old = p.racks
+    old = Vec.new()
+    // ERROR: the assignment freed `a`'s rack [E0328]
+    println("{a.fd}")
+}
+
+func through_a_second_struct() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    mut old = p.racks
+    mut q = Pool(racks: old, spare: Vec.new())
+    mut o2 = q.racks
+    if tru() { o2.pop() }
+    // ERROR: the pop freed `a`'s rack [E0328]
+    println("{a.fd}")
+}
+
+func through_another_field() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p.spare = p.racks
+    p.racks = Vec.new()
+    mut o2 = p.spare
+    if tru() { o2.pop() }
+    // ERROR: the pop freed `a`'s rack [E0328]
+    println("{a.fd}")
+}
+
+func swapped_then_taken() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    if tru() {
+        mut old = p.racks
+        p.racks = p.spare
+        p.spare = old
+    }
+    if tru() {
+        mut gone = p.spare
+        println("{gone.len()}")
+        p.spare = Vec.new()
+    }
+    // ERROR: `gone` freed `a`'s rack at the end of the `if` [E0328]
+    println("{a.fd}")
+}
+
+func moved_into_a_local_struct() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    if tru() {
+        mut old = p.racks
+        p.racks = Vec.new()
+        mut q = Pool(racks: old, spare: Vec.new())
+        println("{q.racks.len()}")
+    }
+    // ERROR: `q` freed `a`'s rack at the end of the `if` [E0328]
+    println("{a.fd}")
+}
+
+func pushed_into_a_local_vector() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    if tru() {
+        mut old = p.racks
+        p.racks = Vec.new()
+        mut w: Vec<Vec<Rack<Conn>>> = Vec.new()
+        w.push(old)
+        println("{w.len()}")
+    }
+    // ERROR: `w` freed `a`'s rack at the end of the `if` [E0328]
+    println("{a.fd}")
+}
