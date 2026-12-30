@@ -193,6 +193,10 @@ pub struct Resolver {
     stdlib_private: HashSet<SymbolId>,
     /// Symbols defined during stdlib_mode — imports may override these.
     stdlib_symbols: HashSet<SymbolId>,
+    /// What a program's `import <stdlib module>.<Type>` bound. Such a symbol
+    /// is a struct or enum like the program's own, so its kind can't say whose
+    /// type the name is (`import thread.Thread`).
+    stdlib_imports: HashSet<SymbolId>,
     /// The stdlib's own structs and enums by name, so `io.IoError` names the
     /// stdlib's even when the program declares an `IoError` of its own.
     stdlib_types: HashMap<String, SymbolId>,
@@ -286,6 +290,7 @@ impl Resolver {
             stdlib_mode: false,
             stdlib_private: HashSet::new(),
             stdlib_symbols: HashSet::new(),
+            stdlib_imports: HashSet::new(),
             stdlib_types: HashMap::new(),
             stdlib_module_symbols: HashMap::new(),
             module_builtin_types: HashMap::new(),
@@ -463,6 +468,18 @@ impl Resolver {
             self.stdlib_symbols.insert(sym_id);
         }
 
+    }
+
+    /// `name` is a struct or enum the program declares, not the stdlib's
+    /// type of that name. A program's own `Thread<T>` with a static `spawn`
+    /// was told "`Thread.spawn` takes a block" (#2936). `import thread.Thread`
+    /// binds a struct symbol too, so the stdlib's imports are ruled out by id.
+    fn names_program_type(&self, name: &str) -> bool {
+        self.scopes
+            .lookup(name)
+            .filter(|id| !self.stdlib_symbols.contains(id) && !self.stdlib_imports.contains(id))
+            .and_then(|id| self.symbols.get(id))
+            .is_some_and(|sym| matches!(sym.kind, SymbolKind::Struct { .. } | SymbolKind::Enum { .. }))
     }
 
     /// The name `spawn_with(name, …)` handed its task, for E0915's fix.
@@ -2263,6 +2280,8 @@ impl Resolver {
                         // program — the same leak as #780, one layer down.
                         if self.stdlib_mode {
                             self.stdlib_symbols.insert(sym_id);
+                        } else {
+                            self.stdlib_imports.insert(sym_id);
                         }
                         if let Err(e) = self.scopes.define(binding_name.clone(), sym_id, span) {
                             self.errors.push(e);
@@ -3499,7 +3518,8 @@ impl Resolver {
             }
             ExprKind::MethodCall { object, method, args, .. }
                 if (method == "spawn" || method == "spawn_with")
-                    && matches!(&object.kind, ExprKind::Ident(n) if n == "Thread" || n == "ThreadPool") =>
+                    && matches!(&object.kind, ExprKind::Ident(n)
+                        if (n == "Thread" || n == "ThreadPool") && !self.names_program_type(n)) =>
             {
                 let receiver = object.name().map(str::to_string);
                 self.errors.push(ResolveError {

@@ -1826,6 +1826,27 @@ impl TypeTable {
         self.stdlib_type_names.get(name).copied()
     }
 
+    /// Whether `name` is a type the program declares itself, in place of the
+    /// stdlib's or a compiler-provided one of that name.
+    pub fn program_declares(&self, name: &str) -> bool {
+        self.type_names.get(name).is_some_and(|id| self.stdlib_type(name) != Some(*id))
+    }
+
+    /// The name of the stdlib or compiler-provided generic `ty` instantiates:
+    /// `Some("Rack")` for a `Rack<Node>`, `None` for an instance of a
+    /// program's own `struct Rack<T>`. Asking `type_name(base) == "Rack"`
+    /// took the program's type for the stdlib's (#2872).
+    pub fn builtin_generic_name(&self, ty: &Type) -> Option<String> {
+        match ty {
+            Type::Generic { base, .. } => {
+                let name = self.type_name(*base);
+                (self.stdlib_type(&name) == Some(*base) || !self.program_declares(&name)).then_some(name)
+            }
+            Type::UnresolvedGeneric { name, .. } => (!self.program_declares(name)).then(|| name.clone()),
+            _ => None,
+        }
+    }
+
     pub fn stdlib_interface_ident(&self, name: &str) -> InterfaceIdent {
         self.stdlib_type_names
             .get(name)
@@ -3211,11 +3232,7 @@ impl TypeTable {
         if self.is_directly_resource(ty) || ty.heap_payload().is_some() {
             return true;
         }
-        match ty {
-            Type::Generic { base, .. } => Self::is_obligation_container(&self.type_name(*base)),
-            Type::UnresolvedGeneric { name, .. } => Self::is_obligation_container(name),
-            _ => false,
-        }
+        self.is_obligation_container(ty)
     }
 
     /// ER42/L1: TypeId is transitively linear (carries a `@resource` directly
@@ -3339,9 +3356,7 @@ impl TypeTable {
         match ty {
             Type::Named(id) => self.is_transitive_resource_by_id(*id),
             Type::Generic { base, args } => {
-                let full = self.type_name(*base);
-                let name = full.as_str();
-                if Self::is_obligation_container(name) {
+                if self.is_obligation_container(ty) {
                     return self.container_holds_linear(args);
                 }
                 !self.is_nonlinear_wrapper(ty)
@@ -3349,14 +3364,13 @@ impl TypeTable {
                         || self.instance_slot_owes(*base, args))
             }
             Type::UnresolvedGeneric { name, args } => {
-                let base = name;
-                if Self::is_obligation_container(base) {
+                if self.is_obligation_container(ty) {
                     return self.container_holds_linear(args);
                 }
                 !self.is_nonlinear_wrapper(ty)
                     && self
                         .type_names
-                        .get(base)
+                        .get(name)
                         .is_some_and(|&id| self.is_transitive_resource_by_id(id))
             }
             Type::UnresolvedNamed(name) => {
@@ -3963,11 +3977,11 @@ impl TypeTable {
                 }
             }
             Type::Generic { base, args } => {
-                generic(self.type_name(*base).as_str(), args, seen, out, known);
+                generic(self.builtin_generic_name(ty).as_deref().unwrap_or(""), args, seen, out, known);
                 self.def_rack_nodes(*base, seen, out, known);
             }
             Type::UnresolvedGeneric { name, args } => {
-                generic(name, args, seen, out, known);
+                generic(self.builtin_generic_name(ty).as_deref().unwrap_or(""), args, seen, out, known);
                 if let Some(&id) = self.type_names.get(name) {
                     self.def_rack_nodes(id, seen, out, known);
                 }
@@ -4022,11 +4036,7 @@ impl TypeTable {
 
     /// Is this a `Rack` itself, rather than something holding one?
     pub fn is_rack(&self, ty: &Type) -> bool {
-        match ty {
-            Type::Generic { base, .. } => self.type_name(*base) == "Rack",
-            Type::UnresolvedGeneric { name, .. } => name == "Rack",
-            _ => false,
-        }
+        self.builtin_generic_name(ty).as_deref() == Some("Rack")
     }
 
     /// Whether a value of this type is or holds a `Local` box or a `@local`
@@ -4352,8 +4362,8 @@ impl TypeTable {
     /// emptied by `pop`, `remove` and a rack's `take`, which hand the element
     /// back, and only the `none` answer from `pop` proves it empty (the
     /// ownership pass reads that).
-    pub fn is_obligation_container(name: &str) -> bool {
-        matches!(name, "Vec" | "Map" | "Rack")
+    pub fn is_obligation_container(&self, ty: &Type) -> bool {
+        matches!(self.builtin_generic_name(ty).as_deref(), Some("Vec" | "Map" | "Rack"))
     }
 
     fn container_holds_linear(&self, args: &[GenericArg]) -> bool {
