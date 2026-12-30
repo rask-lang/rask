@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A map key that holds a link inside it, such as a tuple, names its node
+// the way a bare link key does: deleting the node drops the entry (#3043).
+import memory.{Rack, Link}
+
+struct Kid { y: i64 }
+
+struct Ent {
+    x: i64
+    seen: Map<(Link<Ent>, i64), i64>
+}
+
+func main() {}
+
+test "tuple key holding links" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    let c = r.insert(Kid(y: 3))
+    mut m: Map<(Link<Kid>, Link<Kid>), i64> = Map.new()
+    m.insert((a, b), 1)
+    m.insert((a, c), 2)
+    r.delete(b)
+    assert m.len() == 1
+    assert m.contains((a, c))
+    r.delete(a)
+    assert m.len() == 0
+}
+
+test "tuple key removed before the delete" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut m: Map<(Link<Kid>, i64), i64> = Map.new()
+    m.insert((a, 1), 1)
+    m.insert((b, 2), 2)
+    m.remove((a, 1))
+    r.delete(a)
+    assert m.len() == 1
+    r.delete(b)
+    assert m.len() == 0
+}
+
+// The copy closes the holes, so a node's slot can differ from the original's
+// and a tuple key re-pointed at the copy hashes elsewhere.
+test "a snapshot of a rack with holes re-points tuple keys" {
+    mut r: Rack<Ent> = Rack.new()
+    let g1 = r.insert(Ent(x: 1, seen: Map.new()))
+    let g2 = r.insert(Ent(x: 2, seen: Map.new()))
+    let a = r.insert(Ent(x: 10, seen: Map.new()))
+    let b = r.insert(Ent(x: 20, seen: Map.new()))
+    r.delete(g1)
+    r.delete(g2)
+    a.seen.insert((b, 1), 7)
+    a.seen.insert((a, 2), 8)
+    let copy = r.snapshot()
+    let a2 = try copy.corresponding(a)
+    let b2 = try copy.corresponding(b)
+    assert a2.seen.get((b2, 1)) == 7
+    assert a2.seen.get((a2, 2)) == 8
+    r.delete(b)
+    assert a.seen.len() == 1
+    assert a2.seen.len() == 2
+}

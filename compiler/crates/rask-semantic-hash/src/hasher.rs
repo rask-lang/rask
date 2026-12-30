@@ -575,10 +575,10 @@ impl Hasher {
                 self.hash_expr(iter);
                 self.hash_stmts(body);
             }
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 self.feed_tag(33);
                 self.hash_stmts(body);
-                if let Some((param, handler)) = else_handler {
+                if let Some((param, handler)) = catch_handler {
                     self.feed_bool(true);
                     self.feed_var(param);
                     self.hash_stmts(handler);

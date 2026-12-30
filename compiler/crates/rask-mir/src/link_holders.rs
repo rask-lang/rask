@@ -80,7 +80,7 @@ fn forget_in(func: &mut MirFunction, target: rask_ast::Target) {
     // wherever no unwind glue reads the zeroes.
     let sizes: Vec<(LocalId, u32)> = holders
         .iter()
-        .filter_map(|id| func.locals.iter().find(|l| l.id == *id).map(|l| (*id, rask_layout::size_of(&l.ty, target))))
+        .filter_map(|id| func.locals.get(*id).map(|l| (*id, rask_layout::size_of(&l.ty, target))))
         .collect();
     let mut zeroes = Vec::new();
     for (local, size) in sizes {

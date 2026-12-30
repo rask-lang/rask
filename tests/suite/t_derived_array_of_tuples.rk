@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct whose field is an array of tuples derives eq, hash and clone.
+//
+// The derived method goes through the array's generic body, which calls
+// `hash` (or `eq`, `clone`) on each tuple through its bound. Nothing had
+// asked for the tuple's own functions, so lowering `Vec_hash` at the tuple
+// stopped with an unresolved receiver (#2879).
+
+struct Holder {
+    grid: [(string, i64); 2]
+}
+
+func holder(a: i64) -> Holder {
+    return Holder(grid: [("x", 2), ("y", a)])
+}
+
+test "array-of-tuple field hashes" {
+    mut m = Map<Holder, i64>.new()
+    m.insert(holder(3), 1)
+    m.insert(holder(4), 2)
+    m.insert(holder(3), 5)
+    assert m.len() == 2
+    assert m.get(holder(3)) == 5
+}
+
+test "array-of-tuple field compares" {
+    assert holder(3) == holder(3)
+    assert holder(3) != holder(4)
+}
+
+test "array-of-tuple field clones" {
+    let h = holder(7)
+    let c = h.clone()
+    assert c.grid[1].1 == 7
+    assert c == h
+}

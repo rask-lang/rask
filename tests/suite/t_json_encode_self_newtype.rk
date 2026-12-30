@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `json.encode` on a newtype that holds itself, at any depth.
+//
+// Native expanded the encoding inline, newtype into what it wraps into the
+// newtype again, so `type Tree = Vec<Tree>` overflowed the compiler's stack
+// (#3064).
+
+import json
+
+type Tree = Vec<Tree>
+
+type Forest<T> = Vec<Forest<T>>
+
+struct Labelled {
+    name: string
+    kids: Tree
+}
+
+func deep(n: i64) -> Tree {
+    mut t = Tree([])
+    for _ in 0..n {
+        t = Tree([t])
+    }
+    return t
+}
+
+test "a newtype that holds itself" {
+    assert json.encode(Tree([Tree([]), Tree([Tree([])])])) == "[[],[[]]]"
+}
+
+test "a generic newtype that holds itself" {
+    let f: Forest<i64> = Forest([Forest([])])
+    assert json.encode(f) == "[[]]"
+}
+
+test "a self-holding newtype in a field" {
+    let l = Labelled(name: "a", kids: Tree([Tree([])]))
+    assert json.encode(l) == "\{\"name\":\"a\",\"kids\":[[]]\}"
+}
+
+test "a self-holding newtype in a Vec" {
+    assert json.encode([deep(2), Tree([])]) == "[[[[]]],[]]"
+}
