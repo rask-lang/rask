@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // A vector moved into a name local to one branch is freed when that branch
 // ends, even if the other branch moved the vector somewhere else (#3055).
-// Only a move that may run before the scope end takes the vector away.
+// The vector is still there when some path reaches the free without
+// passing a move: a move on another path doesn't save it.
 import memory.Rack
 
 struct Conn { fd: i64 }
@@ -44,7 +45,65 @@ func through_a_reused_variable() {
     println("{a.fd} {outer.len()}")
 }
 
+func moved_on_one_branch_freed_after_the_join() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    if cond() {
+        outer.push(v)
+        v = Vec.new()
+    }
+    if true {
+        let t = v
+        println("{t.len()}")
+    }
+    // ERROR: when `cond()` was false, `t`'s scope end freed `r` [E0328]
+    println("{a.fd} {outer.len()}")
+}
+
+func discarded_after_a_move_on_one_branch() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    if cond() {
+        outer.push(v)
+        v = Vec.new()
+    }
+    discard v
+    // ERROR: when `cond()` was false, `discard v` freed `r` [E0328]
+    println("{a.fd} {outer.len()}")
+}
+
+func freed_on_an_earlier_iteration_than_the_move() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 5))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    mut i = 0
+    while i < 2 {
+        if i == 0 {
+            let t = v
+            println("{t.len()}")
+            v = Vec.new()
+        } else {
+            outer.push(v)
+            v = Vec.new()
+        }
+        i += 1
+    }
+    // ERROR: the first iteration freed `r` before the second could move it [E0328]
+    println("{a.fd} {outer.len()}")
+}
+
 func main() {
     moved_away_on_the_other_branch()
     through_a_reused_variable()
+    moved_on_one_branch_freed_after_the_join()
+    discarded_after_a_move_on_one_branch()
+    freed_on_an_earlier_iteration_than_the_move()
 }

@@ -225,8 +225,6 @@ pub(super) struct Links<'f> {
     /// Locals holding another's address (`_35 = &a`), by the address: a
     /// call handed it may write a value over that local.
     lent: HashMap<LocalId, LocalId>,
-    /// By block index: the blocks control may reach after leaving it.
-    after: Vec<HashSet<crate::BlockId>>,
 }
 
 /// Links something else may have written a value over: one lent to a call
@@ -391,12 +389,7 @@ impl<'f> Links<'f> {
                 _ => None,
             })
             .collect();
-        let after = frame.func
-            .blocks
-            .iter()
-            .map(|b| crate::analysis::cfg::successors(&b.terminator).into_iter().flat_map(|s| crate::analysis::cfg::reachable_from(frame.func, s)).collect())
-            .collect();
-        let mut links = Links { frame, modes, edges, placed, found, kept_in: HashMap::new(), kept_at: Vec::new(), capture_writes, rewritten_in: Vec::new(), lent, after };
+        let mut links = Links { frame, modes, edges, placed, found, kept_in: HashMap::new(), kept_at: Vec::new(), capture_writes, rewritten_in: Vec::new(), lent };
         links.rewritten_in = links.rewritten_entries();
         let mut kept_at = Vec::new();
         let stmts = frame.func.blocks.iter().enumerate().flat_map(|(bi, b)| b.statements.iter().enumerate().map(move |(si, s)| ((bi, si), s)));
@@ -729,18 +722,11 @@ impl<'f> Links<'f> {
         self.stays(rack, false, None)
     }
 
-    /// Like `stays_home`, but only the uses that may run before the
-    /// statement at `at` count: is the rack still this body's there? A
-    /// scope end on one branch frees a vector the other branch moved away
-    /// (#3055).
+    /// Like `stays_home`, but asked at the statement at `at`: is the rack
+    /// still this body's there on some path? A scope end on one branch
+    /// frees a vector the other branch moved away (#3055).
     pub(super) fn stays_home_at(&self, rack: LocalId, at: (usize, usize)) -> bool {
         self.stays(rack, false, Some(at))
-    }
-
-    /// May the statement at `p` (`statements.len()` for the terminator)
-    /// run before the one at `at`, on some path?
-    fn runs_before(&self, p: (usize, usize), at: (usize, usize)) -> bool {
-        (p.0 == at.0 && p.1 < at.1) || self.after[p.0].contains(&self.frame.func.blocks[at.0].id)
     }
 
     /// Like `stays_home`, but moving the whole value on (`w = v`,
@@ -827,11 +813,39 @@ impl<'f> Links<'f> {
             }
             _ => false,
         };
-        let counts = |p: (usize, usize)| before.is_none_or(|at| self.runs_before(p, at));
-        func.blocks.iter().enumerate().all(|(bi, b)| {
-            b.statements.iter().enumerate().all(|(si, s)| !counts((bi, si)) || stmt_ok(s) || !uses::stmt_uses(s).into_iter().any(ours))
-                && (!counts((bi, b.statements.len())) || !uses::terminator_uses(&b.terminator).into_iter().any(ours))
-        })
+        // Per block, the first statement (`statements.len()` for the
+        // terminator) that may send the rack away.
+        let first_away: Vec<Option<usize>> = func
+            .blocks
+            .iter()
+            .map(|b| {
+                b.statements
+                    .iter()
+                    .position(|s| !stmt_ok(s) && uses::stmt_uses(s).into_iter().any(ours))
+                    .or_else(|| uses::terminator_uses(&b.terminator).into_iter().any(ours).then_some(b.statements.len()))
+            })
+            .collect();
+        let Some(at) = before else {
+            return first_away.iter().all(Option::is_none);
+        };
+        // Still here at `at` when some path from the entry gets there
+        // without passing a statement that sends it away. A move on one
+        // branch doesn't save the free on the other (#3055).
+        let index: HashMap<crate::BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+        let mut seen = vec![false; func.blocks.len()];
+        let mut work: Vec<usize> = index.get(&func.entry_block).copied().into_iter().collect();
+        while let Some(bi) = work.pop() {
+            if std::mem::replace(&mut seen[bi], true) {
+                continue;
+            }
+            if bi == at.0 && first_away[bi].is_none_or(|k| k >= at.1) {
+                return true;
+            }
+            if first_away[bi].is_none() {
+                work.extend(crate::analysis::cfg::successors(&func.blocks[bi].terminator).iter().filter_map(|s| index.get(s)));
+            }
+        }
+        false
     }
 
     /// Is `l` never read, only released (`scope_end`, `discard`)?
