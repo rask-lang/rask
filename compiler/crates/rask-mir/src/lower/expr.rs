@@ -4232,6 +4232,14 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// `w.h`, `a.b.c`: fields straight off a name.
+    fn field_path_of_name(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Field { object, .. } => matches!(object.kind, ExprKind::Ident(_)) || Self::field_path_of_name(object),
+            _ => false,
+        }
+    }
+
     /// A field or element path as written, for messages: `p.a`, `v[i].c`.
     pub(super) fn place_text(expr: &Expr) -> String {
         match &expr.kind {
@@ -4312,7 +4320,15 @@ impl<'a> MirLowerer<'a> {
                 }
                 // `(*hb).v` reads the storage of the block `hb` owns
                 // (mem.heap/HP3): a view of `hb`, which can't lose it.
-                ExprKind::Unary { op: UnaryOp::Deref, operand } if operand.name().is_some_and(|n| matches!(self.locals.get(n), Some((_, MirType::Heap(_))))) => {
+                // `(*w.h).v` is one of `w`, through its field `h`. Not a
+                // box reached through another box (`(*(*h).a).y`): the
+                // checker places a part by one block, so that view would
+                // sit on the outer block's bytes.
+                ExprKind::Unary { op: UnaryOp::Deref, operand }
+                    if operand.name().is_some_and(|n| matches!(self.locals.get(n), Some((_, MirType::Heap(_)))))
+                        || (Self::field_path_of_name(operand)
+                            && matches!(self.ctx.lookup_node_type(operand.id), Some(MirType::Heap(_)))) =>
+                {
                     forced = true;
                     base = operand;
                 }

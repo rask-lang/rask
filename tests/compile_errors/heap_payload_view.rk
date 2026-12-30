@@ -142,6 +142,61 @@ func resource_variant_closed_through_view() {
     }
 }
 
+// A callee handed the box to `mutate` can write its payload, and a box in
+// a field is viewed and written as one in a variable is.
+struct Two { v: Vec<i64>, w: Vec<i64> }
+struct Wrap { k: i64, h: Heap<Two> }
+
+func fill_w(mutate h: Heap<Two>) {
+    (*h).w = Vec.new()
+}
+
+func fill_v(mutate h: Heap<Two>) {
+    (*h).v = Vec.new()
+}
+
+func refill(mutate h: Heap<Two>) {
+    *h = Two(v: Vec.new(), w: Vec.new())
+}
+
+func two() -> Two {
+    return Two(v: Vec.new(), w: Vec.new())
+}
+
+func written_by_callee() {
+    mut hb = Heap(two())
+    ensure drop(hb)
+    let view = (*hb).v
+    fill_w(mutate hb)
+    fill_v(mutate hb)                   // ERROR: `fill_v` writes `(*hb).v` [E0958]
+    println("{view.len()}")
+}
+
+func refilled_by_callee() {
+    mut hb = Heap(two())
+    ensure drop(hb)
+    let view = (*hb).w
+    refill(mutate hb)                   // ERROR: the whole payload goes [E0958]
+    println("{view.len()}")
+}
+
+func box_in_field_written() {
+    mut w = Wrap(k: 0, h: Heap(two()))
+    ensure drop(w)
+    let view = (*w.h).v
+    fill_w(mutate w.h)
+    (*w.h).v = Vec.new()                // ERROR: payload written under the view [E0958]
+    println("{view.len()}")
+}
+
+func box_in_field_replaced() {
+    mut w = Wrap(k: 0, h: Heap(two()))
+    ensure drop(w)
+    let view = (*w.h).v
+    w.h = Heap(two())                   // ERROR: the old box goes with what `view` reads [E0958]
+    println("{view.len()}")
+}
+
 // A field away from the payload's first byte is just as gone (#2784).
 func field_read_after_move_out() {
     mut hb = make()
@@ -155,6 +210,10 @@ func main() {
     resource_closed_through_view()
     resource_field_closed_through_view()
     resource_variant_closed_through_view()
+    written_by_callee()
+    refilled_by_callee()
+    box_in_field_written()
+    box_in_field_replaced()
     inner_box_dropped_twice()
     moved_beside_its_box()
     dropped_under_view()

@@ -565,6 +565,21 @@ impl<'a> Frame<'a> {
                         if let Some(p) = frame.place_of_rvalue(rvalue, named(*dst) && !func.views.contains_key(dst)) {
                             frame.places.insert(*dst, p);
                         }
+                        // `_b = *a` with `a` the address of a box (`mutate
+                        // h: Heap<T>`, or `&w.h` for `(*w.h).v = …`) loads
+                        // the box pointer: `_b` is the word at `a`, and what
+                        // goes through it is that box's block. Without a
+                        // place, those writes reached no view of the block.
+                        // A box inside a box would need a second block
+                        // coordinate, which `Region` doesn't have.
+                        if let MirRValue::Deref(MirOperand::Local(s)) = rvalue {
+                            if matches!(func.local_ty(*dst), Some(MirType::Heap(_) | MirType::Ptr)) && matches!(frame.ty_of(*s), Some(MirType::Ptr)) {
+                                let p = frame.past(*s, frame.place(*s));
+                                if p.block.is_none() && !frame.places.contains_key(dst) {
+                                    frame.places.insert(*dst, Place { len: 8, loaded: true, ..p });
+                                }
+                            }
+                        }
                         if matches!(rvalue, MirRValue::Field { .. }) {
                             field_reads.insert(*dst);
                         }
