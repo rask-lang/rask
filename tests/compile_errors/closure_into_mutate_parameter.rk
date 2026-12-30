@@ -28,6 +28,36 @@ func keep_second(f: func() -> i64, mutate v: Vec<func() -> i64>) {
     put_last(|| f(), mutate v)
 }
 
+// A clone points wherever `f` points, maybe at the caller's locals (CV2).
+func keep_clone(f: func() -> i64, mutate v: Vec<func() -> i64>) {
+    // ERROR: E0862 — a clone of the lent `f` outlives the call
+    v.push(f.clone())
+}
+
+struct Holder { cb: func() -> i64 }
+
+func clone_into_field(f: func() -> i64, mutate h: Holder) {
+    // ERROR: E0862 — the same, stored in a field of the caller's struct
+    h.cb = f.clone()
+}
+
+func clone_through_take(f: func() -> i64, mutate v: Vec<func() -> i64>) {
+    // ERROR: E0862 — the same, handed to a `take` that stores it
+    put_last(f.clone(), mutate v)
+}
+
+// A clone used inside the call, or handed back to the caller, is fine:
+// the caller limits what comes back to the closure it lent (SL4).
+func clone_locally(f: func() -> i64) -> i64 {
+    mut mine: Vec<func() -> i64> = Vec.new()
+    mine.push(f.clone())
+    return mine[0]()
+}
+
+func clone_back(f: func() -> i64) -> func() -> i64 {
+    return f.clone()
+}
+
 // These compile: the closure carries what it captured.
 func keep_taken(take f: func() -> i64, mutate v: Vec<func() -> i64>) {
     let n = 4
@@ -42,5 +72,12 @@ func main() {
     keep_taken(|| 3, mutate v)
     mut g: func() -> i64 = || 0
     assign(|| 2, mutate g)
-    println("{v[0]()} {g()}")
+    keep_clone(|| 3, mutate v)
+    mut h = Holder(cb: || 1)
+    clone_into_field(|| 2, mutate h)
+    clone_through_take(|| 3, mutate v)
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    println("{clone_locally(|| w.len().to<i64>()!)}")
+    let back = clone_back(|| w.len().to<i64>()!)
+    println("{v[0]()} {g()} {(h.cb)()} {back()}")
 }

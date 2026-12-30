@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use rask_ast::ty::ParamMode;
 
 use super::Frame;
+use crate::check::error::Limiter;
 use crate::check::{keeps_arg, Finding, Modes};
 use crate::{LocalId, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind, MirType};
 
@@ -214,6 +215,15 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             .collect()
     };
 
+    let lent_param = |l: LocalId| {
+        !captured.contains(&l)
+            && func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) != Some(&ParamMode::Take))
+    };
+    let limiter = |l: LocalId| match () {
+        _ if !lent_param(l) => Limiter::Own,
+        _ if ty_of(l).and_then(can_hold) == Some(false) => Limiter::LentClosure,
+        _ => Limiter::Lent,
+    };
     let lent_out = |l: LocalId| {
         !captured.contains(&l)
             && func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Mutate))
@@ -230,6 +240,14 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         let mut s: BTreeSet<Limit> = held(l).collect();
         if let Some(r) = root(l).filter(|r| *r != l) {
             s.extend(held(r));
+        }
+        // A closure read from a lent parameter may point into the caller's
+        // frame, and a clone of it points there too (mem.closures/CV2), so
+        // it is limited to the parameter: the call.
+        if ty_of(l).and_then(can_hold) == Some(false) {
+            if let Some(r) = root(l).filter(|r| lent_param(*r)) {
+                s.insert((r, false, None, WHOLE));
+            }
         }
         s
     };
@@ -575,6 +593,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                         found.push(Finding::OutlivesLimit {
                             value: named_as.and_then(|r| frame.name_of(r)),
                             limit: frame.name_of(limit).unwrap_or_default(),
+                            limiter: limiter(limit),
                             into: frame.name_of(target),
                             caller: lent && !link,
                             link,
@@ -602,6 +621,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             found.push(Finding::OutlivesLimit {
                 value: value.and_then(|r| frame.name_of(r)),
                 limit: frame.name_of(limit).unwrap_or_default(),
+                limiter: limiter(limit),
                 into: None,
                 caller: false,
                 link,

@@ -428,6 +428,7 @@ pub enum Finding {
     OutlivesLimit {
         value: Option<String>,
         limit: String,
+        limiter: error::Limiter,
         into: Option<String>,
         caller: bool,
         link: bool,
