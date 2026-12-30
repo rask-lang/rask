@@ -911,6 +911,11 @@ impl TypeChecker {
     /// Validate E5 rules for a top-level expression statement.
     /// Called from check_stmt after type inference.
     pub(super) fn check_bare_sync_access(&mut self, expr: &Expr) {
+        // A method call's result type is settled by the solver. Unsolved,
+        // `w.read().inner` had no type yet, so its own `.read()` wasn't
+        // counted, and `{lw.read().inner.read().a} {r.read().a}` passed with
+        // two locks once a `Local` read stopped counting (#2890).
+        self.solve_constraints();
         // Rule 1: Bare sync access at statement level
         if let Some((ty_name, method, span)) = self.is_sync_access(expr) {
             self.errors.push(TypeError::BareSyncAccess {
