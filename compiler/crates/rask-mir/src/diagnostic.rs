@@ -405,7 +405,13 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 });
                 // `*hb.clone()` clones the box, not what it holds.
                 let copy = if path.starts_with('*') { format!("({path}).clone()") } else { format!("{path}.clone()") };
-                let fix = kept_fix.unwrap_or_else(|| match bound {
+                // A `Heap` payload leaves its box by a move, and a resource
+                // has no clone: `mut c = *hc` is the way out either way.
+                let heap_fix = (matches!(kept, Some(KeptWhole::Heap)) && *path == format!("*{root}")).then(|| {
+                    let name = bound.as_ref().map(|(n, _)| n.as_str()).filter(|n| *n != path.as_str()).unwrap_or("x");
+                    format!("move it out of the box: `mut {name} = {path}`")
+                });
+                let fix = kept_fix.or(heap_fix).unwrap_or_else(|| match bound {
                     Some((name, _)) if name == path => format!("hand on a copy: `{name}.clone()`"),
                     Some((name, _)) => format!("bind a separate value: `let {name} = {copy}`"),
                     None => match into {

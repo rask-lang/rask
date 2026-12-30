@@ -4097,10 +4097,11 @@ impl<'a> MirLowerer<'a> {
         if named.is_none() && !matches!(base.kind, ExprKind::Index { .. }) {
             return self.lower_expr(expr);
         }
-        // A payload the box's release would lose (`@resource`) isn't lent:
-        // it can only leave the box by a move.
-        let defs = &self.ctx.type_defs;
-        if self.ctx.is_copy(&ty) || (defs.is_linear_value(&ty) && defs.release_loses(&ty)) {
+        // A `@resource` payload is lent like any other: `let c = *hc` reads
+        // it in place, and only a move (`mut c = *hc`) takes it out. Handed
+        // to plain lowering, `*hc` stood for the box itself, so `c.close()`
+        // consumed the box and leaked its block (#2782).
+        if self.ctx.is_copy(&ty) {
             return self.lower_expr(expr);
         }
         let (block, block_ty) = self.lower_expr(operand)?;

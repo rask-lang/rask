@@ -7,6 +7,15 @@ import memory.Heap
 
 struct Big { v: Vec<i64>, n: i64 }
 
+@resource
+struct Conn { id: i64 }
+
+extend Conn {
+    public func close(take self) -> i64 {
+        return self.id
+    }
+}
+
 struct Step { label: string, next: Heap<Step>? }
 struct Steps { a: Step, b: Step }
 
@@ -101,7 +110,17 @@ func inner_box_dropped_twice() {
     drop(hi)                            // ERROR: `ho` still holds `hi` [E0909]
 }
 
+// A resource payload is lent too: `let c = *hc` read the box itself, so
+// `c.close()` consumed the box and leaked its block (#2782).
+func resource_closed_through_view() {
+    let hc = Heap(Conn(id: 1))
+    ensure drop(hc)
+    let c = *hc
+    println("{c.close()}")              // ERROR: `hc` still holds the resource [E0909]
+}
+
 func main() {
+    resource_closed_through_view()
     inner_box_dropped_twice()
     moved_beside_its_box()
     dropped_under_view()
