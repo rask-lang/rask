@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A vector of links stored straight into another container, never bound to a
+// name, still loses a link when its node is deleted (#3042).
+import memory.{Rack, Link}
+
+struct Kid { y: i64 }
+
+func main() {}
+
+func pair(a: Link<Kid>, b: Link<Kid>) -> Vec<Link<Kid>> {
+    return [a, b].to_vec()
+}
+
+test "to_vec value inserted into a map" {
+    mut r: Rack<Kid> = Rack.new()
+    let b = r.insert(Kid(y: 2))
+    let c = r.insert(Kid(y: 3))
+    mut m: Map<i64, Vec<Link<Kid>>> = Map.new()
+    m.insert(1, [b, c].to_vec())
+    r.delete(c)
+    assert (try m.get(1)).len() == 1
+}
+
+test "to_vec value pushed into a vector" {
+    mut r: Rack<Kid> = Rack.new()
+    let b = r.insert(Kid(y: 2))
+    let c = r.insert(Kid(y: 3))
+    mut v: Vec<Vec<Link<Kid>>> = Vec.new()
+    v.push([b, c].to_vec())
+    r.delete(b)
+    assert v[0].len() == 1
+    assert v[0][0].y == 3
+}
+
+test "function result inserted into a map" {
+    mut r: Rack<Kid> = Rack.new()
+    let b = r.insert(Kid(y: 2))
+    let c = r.insert(Kid(y: 3))
+    mut m: Map<i64, Vec<Link<Kid>>> = Map.new()
+    m.insert(7, pair(b, c))
+    r.delete(b)
+    r.delete(c)
+    assert (try m.get(7)).len() == 0
+}

@@ -9158,6 +9158,19 @@ impl<'a> MirLowerer<'a> {
 
         let result_local = self.builder.alloc_temp(ret_ty.clone());
         let container_edge = program.is_none().then(|| self.container_edge_call(&final_name, &final_args)).flatten();
+        // A container of links stored whole — `m.insert(1, [b, c].to_vec())`,
+        // `v.push(w.filter(…))` — carries edges nothing recorded, since it was
+        // never bound to a name (#3042). Recorded before the call: the records
+        // name the container itself, which the store hands over unchanged.
+        if program.is_none() {
+            if let Some((func, value)) = self.stored_container_registration(&final_name, &final_args, args) {
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: None,
+                    func: FunctionRef::runtime(func.to_string()),
+                    args: vec![value],
+                }));
+            }
+        }
         let mut func = self.ctx.call_ref(callee_of(&final_name)).with_abi(abi);
         func.shape = shape.or(func.shape);
         // A method the compiler provides for every type (`clone`, `hash`, `eq`,
@@ -9381,6 +9394,31 @@ impl<'a> MirLowerer<'a> {
             _ => false,
         };
         is_link.then(|| (func, vec![container.clone(), value.clone()]))
+    }
+
+    /// What records the edges inside a container stored whole into another
+    /// one: the stored argument of a `push`/`insert`-like method, when its type
+    /// is a container that holds links.
+    fn stored_container_registration(
+        &self,
+        name: &str,
+        final_args: &[MirOperand],
+        args: &[CallArg],
+    ) -> Option<(&'static str, MirOperand)> {
+        let MirOperand::Local(container_id) = final_args.first()? else { return None };
+        if !matches!(self.builder.local_type(*container_id)?, MirType::Container(_)) {
+            return None;
+        }
+        let declared = rask_stdlib::mir_metadata::lookup(name)?;
+        if !declared.takes_self {
+            return None;
+        }
+        let stored = declared.extended_type_params.checked_sub(1)?;
+        let (param_index, _) = declared.slot_params().find(|&(_, t)| t == stored)?;
+        let value = final_args.get(param_index + 1)?;
+        let ty = self.ctx.lookup_raw_type(args.get(param_index)?.expr.id)?.into_owned();
+        let func = self.ctx.container_link_registration(&ty)?;
+        Some((func, value.clone()))
     }
 
     /// `Enum.from_value(n)` on a fieldless enum → `Enum?`.
