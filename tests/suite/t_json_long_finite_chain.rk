@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// json through 70 different generic structs, each holding a `Vec` of the
+// next. The chain is long but finite, so it encodes and decodes.
+//
+// The check that stops json on a type that grows at every level counted
+// every generic on the way, `Vec` included, and refused this with E0927
+// (#3121 review).
+
+import json
+
+struct G0<T> {
+    v: T
+    next: Vec<G1<T>>
+}
+
+struct G1<T> {
+    v: T
+    next: Vec<G2<T>>
+}
+
+struct G2<T> {
+    v: T
+    next: Vec<G3<T>>
+}
+
+struct G3<T> {
+    v: T
+    next: Vec<G4<T>>
+}
+
+struct G4<T> {
+    v: T
+    next: Vec<G5<T>>
+}
+
+struct G5<T> {
+    v: T
+    next: Vec<G6<T>>
+}
+
+struct G6<T> {
+    v: T
+    next: Vec<G7<T>>
+}
+
+struct G7<T> {
+    v: T
+    next: Vec<G8<T>>
+}
+
+struct G8<T> {
+    v: T
+    next: Vec<G9<T>>
+}
+
+struct G9<T> {
+    v: T
+    next: Vec<G10<T>>
+}
+
+struct G10<T> {
+    v: T
+    next: Vec<G11<T>>
+}
+
+struct G11<T> {
+    v: T
+    next: Vec<G12<T>>
+}
+
+struct G12<T> {
+    v: T
+    next: Vec<G13<T>>
+}
+
+struct G13<T> {
+    v: T
+    next: Vec<G14<T>>
+}
+
+struct G14<T> {
+    v: T
+    next: Vec<G15<T>>
+}
+
+struct G15<T> {
+    v: T
+    next: Vec<G16<T>>
+}
+
+struct G16<T> {
+    v: T
+    next: Vec<G17<T>>
+}
+
+struct G17<T> {
+    v: T
+    next: Vec<G18<T>>
+}
+
+struct G18<T> {
+    v: T
+    next: Vec<G19<T>>
+}
+
+struct G19<T> {
+    v: T
+    next: Vec<G20<T>>
+}
+
+struct G20<T> {
+    v: T
+    next: Vec<G21<T>>
+}
+
+struct G21<T> {
+    v: T
+    next: Vec<G22<T>>
+}
+
+struct G22<T> {
+    v: T
+    next: Vec<G23<T>>
+}
+
+struct G23<T> {
+    v: T
+    next: Vec<G24<T>>
+}
+
+struct G24<T> {
+    v: T
+    next: Vec<G25<T>>
+}
+
+struct G25<T> {
+    v: T
+    next: Vec<G26<T>>
+}
+
+struct G26<T> {
+    v: T
+    next: Vec<G27<T>>
+}
+
+struct G27<T> {
+    v: T
+    next: Vec<G28<T>>
+}
+
+struct G28<T> {
+    v: T
+    next: Vec<G29<T>>
+}
+
+struct G29<T> {
+    v: T
+    next: Vec<G30<T>>
+}
+
+struct G30<T> {
+    v: T
+    next: Vec<G31<T>>
+}
+
+struct G31<T> {
+    v: T
+    next: Vec<G32<T>>
+}
+
+struct G32<T> {
+    v: T
+    next: Vec<G33<T>>
+}
+
+struct G33<T> {
+    v: T
+    next: Vec<G34<T>>
+}
+
+struct G34<T> {
+    v: T
+    next: Vec<G35<T>>
+}
+
+struct G35<T> {
+    v: T
+    next: Vec<G36<T>>
+}
+
+struct G36<T> {
+    v: T
+    next: Vec<G37<T>>
+}
+
+struct G37<T> {
+    v: T
+    next: Vec<G38<T>>
+}
+
+struct G38<T> {
+    v: T
+    next: Vec<G39<T>>
+}
+
+struct G39<T> {
+    v: T
+    next: Vec<G40<T>>
+}
+
+struct G40<T> {
+    v: T
+    next: Vec<G41<T>>
+}
+
+struct G41<T> {
+    v: T
+    next: Vec<G42<T>>
+}
+
+struct G42<T> {
+    v: T
+    next: Vec<G43<T>>
+}
+
+struct G43<T> {
+    v: T
+    next: Vec<G44<T>>
+}
+
+struct G44<T> {
+    v: T
+    next: Vec<G45<T>>
+}
+
+struct G45<T> {
+    v: T
+    next: Vec<G46<T>>
+}
+
+struct G46<T> {
+    v: T
+    next: Vec<G47<T>>
+}
+
+struct G47<T> {
+    v: T
+    next: Vec<G48<T>>
+}
+
+struct G48<T> {
+    v: T
+    next: Vec<G49<T>>
+}
+
+struct G49<T> {
+    v: T
+    next: Vec<G50<T>>
+}
+
+struct G50<T> {
+    v: T
+    next: Vec<G51<T>>
+}
+
+struct G51<T> {
+    v: T
+    next: Vec<G52<T>>
+}
+
+struct G52<T> {
+    v: T
+    next: Vec<G53<T>>
+}
+
+struct G53<T> {
+    v: T
+    next: Vec<G54<T>>
+}
+
+struct G54<T> {
+    v: T
+    next: Vec<G55<T>>
+}
+
+struct G55<T> {
+    v: T
+    next: Vec<G56<T>>
+}
+
+struct G56<T> {
+    v: T
+    next: Vec<G57<T>>
+}
+
+struct G57<T> {
+    v: T
+    next: Vec<G58<T>>
+}
+
+struct G58<T> {
+    v: T
+    next: Vec<G59<T>>
+}
+
+struct G59<T> {
+    v: T
+    next: Vec<G60<T>>
+}
+
+struct G60<T> {
+    v: T
+    next: Vec<G61<T>>
+}
+
+struct G61<T> {
+    v: T
+    next: Vec<G62<T>>
+}
+
+struct G62<T> {
+    v: T
+    next: Vec<G63<T>>
+}
+
+struct G63<T> {
+    v: T
+    next: Vec<G64<T>>
+}
+
+struct G64<T> {
+    v: T
+    next: Vec<G65<T>>
+}
+
+struct G65<T> {
+    v: T
+    next: Vec<G66<T>>
+}
+
+struct G66<T> {
+    v: T
+    next: Vec<G67<T>>
+}
+
+struct G67<T> {
+    v: T
+    next: Vec<G68<T>>
+}
+
+struct G68<T> {
+    v: T
+    next: Vec<G69<T>>
+}
+
+struct G69<T> {
+    v: T
+}
+
+test "a long chain of different types is not a growing one" {
+    let s: G0<i64> = G0(v: 1, next: Vec.new())
+    let e = json.encode(s)
+    assert e == "\{\"v\":1,\"next\":[]\}"
+    let d = try json.decode<G0<i64>>(e)
+    assert d.v == 1
+}

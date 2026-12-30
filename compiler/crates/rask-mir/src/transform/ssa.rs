@@ -743,6 +743,8 @@ pub fn destruct(func: &mut MirFunction) {
 /// correct edge.
 fn split_critical_edges(func: &mut MirFunction) {
     let preds = cfg::predecessors(func);
+    // New blocks go at the end, so these positions stay put.
+    let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
 
     // Find critical edges: (src_block_idx, target_block_id).
     let mut splits: Vec<(usize, BlockId)> = Vec::new();
@@ -755,8 +757,7 @@ fn split_critical_edges(func: &mut MirFunction) {
             let pred_count = preds.get(&succ).map_or(0, |p| p.len());
             if pred_count > 1 {
                 // Check if the target block actually has phis — only split if needed.
-                let has_phis = func.blocks.iter()
-                    .find(|b| b.id == succ)
+                let has_phis = index.get(&succ).map(|&i| &func.blocks[i])
                     .map_or(false, |b| {
                         b.statements.first().map_or(false, |s| matches!(s.kind, MirStmtKind::Phi { .. }))
                     });
@@ -787,7 +788,7 @@ fn split_critical_edges(func: &mut MirFunction) {
         rewrite_terminator_target(&mut func.blocks[src_idx].terminator, target, new_id);
 
         // Update phi args in the target block to reference the new block instead of src.
-        if let Some(target_block) = func.blocks.iter_mut().find(|b| b.id == target) {
+        if let Some(target_block) = index.get(&target).map(|&i| &mut func.blocks[i]) {
             for stmt in &mut target_block.statements {
                 if let MirStmtKind::Phi { args, .. } = &mut stmt.kind {
                     for (pred, _) in args.iter_mut() {

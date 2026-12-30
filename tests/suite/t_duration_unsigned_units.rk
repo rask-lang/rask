@@ -32,3 +32,35 @@ test "scaling and differences stay unsigned" {
     assert half.as_millis() == 15
     assert (d - half).as_millis() == 15
 }
+
+// D4: the count is a u64 that wraps, so adding, subtracting and comparing
+// work across 2^63 instead of reading the top bit as a sign (#3103).
+test "adding past i64 max keeps counting" {
+    let max_i64: u64 = 9223372036854775807
+    let d = Duration.nanos(max_i64) + Duration.nanos(1)
+    assert d.as_nanos() == 9223372036854775808
+}
+
+test "a big span compares greater than a small one" {
+    let big = Duration.nanos(10000000000000000000)
+    let one = Duration.nanos(1)
+    assert big > one
+    assert one < big
+    assert big >= one
+}
+
+test "arithmetic wraps instead of trapping" {
+    let one = Duration.nanos(1)
+    let under = Duration.nanos(0) - one
+    assert under.as_nanos() == 18446744073709551615
+    assert under > one
+    assert (under + one).as_nanos() == 0
+}
+
+test "scaling and dividing a big span stay unsigned" {
+    let big = Duration.nanos(10000000000000000000)
+    assert (big / 2).as_nanos() == 5000000000000000000
+    assert (Duration.nanos(5000000000000000000) * 2).as_nanos() == 10000000000000000000
+    assert (2 * Duration.nanos(5000000000000000000)).as_nanos() == 10000000000000000000
+    assert (big * 2).as_nanos() == 1553255926290448384
+}
