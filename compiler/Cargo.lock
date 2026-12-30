@@ -1514,6 +1514,7 @@ dependencies = [
  "rask-manifest",
  "rask-mir",
  "rask-miri",
+ "rask-navigate",
  "rask-parser",
  "rask-resolve",
  "rask-spec-test",
@@ -1695,6 +1696,7 @@ dependencies = [
  "rask-fmt",
  "rask-lexer",
  "rask-manifest",
+ "rask-navigate",
  "rask-parser",
  "rask-resolve",
  "rask-stdlib",
@@ -1759,6 +1761,17 @@ dependencies = [
  "rask-parser",
  "rask-resolve",
  "rask-stdlib",
+ "rask-types",
+]
+
+[[package]]
+name = "rask-navigate"
+version = "0.7.0"
+dependencies = [
+ "rask-ast",
+ "rask-check",
+ "rask-compiler",
+ "rask-resolve",
  "rask-types",
 ]
 
