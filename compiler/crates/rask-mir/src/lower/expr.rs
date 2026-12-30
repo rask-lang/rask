@@ -12007,8 +12007,8 @@ impl<'a> MirLowerer<'a> {
             // a node already printed, so after `MAX_LINKS` links in a row the
             // node renders as `…`. The count is a runtime value: the node's
             // renderer is one function, called at every depth.
-            // A node with its own `debug` renders through it, as it would on
-            // its own.
+            // A node with its own `debug` renders through it, and one that
+            // reads as a field as that field, as it would on its own.
             MirType::Link(sid) => {
                 let node = MirType::Struct(*sid);
                 let node_decl = decl.and_then(|d| match d {
@@ -12019,6 +12019,11 @@ impl<'a> MirLowerer<'a> {
                 });
                 if let Some(own) = self.own_debug(&node, node_decl) {
                     return Ok(call(self, self.ctx.call_func(own), vec![op.clone()]));
+                }
+                // A node that reads as a field renders as that field, as it
+                // would on its own; the field reads through the same address.
+                if self.reads_as_field(&node).is_some() {
+                    return self.debug_render_value(op, &node, node_decl, links);
                 }
                 let next = self.builder.alloc_temp(MirType::I64);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
