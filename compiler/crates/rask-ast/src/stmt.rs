@@ -73,7 +73,7 @@ fn collect_pattern_binding_names(pattern: &Pattern, out: &mut Vec<String>) {
     match &pattern.kind {
         PatternKind::Ident(name) => out.push(name.clone()),
         PatternKind::Struct { fields, .. } => {
-            for (_, p) in fields {
+            for (_, _, p) in fields {
                 collect_pattern_binding_names(p, out);
             }
         }

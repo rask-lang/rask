@@ -106,7 +106,7 @@ fn every_tool_answers_with_what_its_command_prints() {
     assert_eq!(replies.len(), 7, "{replies:?}");
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "rask");
     let names: Vec<&str> = replies[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["check", "build_claims", "explain", "api", "briefing"]);
+    assert_eq!(names, ["check", "build_claims", "explain", "api", "def", "refs", "outline", "rename", "briefing"]);
 
     // A file with a type error: the call worked, the check didn't.
     assert_eq!(replies[2]["result"]["isError"], false);

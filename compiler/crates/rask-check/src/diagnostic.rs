@@ -2549,6 +2549,42 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("`Error` is the interface every error type implements, and `any Error` is the erased form holding one. Neither has variants of its own — the variants belong to the concrete error enum")
             }
 
+            ExpectTextMisuse { why, span } => {
+                use crate::checker::ExpectTextMisuse as M;
+                let (label, fix, why_text) = match why {
+                    M::NotLiteral => (
+                        "not a plain literal",
+                        "write the text as a literal with no `{…}` holes (`r#\"…\"#` holds braces and quotes), or leave the argument out and run `rask test --update` to have it written",
+                        "`rask test --update` writes the actual text into this argument, so it has to be a literal the runner can replace (std.testing/T24)",
+                    ),
+                    M::AsValue => (
+                        "named here without a call",
+                        "call it where the check happens: `expect_text(text, \"…\")`",
+                        "each call is a place in the source the test runner rewrites, so it can't be passed around (std.testing/T24)",
+                    ),
+                    M::OutsideTest => (
+                        "not in a test block's body",
+                        "move the call into the `test` block, and have the helper return the text it would check",
+                        "the runner writes one literal per call and reports calls by test, so a call belongs to one runtime test (std.testing/T25)",
+                    ),
+                    M::InLoop => (
+                        "inside a loop",
+                        "collect the texts in the loop and check them once after it, joined with `\"\\n\"`",
+                        "one call's literal holds one text, and a loop would run the call with several (std.testing/T25)",
+                    ),
+                    M::InClosure => (
+                        "inside a closure or task",
+                        "return the text from the closure and check it in the test body",
+                        "one call's literal holds one text, and a closure or task can run any number of times (std.testing/T25)",
+                    ),
+                };
+                Diagnostic::error(why.message())
+                    .with_code("E1026")
+                    .with_primary(*span, label)
+                    .with_fix(fix)
+                    .with_why(why_text)
+            }
+
             InterfaceCalled { name, span } => {
                 let fix = if name == "Error" {
                     "declare the error you mean and return that: `enum TooBig { Over(i32) }`, then `return TooBig.Over(n)`".to_string()

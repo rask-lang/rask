@@ -17,7 +17,7 @@ use tower_lsp::LanguageServer;
 use crate::backend::{Backend, CompilationResult, DocState};
 use crate::convert::{ranges_overlap, to_lsp_diagnostic};
 use crate::incremental::apply_change;
-use crate::{hover, inlay_hints, references, semantic_tokens, signature_help, symbols};
+use crate::{hover, inlay_hints, navigate, semantic_tokens, signature_help, symbols};
 
 /// Run `f` inside `catch_unwind`, returning `Ok(None)` on panic. Intended
 /// for query handlers whose failure should not bring down the server.
@@ -26,6 +26,15 @@ where
     T: Default,
 {
     std::panic::catch_unwind(AssertUnwindSafe(f)).map_err(|_| ())
+}
+
+/// Run `f` off the async runtime: navigation checks the whole project.
+/// `None` if it panicked.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(move || std::panic::catch_unwind(AssertUnwindSafe(f)).ok())
+        .await
+        .ok()
+        .flatten()
 }
 
 #[tower_lsp::async_trait]
@@ -179,11 +188,10 @@ impl LanguageServer for BackendHandle {
             return Ok(None);
         };
         let root = self.inner.root_uri.read().await.clone();
-
-        Ok(safe_handler(|| {
-            crate::goto::goto_definition(&uri, position, &cached, root.as_ref())
-        })
-        .unwrap_or(None))
+        let open = self.inner.open_documents().await;
+        Ok(blocking(move || navigate::goto_definition(&uri, &cached.source, &open, position, root.as_ref()))
+            .await
+            .unwrap_or(None))
     }
 
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
@@ -330,7 +338,9 @@ impl LanguageServer for BackendHandle {
         let Some(cached) = self.inner.get_compiled(&uri).await else {
             return Ok(None);
         };
-        Ok(safe_handler(|| references::references(&uri, position, &cached, include_decl))
+        let open = self.inner.open_documents().await;
+        Ok(blocking(move || navigate::references(&uri, &cached.source, &open, position, include_decl))
+            .await
             .unwrap_or(None))
     }
 
@@ -341,8 +351,17 @@ impl LanguageServer for BackendHandle {
         let Some(cached) = self.inner.get_compiled(&uri).await else {
             return Ok(None);
         };
-        Ok(safe_handler(|| references::rename(&uri, position, &new_name, &cached))
-            .unwrap_or(None))
+        let open = self.inner.open_documents().await;
+        // A refusal is the answer: the editor shows why nothing changed.
+        match blocking(move || navigate::rename(&uri, &cached.source, &open, position, &new_name)).await {
+            Some(Ok(edit)) => Ok(Some(edit)),
+            Some(Err(message)) => Err(tower_lsp::jsonrpc::Error {
+                code: tower_lsp::jsonrpc::ErrorCode::InvalidRequest,
+                message: message.into(),
+                data: None,
+            }),
+            None => Ok(None),
+        }
     }
 
     async fn inlay_hint(

@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn a_qualified_header_files_under_the_interface_it_names() {
-        let iface = TypeExpr::Named { path: vec!["o".into(), "Mul".into()], args: vec![n("f64")] };
+        let iface = TypeExpr::Named { path: vec!["o".into(), "Mul".into()], args: vec![n("f64")], at: rask_ast::WrittenAt::NONE };
         assert_eq!(
             conformance_method_name(&n("Meters"), &iface, "Mul", "mul").as_deref(),
             Some("mul$f64")
