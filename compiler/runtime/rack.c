@@ -1824,6 +1824,26 @@ static void snapshot_remap_map(RaskMap *m, SnapshotCtx *sc) {
     snapshot_nested_in_map(m, sc);
 }
 
+// A container in a node that holds links only further down
+// (`Map<i64, Vec<Link<T>>>`, `Vec<Vec<Link<T>>>`) isn't one of the rack's
+// fields, but the copy's clone of it still names the original's nodes
+// (#3067). The node's owned descriptor lists it; the fields the loop in
+// `rask_rack_snapshot` already re-pointed are skipped.
+typedef struct {
+    const RaskRack *rack;
+    char           *node;
+    SnapshotCtx    *snap;
+} SnapshotNodeCtx;
+
+static void snapshot_unlisted_cb(void **slot, uint32_t kind, void *ctx) {
+    SnapshotNodeCtx *c = (SnapshotNodeCtx *)ctx;
+    int64_t off = (char *)slot - c->node;
+    for (int32_t f = 0; f < c->rack->field_count; f++) {
+        if (field_offset(c->rack, f) == off && field_kind(c->rack, f) != RASK_RACK_FIELD_LINK) return;
+    }
+    snapshot_nested_cb(slot, kind, c->snap);
+}
+
 RaskRack *rask_rack_snapshot(const RaskRack *r) {
     if (!r) return NULL;
     RaskRack *copy = rask_rack_new();
@@ -1945,6 +1965,9 @@ RaskRack *rask_rack_snapshot(const RaskRack *r) {
             }
             }
         }
+        SnapshotCtx sc = { r, origin, n_slots };
+        RaskElemStrs owned = { r->owned, r->owned_count, 0 };
+        rask_elem_containers(dst, &owned, snapshot_unlisted_cb, &(SnapshotNodeCtx){ r, dst, &sc });
     }
 
     // Remember where the copy came from, so `corresponding` can translate.
