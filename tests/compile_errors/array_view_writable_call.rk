@@ -3,8 +3,9 @@
 // the same elements (type.arrays/AR8, conc.async/B2).
 //
 // The callee writes the cut's elements while it runs, so nothing else in the
-// call may read them: not a struct holding a cut, not a closure that changes
-// the source. A task that writes a cut races with the code before its join,
+// call may read them: not a struct holding a cut, not a closure that reads or
+// changes the source. A `mutate` Vec is the same: the callee may replace an
+// element a held cut points at. A task that writes a cut races with the code before its join,
 // whichever part of the source each side cut.
 
 import thread.Thread
@@ -56,8 +57,37 @@ func task_beside_cut() {
     h.join()!
 }
 
+func with_peek(mutate xs: [i64], peek: func() -> i64) {
+    xs[0] = 99
+    println("{peek()}")
+}
+
+func reader_beside_cut() {
+    mut v = Vec.from([1, 2, 3, 4])
+    // ERROR: the closure reads `v[0]`, which `xs` writes [E0868]
+    with_peek(mutate v[..], || v[0])
+}
+
+struct Rows {
+    r: [Vec<i64>]
+}
+
+func replace_first(mutate xs: Vec<Vec<i64>>, h: Rows) {
+    let e = h.r[0]
+    xs[0] = Vec.from([7])
+    println("{e.len()}")
+}
+
+func holder_beside_whole() {
+    mut v = Vec.from([Vec.from([1, 2, 3]), Vec.from([4])])
+    // ERROR: `h.r` reads `v[0]`, which the callee may replace [E0870]
+    replace_first(mutate v, Rows(r: v[0..1]))
+}
+
 func main() {
     holder_beside_cut()
     closure_beside_cut()
     task_beside_cut()
+    reader_beside_cut()
+    holder_beside_whole()
 }
