@@ -246,11 +246,15 @@ pub enum LinkReader {
     Holder { name: String },
 }
 
-/// Two deletes into one rack, where the first revoked the second's link:
-/// the link the first delete named.
+/// Why a delete that named one link revoked another, when it can be said.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct DeleteBoth {
-    pub first: String,
+pub enum RevokedBy {
+    /// Two deletes into one rack: the first, naming `first`, revoked the
+    /// link the second names.
+    SecondDelete { first: String },
+    /// The deleted link `link` was lent to a call that may write it, or
+    /// captured by a closure that assigns it, at `at`: it may name any node.
+    Rewritten { link: String, at: Span, closure: bool },
 }
 
 /// What ended a local link.
@@ -482,9 +486,8 @@ pub enum Finding {
         maybe: bool,
         how: LinkLoss,
         reader: Option<LinkReader>,
-        /// The use deletes the link too, after a delete of another link into
-        /// the same rack: one `delete_all` names both.
-        both: Option<DeleteBoth>,
+        /// Why a delete of another link revoked this one.
+        why: Option<RevokedBy>,
     },
     /// A node written through `link` with no write granted: the rack it
     /// lives in is only readable here (`rack`), or the link arrived as a

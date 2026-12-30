@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A link lent as `mutate`, or assigned by a closure, may name any node
+// afterwards, so deleting through it may free another link's node (E0328).
+import memory.Rack
+import memory.Link
+
+struct Ent {
+    x: i64
+}
+
+func retarget(mutate a: Link<Ent>, b: Link<Ent>) {
+    a = b
+}
+
+func lent() {
+    mut r: Rack<Ent> = Rack.new()
+    mut a = r.insert(Ent(x: 1))
+    let b = r.insert(Ent(x: 2))
+    retarget(mutate a, b)
+    r.delete(a)
+    // ERROR: `a` may now name `b`'s node [E0328]
+    println("{b.x}")
+}
+
+func closure() {
+    mut r: Rack<Ent> = Rack.new()
+    mut a = r.insert(Ent(x: 1))
+    let b = r.insert(Ent(x: 2))
+    let set = || { a = b }
+    set()
+    r.delete(a)
+    // ERROR: the closure may have pointed `a` at `b`'s node [E0328]
+    println("{b.x}")
+}
+
+// Fine: a closure that only reads `a` leaves it naming its own node.
+func reads() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1))
+    let b = r.insert(Ent(x: 2))
+    let f = || a.x
+    println("{f()}")
+    r.delete(a)
+    println("{b.x}")
+}
+
+func main() {
+    reads()
+}

@@ -19,6 +19,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rask_ast::ty::ParamMode;
+use rask_ast::Span;
 
 use super::{Frame, Program};
 use crate::analysis::uses;
@@ -214,6 +215,11 @@ pub(super) struct Links<'f> {
     /// The by-reference captures each closure body writes a value over,
     /// by environment offset.
     capture_writes: &'f CaptureWrites,
+    /// Locals something else may write a value over: one lent to a call
+    /// (`retarget(mutate a, b)`), or captured by a closure that assigns it
+    /// (`|| { a = b }`). What a link here names is unknown after that.
+    /// With where, and whether a closure does it.
+    rewritten: HashMap<LocalId, (Span, bool)>,
 }
 
 /// The by-reference captures each closure body writes a value over, by
@@ -267,7 +273,8 @@ impl<'f> Links<'f> {
                 _ => None,
             })
             .collect();
-        let mut links = Links { frame, modes, edges, placed, kept_in: HashMap::new(), kept_at: Vec::new(), capture_writes };
+        let mut links = Links { frame, modes, edges, placed, kept_in: HashMap::new(), kept_at: Vec::new(), capture_writes, rewritten: HashMap::new() };
+        links.rewritten = links.rewritten_locals();
         let mut kept_at = Vec::new();
         let stmts = frame.func.blocks.iter().enumerate().flat_map(|(bi, b)| b.statements.iter().enumerate().map(move |(si, s)| ((bi, si), s)));
         for (at, stmt) in stmts {
@@ -349,6 +356,9 @@ impl<'f> Links<'f> {
     pub(super) fn origin(&self, mut l: LocalId) -> Option<LocalId> {
         let func = self.frame.func;
         for _ in 0..16 {
+            if self.rewritten.contains_key(&l) {
+                return None;
+            }
             if self.placed.contains_key(&l) {
                 return Some(l);
             }
@@ -358,6 +368,42 @@ impl<'f> Links<'f> {
             l = *self.frame.copied_from.get(&l)?;
         }
         None
+    }
+
+    /// The local on `l`'s copy chain that a call or closure may write
+    /// (`Links::rewritten`), with where and whether a closure does it.
+    pub(super) fn rewrite_of(&self, mut l: LocalId) -> Option<(LocalId, Span, bool)> {
+        for _ in 0..16 {
+            if let Some(&(at, closure)) = self.rewritten.get(&l) {
+                return Some((l, at, closure));
+            }
+            l = *self.frame.copied_from.get(&l)?;
+        }
+        None
+    }
+
+    fn rewritten_locals(&self) -> HashMap<LocalId, (Span, bool)> {
+        let stmts = || self.frame.func.blocks.iter().flat_map(|b| &b.statements);
+        let lent: HashMap<LocalId, Span> = stmts()
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::Call { args, .. } => Some(args.iter().filter_map(uses::operand_local).map(|a| (a, s.span))),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        stmts()
+            .flat_map(|s| -> Vec<(LocalId, (Span, bool))> {
+                match &s.kind {
+                    MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(l) } => lent.get(dst).map(|&at| (*l, (at, false))).into_iter().collect(),
+                    MirStmtKind::ClosureCreate { dst, captures, .. } => captures
+                        .iter()
+                        .filter(|c| c.by_ref && self.closure_writes(*dst, c.local_id))
+                        .map(|c| (c.local_id, (s.span, true)))
+                        .collect(),
+                    _ => Vec::new(),
+                }
+            })
+            .collect()
     }
 
     /// The rack `l` was inserted into, as the local first holding it,

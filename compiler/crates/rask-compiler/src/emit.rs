@@ -1424,11 +1424,11 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::PointerEscapes { pointee, into, view }, at)
                 }
-                Finding::LinkDeleted { name, used, deleted_at, maybe, how, reader, both } => {
+                Finding::LinkDeleted { name, used, deleted_at, maybe, how, reader, why } => {
                     use rask_mir::check::{error::MoveReason, LinkLoss};
                     let reason = match how {
                         LinkLoss::Deleted => MoveReason::LinkDeleted,
-                        LinkLoss::Revoked => MoveReason::LinkRevoked(both),
+                        LinkLoss::Revoked => MoveReason::LinkRevoked(why),
                         LinkLoss::RackLeft => MoveReason::LinkRackLeft,
                         LinkLoss::RackFreed => MoveReason::LinkRackFreed,
                         LinkLoss::RackOutOfScope => MoveReason::LinkRackOutOfScope,

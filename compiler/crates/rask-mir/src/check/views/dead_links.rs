@@ -28,7 +28,7 @@ use super::rack_flow::RackFlow;
 use super::tasks::footprint_closures;
 use super::{Frame, Program, Region};
 use crate::analysis::{cfg, uses};
-use crate::check::{keeps_arg, DeleteBoth, Finding, LinkLoss, LinkReader, Modes};
+use crate::check::{keeps_arg, Finding, LinkLoss, LinkReader, Modes, RevokedBy};
 use crate::{BlockId, ContainerKind, LocalId, MirConst, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType, NodesGone};
 use rask_ast::ty::ParamMode;
 use rask_ast::Span;
@@ -1542,6 +1542,15 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // A `delete` at `span` (a `take` hands the node back, so it isn't one):
     // where its rack sits (variable, offset), and the link it names.
     let racks = Racks { params: &program.rack_params, flow: &program.rack_flow };
+    // The link a delete or `take` at `span` names.
+    let victim_at = |span: Span| -> Option<LocalId> {
+        func.blocks.iter().flat_map(|b| &b.statements).filter(|s| s.span == span).find_map(|s| {
+            match deletes(s, &program.deleting, &racks, modes, &is_link, &rack, &holds_rack) {
+                Some(Deletes::Named(victim)) => Some(victim),
+                _ => None,
+            }
+        })
+    };
     let named_delete_at = |span: Span| -> Option<((LocalId, u32), LocalId)> {
         func.blocks.iter().flat_map(|b| &b.statements).filter(|s| s.span == span).find_map(|s| {
             let Some(Deletes::Named(victim)) = deletes(s, &program.deleting, &racks, modes, &is_link, &rack, &holds_rack) else {
@@ -1569,16 +1578,19 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // it names was revoked as a possible second name for the first's node.
     // After a delete on only some paths, `delete_all` would delete both on
     // every path, so it isn't the fix.
-    let both = |l: LocalId, used: Span, d: Death| -> Option<DeleteBoth> {
+    let both = |l: LocalId, used: Span, d: Death| -> Option<RevokedBy> {
         if d.how != LinkLoss::Revoked || d.through.is_some() || d.maybe {
             return None;
+        }
+        if let Some((link, at, closure)) = victim_at(d.at).and_then(|v| known.rewrite_of(v)) {
+            return Some(RevokedBy::Rewritten { link: frame.name_of(link)?, at, closure });
         }
         let (rack_a, first) = named_delete_at(d.at)?;
         let (rack_b, second) = named_delete_at(used)?;
         if rack_a != rack_b || known.root(first) == known.root(second) || known.root(second) != known.root(l) {
             return None;
         }
-        Some(DeleteBoth { first: written_name(first)? })
+        Some(RevokedBy::SecondDelete { first: written_name(first)? })
     };
 
     let mut found = Vec::new();
@@ -1618,8 +1630,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 }
                 Some(Through::Held(link)) => (link_name(link), Some(LinkReader::Holder { name })),
             };
-            let both = if reader.is_none() { both(l, used, d) } else { None };
-            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, how: d.how, reader, both });
+            let why = if reader.is_none() { both(l, used, d) } else { None };
+            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, how: d.how, reader, why });
         });
     }
     found

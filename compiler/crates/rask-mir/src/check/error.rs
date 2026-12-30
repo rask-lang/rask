@@ -35,7 +35,7 @@ pub enum MoveReason {
     /// nodes went can't be known from here, so every local link into the rack
     /// is dead (mem.parameters/PM9). Set when the use is itself a second
     /// delete, which `delete_all` replaces (mem.racks/RK25).
-    LinkRevoked(Option<crate::check::DeleteBoth>),
+    LinkRevoked(Option<crate::check::RevokedBy>),
     /// A `Link<T>` into a rack that moved to another task. The node lives
     /// on over there, but this side can't reach it any more.
     LinkRackLeft,
