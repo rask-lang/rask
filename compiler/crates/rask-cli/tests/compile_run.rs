@@ -3158,6 +3158,13 @@ fn run_task_beside_fresh_sequences() {
     assert_eq!(out.trim(), "2 2");
 }
 
+#[test]
+fn run_tasks_on_separate_counters() {
+    let (out, code) = compile_and_run("task_separate_counters.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "3 3");
+}
+
 // conc.sync/SH7. `Shared.local` is the opt-out — no lock at all — and this rule
 // is what makes it safe to reach for: taking one to a second task doesn't
 // compile. The default and both explicit locks pass, so the test also pins down

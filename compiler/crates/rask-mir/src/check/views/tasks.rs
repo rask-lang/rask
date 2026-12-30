@@ -181,21 +181,25 @@ pub(super) fn beside<'f>(frame: &Frame<'f>, handle: LocalId) -> Vec<&'f MirStmt>
 ///
 /// A call of a `fresh` function that passes only numbers and strings is
 /// read too: its answer is a closure that call just built, holding nothing
-/// another thread could reach (`"ab".chars()`, #2813).
-pub(super) fn opaque_fn_values(func: &MirFunction, fresh: &HashSet<FuncId>) -> HashSet<LocalId> {
+/// another thread could reach (`"ab".chars()`, #2813). Two such calls build
+/// two closures, so only the one call's closure, or a copy of it, on both
+/// sides is the same closure twice (#2926).
+pub(super) struct FnValues {
+    pub opaque: HashSet<LocalId>,
+    /// A fresh call's answer and each copy of it, to that answer.
+    pub fresh: HashMap<LocalId, LocalId>,
+}
+
+pub(super) fn fn_values(func: &MirFunction, fresh: &HashSet<FuncId>) -> FnValues {
     let is_fn = |l: LocalId| matches!(func.local_ty(l), Some(MirType::FuncPtr(_)));
     let plain = |a: &MirOperand| match a {
         MirOperand::Local(l) => !func.local_boxes.contains(l) && func.local_ty(*l).is_some_and(plain_value),
         _ => true,
     };
     let mut copies: Vec<(LocalId, LocalId)> = Vec::new();
-    let mut out = HashSet::new();
+    let mut opaque = HashSet::new();
     let mut made_here: Vec<LocalId> = Vec::new();
-    let mut captured: HashSet<LocalId> = HashSet::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
-        if let MirStmtKind::ClosureCreate { captures, .. } = &stmt.kind {
-            captured.extend(captures.iter().map(|c| c.local_id));
-        }
         let Some(d) = uses::stmt_def(stmt).filter(|d| is_fn(*d)) else { continue };
         match &stmt.kind {
             MirStmtKind::ClosureCreate { .. } | MirStmtKind::LoadCapture { .. } => {}
@@ -209,48 +213,45 @@ pub(super) fn opaque_fn_values(func: &MirFunction, fresh: &HashSet<FuncId>) -> H
                 match args.first() {
                     Some(MirOperand::Local(s)) => copies.push((d, *s)),
                     _ => {
-                        out.insert(d);
+                        opaque.insert(d);
                     }
                 }
             }
             _ => {
-                out.insert(d);
+                opaque.insert(d);
             }
         }
     }
-    // A fresh call's closure is this call's own, so code that calls it
-    // can't be racing a call made elsewhere. Captured by a closure (a task,
-    // or one a task may call), itself or through a copy or clone, it may be
-    // the very closure both sides run: `let c = counter()` called in a task
-    // and beside it shares `c`'s state, however fresh `counter` is.
-    for d in made_here {
-        let mut group = HashSet::from([d]);
-        loop {
-            let before = group.len();
-            for &(to, from) in &copies {
-                if group.contains(&from) {
-                    group.insert(to);
-                }
-            }
-            if group.len() == before {
-                break;
-            }
-        }
-        if !group.is_disjoint(&captured) {
-            out.insert(d);
-        }
-    }
+    let mut fresh_of: HashMap<LocalId, LocalId> = made_here.iter().map(|&d| (d, d)).collect();
     loop {
-        let before = out.len();
+        let before = (opaque.len(), fresh_of.len());
         for &(d, s) in &copies {
-            if out.contains(&s) {
-                out.insert(d);
+            if opaque.contains(&s) {
+                opaque.insert(d);
+            }
+            if let Some(&root) = fresh_of.get(&s) {
+                fresh_of.entry(d).or_insert(root);
             }
         }
-        if out.len() == before {
-            return out;
+        if (opaque.len(), fresh_of.len()) == before {
+            return FnValues { opaque, fresh: fresh_of };
         }
     }
+}
+
+/// The fresh calls' closures these locals are, or that closures among
+/// them captured at any depth.
+pub(super) fn fresh_named(frame: &Frame, values: &FnValues, locals: impl IntoIterator<Item = LocalId>) -> HashSet<LocalId> {
+    let mut out = HashSet::new();
+    for l in locals {
+        let reached = if frame.closure_fn.contains_key(&l) {
+            footprint_closures(frame, l).into_iter().flat_map(|c| frame.closure_fn[&c].1.iter().map(|cap| cap.local_id)).collect()
+        } else {
+            vec![l]
+        };
+        out.extend(reached.into_iter().filter_map(|r| values.fresh.get(&r).copied()));
+    }
+    out
 }
 
 /// A value with no function value or box anywhere in it: a number or a
@@ -287,7 +288,7 @@ pub(super) fn fresh_and_opaque(fns: &[MirFunction]) -> (HashSet<FuncId>, HashMap
         let opaque_use: HashMap<FuncId, crate::Span> = fns
             .iter()
             .filter_map(|f| {
-                let opaque = opaque_fn_values(f, &fresh);
+                let opaque = fn_values(f, &fresh).opaque;
                 let at = f.blocks.iter().flat_map(|b| &b.statements).find(|s| uses::stmt_uses(s).iter().any(|u| opaque.contains(u)))?.span;
                 Some((f.id, at))
             })
@@ -379,24 +380,27 @@ pub(super) fn closure_bound(frame: &Frame, program: &Program, opaque: &HashSet<L
 
 /// A borrowing task and the code beside it may not both name a `Local`
 /// box, which takes no lock, or a function value nothing here can read,
-/// which may be the same closure on both sides; nor may one side name one
-/// while the other reaches a rack (conc.async/B3). Two sides that only
-/// reach a rack are `graph::check`'s.
+/// which may be the same closure on both sides, or one fresh call's
+/// closure, which is; nor may one side name one while the other reaches a
+/// rack (conc.async/B3). Two sides that only reach a rack are
+/// `graph::check`'s.
 pub(super) fn bound_sides(frame: &Frame, program: &Program) -> Vec<Finding> {
     let func = frame.func;
-    let opaque = opaque_fn_values(func, &program.fresh_closures);
+    let values = fn_values(func, &program.fresh_closures);
+    let opaque = &values.opaque;
     let reaches = |l: LocalId| func.local_ty(l).is_some_and(|t| program.edges.reaches(t));
     let mut found = Vec::new();
     for task in &func.borrowing_tasks {
         if !frame.closure_fn.contains_key(&task.closure) {
             continue;
         }
-        let mine = closure_bound(frame, program, &opaque, task.closure);
+        let mine = closure_bound(frame, program, opaque, task.closure);
+        let mine_fresh = fresh_named(frame, &values, [task.closure]);
         let task_graph = footprint_closures(frame, task.closure)
             .into_iter()
             .flat_map(|c| frame.closure_fn[&c].1.iter().map(|cap| cap.local_id))
             .find(|l| reaches(*l));
-        if mine.is_none() && task_graph.is_none() {
+        if mine.is_none() && task_graph.is_none() && mine_fresh.is_empty() {
             continue;
         }
         for stmt in beside(frame, task.handle) {
@@ -407,13 +411,19 @@ pub(super) fn bound_sides(frame: &Frame, program: &Program) -> Vec<Finding> {
                 stmt.kind,
                 MirStmtKind::ClosureDrop { .. } | MirStmtKind::Drop { .. } | MirStmtKind::RcInc { .. } | MirStmtKind::RcDec { .. }
             );
+            let shared_fresh = if releases { None } else { fresh_named(frame, &values, used.iter().copied()).into_iter().find(|f| mine_fresh.contains(f)) };
+            if let Some(f) = shared_fresh {
+                let name = frame.name_of(f).unwrap_or_default();
+                found.push(Finding::SideBound { name: name.clone(), at: stmt.span, other: name, other_at: task.at, function_value: true });
+                break;
+            }
             let theirs = used.iter().find_map(|&l| {
                 if func.local_boxes.contains(&l) {
                     Some((frame.name_of(l).unwrap_or_default(), false))
                 } else if opaque.contains(&l) {
                     Some((frame.name_of(l).unwrap_or_default(), true))
                 } else if frame.closure_fn.contains_key(&l) && !releases {
-                    closure_bound(frame, program, &opaque, l)
+                    closure_bound(frame, program, opaque, l)
                 } else {
                     None
                 }

@@ -4,7 +4,8 @@
 // code beside it would be (conc.async/B4, E0964). That covers a closure that writes what it captured
 // passed twice, a writer beside a reader, a `Local` box reaching two threads,
 // and a rack written while another argument reads it. A local closure named
-// like a parameter is not that parameter. A call through a function-typed
+// like a parameter is not that parameter. A closure returned by a call, passed
+// twice, may write what it captured. A call through a function-typed
 // parameter is followed to what each caller passes for it. The calls at the end
 // are legal.
 
@@ -46,6 +47,12 @@ func aliased(f: func()) {
     h.join()!
 }
 
+func self_both(f: func()) {
+    let h = ThreadPool.spawn(requires_pool: false) { f() }
+    f()
+    h.join()!
+}
+
 func in_turn(f: func(), g: func()) {
     f()
     g()
@@ -76,6 +83,10 @@ func main() {
     let c = counter()
     // ERROR: two closures over one call's counter closure, run at once [E0964]
     both(|| { c() }, || { c() })
+    // ERROR: a closure from a call, passed twice: nothing says it only reads [E0964]
+    both(c, c)
+    // ERROR: the same, through one parameter used on both sides [E0964]
+    self_both(c)
     // ERROR: through a closure wrapping the parameter [E0964]
     twice(tick)
     // ERROR: through a name bound to the parameter [E0964]
