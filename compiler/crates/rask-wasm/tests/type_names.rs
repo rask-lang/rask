@@ -11,6 +11,7 @@ const FILES: &[&str] = &[
     "t_module_qualified_type_shadowed",
     "t_module_named_variant_literal_shadowed",
     "t_type_alias_structured_targets",
+    "t_newtype_named_like_stdlib_is_text",
 ];
 
 #[test]
