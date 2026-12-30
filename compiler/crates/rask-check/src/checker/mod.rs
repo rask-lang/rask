@@ -36,16 +36,17 @@ mod visibility;
 mod reads_as;
 mod temporary;
 mod unreachable;
+mod expect_text;
 pub use reads_as::ReadsAs;
 pub use unreachable::Leaves;
 pub use derive::WrapperFns;
 pub(crate) mod resolved_types;
 
 pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConversion, LiteralValue, TypedProgram, WrapperMethod, PlacedArg, receiver_name, ErasedError, BoxedAs};
-pub use type_table::{primitive_spelling, Fit, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
+pub use type_table::{primitive_spelling, Fit, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook, WrittenType};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
-pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion};
+pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion, ExpectTextMisuse};
 pub use parse_type::resolve_type_expr;
 
 pub use generics::{bind_header_patterns, header_pattern_names};
@@ -415,6 +416,7 @@ pub struct TypeChecker {
     /// Free calls record here immediately; method calls record when their
     /// `HasMethod` constraint resolves.
     pub(super) call_targets: HashMap<NodeId, type_defs::Callee>,
+    pub(super) interface_calls: HashMap<NodeId, rask_types::TypeId>,
     /// OR1: operator calls a conformance answered, keyed by the call's NodeId.
     pub(super) operator_targets: HashMap<NodeId, operators::OperatorTarget>,
     /// L9: literals built by their type's conformance.
@@ -603,8 +605,9 @@ pub struct TypeChecker {
     /// about the `??` itself (#645). Recorded during the walk because by the
     /// time the operand's type settles, the syntax is out of reach.
     pub(super) coalesce_index_operands: std::collections::HashSet<NodeId>,
-    /// ER20: Collected error types from `try` calls in error-accumulation mode.
-    pub(super) inferred_errors: Vec<Type>,
+    /// ER20: Collected error types from `try` calls in error-accumulation
+    /// mode, each with where it came from.
+    pub(super) inferred_errors: Vec<(Type, rask_ast::Span)>,
     /// ER20: Whether we're collecting errors instead of unifying them.
     pub(super) accumulate_errors: bool,
     /// Types for binding names and parameters, keyed by (span.start, span.end).
@@ -946,6 +949,7 @@ impl TypeChecker {
             try_block_errors: Vec::new(),
             fmt_spec_calls: HashMap::new(),
             call_targets: HashMap::new(),
+            interface_calls: HashMap::new(),
             operator_targets: HashMap::new(),
             literal_conversions: HashMap::new(),
             conformance_calls: HashMap::new(),
@@ -1084,6 +1088,72 @@ impl TypeChecker {
     /// Declarations that carry a body to check, as opposed to ones that only
     /// introduce a name or a value. Bodies are checked in a second pass so
     /// they see module-level consts already typed.
+    /// The order bodies are checked in: a function whose signature is left
+    /// to inference before anything that names it, the rest as written.
+    ///
+    /// A caller checked first sees the callee's error side still open, and
+    /// the first thing it does with it pins it: `main` matching `both(n)` on
+    /// a `Bad as b` arm made `both`'s error `Bad`, and `both`'s own
+    /// `try small(n)` was then refused for propagating `Worse`. With `main`
+    /// written last the same program ran. Among inferred functions, each
+    /// one's callees go first; a cycle is checked in source order.
+    fn inferred_bodies_first<'d>(&self, bodies: &[&'d Decl]) -> Vec<&'d Decl> {
+        use rask_ast::decl::DeclKind;
+        let inferred: HashMap<&str, usize> = bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| match &d.kind {
+                DeclKind::Fn(f) if self.inferred_fn_types.contains_key(&f.id) => Some((f.name.as_str(), i)),
+                _ => None,
+            })
+            .collect();
+        struct Names<'a>(Vec<&'a str>);
+        impl<'a> rask_ast::visit::Visit<'a> for Names<'a> {
+            fn expr(&mut self, e: &'a rask_ast::expr::Expr) -> bool {
+                if let rask_ast::expr::ExprKind::Ident(n) = &e.kind {
+                    self.0.push(n);
+                }
+                true
+            }
+        }
+        fn place<'d>(
+            i: usize,
+            bodies: &[&'d Decl],
+            inferred: &HashMap<&str, usize>,
+            state: &mut [u8],
+            order: &mut Vec<&'d Decl>,
+        ) {
+            if state[i] != 0 {
+                return;
+            }
+            state[i] = 1;
+            if let rask_ast::decl::DeclKind::Fn(f) = &bodies[i].kind {
+                let mut names = Names(Vec::new());
+                rask_ast::visit::visit_body(&f.body, &mut names);
+                for n in names.0 {
+                    if let Some(&j) = inferred.get(n) {
+                        place(j, bodies, inferred, state, order);
+                    }
+                }
+            }
+            state[i] = 2;
+            order.push(bodies[i]);
+        }
+        let mut state = vec![0u8; bodies.len()];
+        let mut order = Vec::with_capacity(bodies.len());
+        let mut firsts: Vec<usize> = inferred.values().copied().collect();
+        firsts.sort_unstable();
+        for i in firsts {
+            place(i, bodies, &inferred, &mut state, &mut order);
+        }
+        for (i, d) in bodies.iter().enumerate() {
+            if state[i] == 0 {
+                order.push(d);
+            }
+        }
+        order
+    }
+
     fn is_body_decl(decl: &Decl) -> bool {
         use rask_ast::decl::DeclKind;
         matches!(
@@ -1181,10 +1251,10 @@ impl TypeChecker {
                 self.in_code_at(decl.span, |this| this.check_decl(decl));
             }
         }
-        for decl in decls {
-            if Self::is_body_decl(decl) && !self.is_gradual_original(decl) {
-                self.in_code_at(decl.span, |this| this.check_decl(decl));
-            }
+        let bodies: Vec<&Decl> =
+            decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d)).collect();
+        for decl in self.inferred_bodies_first(&bodies) {
+            self.in_code_at(decl.span, |this| this.check_decl(decl));
         }
         self.check_gradual_copies();
         self.check_pending_derived();
@@ -1197,6 +1267,7 @@ impl TypeChecker {
 
         self.solve_constraints();
         self.check_unreachable_code(decls);
+        self.check_expect_text_placement(decls);
 
         // ER31a: `try` sites whose source error type only became concrete here
         // (a method call's signature, say) pick widen-or-wrap now.
@@ -1612,10 +1683,12 @@ impl TypeChecker {
             body_locals: self.resolved.body_locals,
             pattern_bindings: self.resolved.pattern_bindings,
             statement_symbols: self.resolved.statement_symbols,
+            decl_symbols: self.resolved.decl_symbols,
             types: self.types,
             node_types,
             call_type_args,
             call_targets,
+            interface_calls: std::mem::take(&mut self.interface_calls),
             module_function_values: std::mem::take(&mut self.module_function_values),
             operator_targets: std::mem::take(&mut self.operator_targets),
             lanewise_calls: std::mem::take(&mut self.lanewise_calls),
@@ -1709,6 +1782,7 @@ impl TypeChecker {
             inferred_fn_ret,
             inferred_fn_params,
             derived_decls: self.derived_decls,
+            derived_ids: Default::default(),
             template_copies: HashMap::new(),
             wrapper_calls: self.wrapper_calls,
             copied_clones: self.copied_clones,
@@ -1889,7 +1963,7 @@ fn call_module_functions_bare(mut resolved: ResolvedProgram, decls: &mut [Decl])
                 }
                 return;
             }
-            let ExprKind::MethodCall { object, method, args, type_args } = &mut e.kind else {
+            let ExprKind::MethodCall { object, method, method_span, args, type_args } = &mut e.kind else {
                 return;
             };
             // `libpkg.PICK()` calls the function a package's constant holds.
@@ -1902,10 +1976,11 @@ fn call_module_functions_bare(mut resolved: ResolvedProgram, decls: &mut [Decl])
             }
             let Some(fn_sym) = self.resolved.resolutions.remove(&e.id) else { return };
             let kind = match type_args.take() {
-                Some(type_args) => ExprKind::GenericName { name: method.clone(), type_args },
+                Some(type_args) => ExprKind::GenericName { name: method.clone(), type_args, name_span: *method_span },
                 None => ExprKind::Ident(method.clone()),
             };
-            let func = Expr { id: object.id, span: object.span, kind };
+            // The callee spans the function's name as written, not the module's.
+            let func = Expr { id: object.id, span: *method_span, kind };
             self.resolved.resolutions.insert(object.id, fn_sym);
             e.kind = ExprKind::Call { func: Box::new(func), args: std::mem::take(args) };
         }
@@ -1946,7 +2021,7 @@ impl PatternModules {
                 let Some((head, tail)) = name.split_once('.') else { return };
                 let Some(module) = self.0.get(head) else { return };
                 if rask_stdlib::modules::exports_type(module, tail) {
-                    let ty = TypeExpr::Named { path: vec![head.to_string(), tail.to_string()], args: Vec::new() };
+                    let ty = TypeExpr::Named { path: vec![head.to_string(), tail.to_string()], args: Vec::new(), at: rask_ast::WrittenAt::NONE };
                     p.kind = PatternKind::TypePat { ty, binding: None };
                 }
             }

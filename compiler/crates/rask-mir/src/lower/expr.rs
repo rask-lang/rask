@@ -197,7 +197,7 @@ fn rebuild_assert_condition(condition: &Expr, left: Expr, right: Expr) -> Expr {
                 object: Box::new(left),
                 method: method.clone(),
                 args,
-                type_args: type_args.clone(),
+                type_args: type_args.clone(), method_span: rask_ast::Span::new(0, 0)
             },
         }
     };
@@ -2162,7 +2162,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::ArrayRepeat { value, count } => self.lower_array_repeat(expr, value, count),
 
             // Optional chaining (a?.b)
-            ExprKind::OptionalField { object, field } => self.lower_optional_field_read(expr, object, field),
+            ExprKind::OptionalField { object, field, .. } => self.lower_optional_field_read(expr, object, field),
 
             // Closure — synthesize a separate MIR function and emit ClosureCreate
             ExprKind::Closure { params, ret_ty, body } => self.lower_closure_expr(expr, params, ret_ty.as_ref(), body),
@@ -2499,7 +2499,7 @@ impl<'a> MirLowerer<'a> {
             let synthetic = Expr {
                 id: expr.id,
                 span: expr.span,
-                kind: ExprKind::Field { object: Box::new(object.clone()), field: name, reflected: false, type_args: Vec::new() },
+                kind: ExprKind::Field { object: Box::new(object.clone()), field: name, reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0) },
             };
             self.lower_expr(&synthetic)
         }
@@ -3639,6 +3639,29 @@ impl<'a> MirLowerer<'a> {
                 return Ok((MirOperand::Constant(MirConst::Int(0)), MirType::Void));
             }
 
+            // expect_text(text, "…") — compare against the written literal
+            // (std.testing/T21–T22). The call's position is its site id, so
+            // the runner can map a reported text back to the call it rewrites.
+            if builtin && func_name == "expect_text" {
+                let actual = arg_operands.first().cloned()
+                    .unwrap_or_else(|| MirOperand::Constant(MirConst::String(String::new())));
+                let written = arg_operands.len() > 1;
+                let expected = arg_operands.get(1).cloned()
+                    .unwrap_or_else(|| MirOperand::Constant(MirConst::String(String::new())));
+                let site = crate::expect_text_site(expr.span);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: None,
+                    func: FunctionRef::reading("rask_test_expect_text"),
+                    args: vec![
+                        actual,
+                        expected,
+                        MirOperand::Constant(MirConst::Int(written as i64)),
+                        MirOperand::Constant(MirConst::Int(site)),
+                    ],
+                }));
+                return Ok((MirOperand::Constant(MirConst::Int(0)), MirType::Void));
+            }
+
             // drop(p) — consume a `Heap<T>` (mem.heap/HP3): release what
             // the block holds, then free the block.
             //
@@ -4136,7 +4159,7 @@ impl<'a> MirLowerer<'a> {
         match &expr.kind {
             ExprKind::Ident(n) => n.to_string(),
             ExprKind::Field { object, field, .. } => format!("{}.{field}", Self::place_text(object)),
-            ExprKind::OptionalField { object, field } => format!("{}?.{field}", Self::place_text(object)),
+            ExprKind::OptionalField { object, field, .. } => format!("{}?.{field}", Self::place_text(object)),
             ExprKind::Unwrap { expr: inner, .. } => format!("{}!", Self::place_text(inner)),
             ExprKind::NullCoalesce { value, .. } => format!("({} ?? …)", Self::place_text(value)),
             ExprKind::Unary { op: UnaryOp::Deref, operand } => format!("(*{})", Self::place_text(operand)),
@@ -4186,7 +4209,7 @@ impl<'a> MirLowerer<'a> {
         let mut forced = false;
         loop {
             match &base.kind {
-                ExprKind::Field { object, field, .. } | ExprKind::OptionalField { object, field } => {
+                ExprKind::Field { object, field, .. } | ExprKind::OptionalField { object, field, .. } => {
                     fields.push(field.as_str());
                     base = object;
                 }
@@ -4513,7 +4536,7 @@ impl<'a> MirLowerer<'a> {
                     kind: ExprKind::Field {
                         object: Box::new(g),
                         field: field.to_string(),
-                        reflected: false, type_args: Vec::new(),
+                        reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0)
                     },
                 });
             }
@@ -4756,8 +4779,7 @@ impl<'a> MirLowerer<'a> {
     fn is_vec(&self, e: &Expr) -> bool {
         self.ctx
             .lookup_raw_type(e.id)
-            .and_then(|ty| super::MirContext::type_prefix(&ty, self.ctx.type_names))
-            .is_some_and(|p| p == "Vec")
+            .is_some_and(|ty| self.ctx.lang_of(&ty) == Some(rask_types::LangItem::Vec))
     }
 
     /// `&v[i]`: the element's address in the vector's buffer, bounds-checked
@@ -4876,10 +4898,11 @@ impl<'a> MirLowerer<'a> {
             // Vec/Map/etc: dispatch through runtime
             let result_ty = self.index_result_ty(expr, object);
             let type_prefix = self.type_base_of(object);
+            let lang = self.lang_of_expr(object);
 
             let func = match type_prefix.as_deref() {
-                Some("Map") => crate::runtime_ops::map_index(),
-                Some("Vec") => crate::runtime_ops::vec_index(),
+                _ if lang == Some(rask_types::LangItem::Map) => crate::runtime_ops::map_index(),
+                _ if lang == Some(rask_types::LangItem::Vec) => crate::runtime_ops::vec_index(),
                 // One byte read out of the text; nothing is kept.
                 Some("string") => FunctionRef::borrowing("rask_string_index"),
                 Some(_) => match self.checked_type_of(object).and_then(|t| self.ctx.method_on(&t, "index")) {
@@ -4925,7 +4948,7 @@ impl<'a> MirLowerer<'a> {
             // rule — built as a stack array regardless, `let xs: Vec<i64> =
             // [1, 2, 3]` handed `xs.len()` a length nobody wrote (#771).
             if let Some(node_ty) = self.ctx.node_types.get(&expr.id).map(std::borrow::Cow::into_owned) {
-                if self.generic_head(&node_ty).is_some_and(|(n, _)| n == "Vec") {
+                if self.ctx.lang_of(&node_ty) == Some(rask_types::LangItem::Vec) {
                     let elem_hint = self.collection_elem_of_checker_type(&node_ty);
                     return self.lower_vec_from_array_with(elems, elem_hint, Some(expr.id));
                 }
@@ -5220,7 +5243,7 @@ impl<'a> MirLowerer<'a> {
                 //   still an untyped tagged option at this point — the
                 //   field's own declared type is what settles it.
                 let stores_a_reference = self.owned_payload(&fl.ty).is_some()
-                    || super::is_niche_option_handle(&fl.ty)
+                    || self.ctx.niche_option_sentinel(&fl.ty).is_some()
                     || matches!(&val_ty, MirType::Option(inner) if inner.is_niche_payload())
                     || val_ty.is_niche_payload();
                 let value_size = rask_layout::size_of(&val_ty, self.ctx.target());
@@ -6462,9 +6485,9 @@ impl<'a> MirLowerer<'a> {
                 // Reached through a field (`self.items[0]`) just as much as by
                 // bare name.
                 let element = if let ExprKind::Index { object, index } = &binding.source.kind {
-                    let map = match self.index_object_base(object).as_deref() {
-                        Some("Vec") => Some(false),
-                        Some("Map") => Some(true),
+                    let map = match self.lang_of_expr(object) {
+                        Some(rask_types::LangItem::Vec) => Some(false),
+                        Some(rask_types::LangItem::Map) => Some(true),
                         _ => None,
                     };
                     if let Some(map) = map {
@@ -7314,7 +7337,7 @@ impl<'a> MirLowerer<'a> {
                     object: Box::new(g),
                     method,
                     type_args: None,
-                    args,
+                    args, method_span: rask_ast::Span::new(0, 0)
                 },
             }).map(Some);
         }
@@ -7855,8 +7878,8 @@ impl<'a> MirLowerer<'a> {
                         // Vec.from([...]) → stack array + rask_vec_from_static(ptr, count)
                         // Map.from([("k", "v"), ...]) → Map.new() + Map.insert() per pair
                         {
-                            let base = name;
-                            if base == "Vec" && method == "from" && args.len() == 1 {
+                            let on = |item| self.ctx.receiver_lang(expr.id) == Some(item);
+                            if on(rask_types::LangItem::Vec) && method == "from" && args.len() == 1 {
                                 if let ExprKind::Array(elems) = &args[0].expr.kind {
                                     return self.lower_vec_from_array_with(elems, None, Some(expr.id)).map(Some);
                                 }
@@ -7892,7 +7915,7 @@ impl<'a> MirLowerer<'a> {
                                     "Vec.from takes a fixed array, and this argument lowered as {arr_ty:?}"
                                 )));
                             }
-                            if base == "Map" && method == "from" && args.len() == 1 {
+                            if on(rask_types::LangItem::Map) && method == "from" && args.len() == 1 {
                                 return self.lower_map_from_pairs(expr, &args[0].expr).map(Some);
                             }
                         }
@@ -11066,7 +11089,7 @@ impl<'a> MirLowerer<'a> {
         };
         match &pattern.kind {
             PatternKind::Constructor { fields, .. } => fields.iter().any(nested),
-            PatternKind::Struct { fields, .. } => fields.iter().any(|(_, p)| nested(p)),
+            PatternKind::Struct { fields, .. } => fields.iter().any(|(_, _, p)| nested(p)),
             _ => false,
         }
     }
@@ -11084,11 +11107,11 @@ impl<'a> MirLowerer<'a> {
         let tested = |p: &Pattern| matches!(&p.kind, PatternKind::Literal(_) | PatternKind::Range { .. });
         let (name, positional): (&str, Vec<Pattern>) = match &pattern.kind {
             PatternKind::Constructor { name, fields, .. } if fields.iter().any(tested) => (name, fields.clone()),
-            PatternKind::Struct { name, fields, .. } if fields.iter().any(|(_, p)| tested(p)) => {
+            PatternKind::Struct { name, fields, .. } if fields.iter().any(|(_, _, p)| tested(p)) => {
                 let Some(names) = self.variant_field_names(val_ty, name) else { return Vec::new() };
                 let positional = names
                     .iter()
-                    .map(|n| fields.iter().find(|(f, _)| f == n).map_or_else(|| Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), |(_, p)| p.clone()))
+                    .map(|n| fields.iter().find(|(f, _, _)| f == n).map_or_else(|| Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), |(_, _, p)| p.clone()))
                     .collect();
                 (name, positional)
             }
@@ -11899,15 +11922,15 @@ impl<'a> MirLowerer<'a> {
                     // renderer a struct field goes through.
                     if depth + 1 < MAX_DEPTH {
                         if let Some(elem_ty) = decl.and_then(|d| self.vec_elem_of_checker_type(d)) {
-                            let elem_decl = decl.and_then(Self::vec_elem_decl);
+                            let elem_decl = decl.and_then(|d| self.vec_elem_decl(d));
                             // An element that lives in its slot — a struct, an
                             // enum, a tuple — or one that is itself a container,
                             // which reaches MIR as a bare pointer and renders
                             // through this same path one level down.
                             let walkable = elem_ty.passed_by_address()
                                 || matches!(
-                                    elem_decl.and_then(|d| self.generic_head(d)),
-                                    Some((name, _)) if name == "Vec" || name == "Map"
+                                    elem_decl.and_then(|d| self.ctx.lang_of(d)),
+                                    Some(rask_types::LangItem::Vec | rask_types::LangItem::Map)
                                 );
                             if walkable {
                                 return self.debug_render_vec_loop(
@@ -11926,9 +11949,9 @@ impl<'a> MirLowerer<'a> {
                     // Shape without contents, when the shape is at least known
                     // — a Map whose key or value type didn't survive to here,
                     // or one nested past the depth cap.
-                    let shape = match decl.and_then(|d| self.generic_head(d)) {
-                        Some((name, _)) if name == "Vec" => Some("[…]"),
-                        Some((name, _)) if name == "Map" => Some("{…}"),
+                    let shape = match decl.and_then(|d| self.ctx.lang_of(d)) {
+                        Some(rask_types::LangItem::Vec) => Some("[…]"),
+                        Some(rask_types::LangItem::Map) => Some("{…}"),
                         _ => None,
                     };
                     match shape {
@@ -12114,13 +12137,8 @@ impl<'a> MirLowerer<'a> {
 
     /// The checked element type of a `Vec<T>`, for handing down to the
     /// element's own rendering.
-    fn vec_elem_decl(decl: &rask_types::Type) -> Option<&rask_types::Type> {
-        let args = match decl {
-            rask_types::Type::UnresolvedGeneric { name, args } if name == "Vec" => args,
-            rask_types::Type::Generic { args, .. } => args,
-            _ => return None,
-        };
-        match args.first()? {
+    fn vec_elem_decl<'t>(&self, decl: &'t rask_types::Type) -> Option<&'t rask_types::Type> {
+        match self.ctx.lang_args(decl, rask_types::LangItem::Vec)?.first()? {
             rask_types::GenericArg::Type(inner) => Some(inner),
         }
     }
@@ -12408,8 +12426,8 @@ impl<'a> MirLowerer<'a> {
         decl: Option<&rask_types::Type>,
         depth: u32,
     ) -> Result<MirOperand, LoweringError> {
-        let (key_decl, val_decl) = match decl.and_then(|d| self.generic_head(d)) {
-            Some((_, args)) => {
+        let (key_decl, val_decl) = match decl.and_then(|d| self.ctx.lang_args(d, rask_types::LangItem::Map)) {
+            Some(args) => {
                 let at = |i: usize| match args.get(i) {
                     Some(rask_types::GenericArg::Type(t)) => Some(&**t),
                     _ => None,
@@ -12710,7 +12728,7 @@ impl<'a> MirLowerer<'a> {
         // The runtime renders a buffer slot as quoted text. Bytes aren't
         // text, so their elements are walked and each renders as itself.
         if kind == rask_mono::runtime_abi::RASK_ELEM_KIND_STRING
-            && !Self::vec_elem_decl(decl).is_some_and(|d| self.ctx.is_text(d))
+            && !self.vec_elem_decl(decl).is_some_and(|d| self.ctx.is_text(d))
         {
             return None;
         }

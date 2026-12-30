@@ -40,20 +40,20 @@ impl TypeChecker {
     /// Runs before the declarations, so a program's own `type alias` of the same
     /// name overwrites this one rather than the other way round.
     pub(super) fn collect_import_aliases(&mut self) {
-        let aliases: Vec<(String, TypeExpr)> = self
+        let aliases: Vec<(String, TypeExpr, rask_resolve::SymbolId)> = self
             .resolved
             .symbols
             .iter()
             .filter_map(|sym| match &sym.kind {
                 rask_resolve::SymbolKind::TypeAlias { target, from_import: true } => {
-                    Some((sym.name.clone(), target.clone()))
+                    Some((sym.name.clone(), target.clone(), sym.id))
                 }
                 _ => None,
             })
             .collect();
-        for (name, target) in aliases {
+        for (name, target, symbol) in aliases {
             if self.types.check_alias_cycle(&name, &target).is_none() {
-                self.types.register_alias(name, Vec::new(), target);
+                self.types.register_alias(name, Vec::new(), target, symbol);
             }
         }
         // `import time as tm`, so `tm.Duration` in a signature finds the
@@ -290,7 +290,7 @@ impl TypeChecker {
         for decl in decls {
             if let DeclKind::TypeAlias(a) = &decl.kind {
                 if a.is_transparent {
-                    self.in_code_at(decl.span, |this| this.register_transparent_alias(a, decl.span));
+                    self.in_code_at(decl.span, |this| this.register_transparent_alias(a, decl));
                 }
             }
         }
@@ -604,6 +604,7 @@ impl TypeChecker {
                 if rask_ast::attr::has(&t.attrs, "resource") {
                     self.pending_resource_interfaces.push((id, decl.span));
                 }
+                self.types.record_declared_type(decl.id, id);
             }
             DeclKind::Union(u) => {
                 self.check_declared_type_name(&u.name, "union", decl.span, false);
@@ -623,7 +624,7 @@ impl TypeChecker {
                     methods: vec![],
                     is_pub: a.is_pub,
                     attrs: vec![],
-                    doc: a.doc.clone(),
+                    doc: a.doc.clone(), name_span: rask_ast::Span::new(0, 0)
                 };
                 let id = self.register_struct(&s);
                 self.types.record_method_decl(id, decl.id);
@@ -698,10 +699,7 @@ impl TypeChecker {
                 // anything to infer. `todo()` leaves the function for certain
                 // and says nothing, so a `func record(…) { todo() }` got a
                 // fresh variable for its return that nothing ever solved.
-                let has_inferred_return = (f.ret_ty.is_none()
-                    && !f.is_pub
-                    && Self::body_returns_a_value(&f.body))
-                    || has_inferred_error;
+                let has_inferred_return = self.return_is_inferred(f) || has_inferred_error;
                 if !has_inferred_params && !has_inferred_return {
                     continue;
                 }
@@ -736,8 +734,7 @@ impl TypeChecker {
             Some(TypeExpr::Result { ok, err }) if err.is_name("_") => Some(ok.as_ref()),
             _ => None,
         };
-        let has_inferred_return =
-            f.ret_ty.is_none() && !f.is_pub && Self::body_returns_a_value(&f.body);
+        let has_inferred_return = self.return_is_inferred(f);
         let mut param_vars = Vec::new();
         for p in &f.params {
             if p.name == "self" {
@@ -753,6 +750,12 @@ impl TypeChecker {
             // `Config or _` → Result { ok: Config, err: fresh_var }
             let ok_ty = resolve_type_expr(ok, &self.types).unwrap_or(Type::Error);
             Type::Result { ok: Box::new(ok_ty), err: Box::new(self.ctx.fresh_var()) }
+        } else if has_inferred_return && !Self::body_returns_a_value(&f.body) {
+            // GC7: only `try` says anything, so this is `void or _`: the
+            // success side is `void`, the error union comes from the body.
+            // A `try` on an optional then has nowhere to send its `none`,
+            // as `void?` is no type.
+            Type::Result { ok: Box::new(Type::Unit), err: Box::new(self.ctx.fresh_var()) }
         } else if has_inferred_return {
             self.ctx.fresh_var()
         } else if let Some(t) = &f.ret_ty {
@@ -846,7 +849,8 @@ impl TypeChecker {
     /// A type's name where a value goes: `let w = Point`. A type name is a
     /// receiver (`Point.new()`, `Color.Red`) or a constructor (`Point(x: 1)`),
     /// never a value of its own, and lowering had nothing to give it
-    /// ("unresolved variable `Point`") (#1726).
+    /// ("unresolved variable `Point`") (#1726). The same holds for one named
+    /// through its module, `io.IoError`.
     pub(super) fn check_type_names_as_values(&mut self, decls: &[Decl]) {
         use rask_ast::expr::{Expr, ExprKind};
         use rask_resolve::SymbolKind;
@@ -871,10 +875,29 @@ impl TypeChecker {
             }
         }
         for e in exprs {
-            let (ExprKind::Ident(name) | ExprKind::GenericName { name, .. }) = &e.kind else { continue };
             if named_by_parent.contains(&e.id) {
                 continue;
             }
+            // `io.IoError` names the type through its module, and the resolver
+            // points the whole node at the type.
+            let name = match &e.kind {
+                ExprKind::Ident(name) | ExprKind::GenericName { name, .. } => name.clone(),
+                ExprKind::Field { object, field, .. } => {
+                    let through_module = self
+                        .resolved
+                        .resolutions
+                        .get(&object.id)
+                        .and_then(|id| self.resolved.symbols.get(*id))
+                        .is_some_and(|sym| {
+                            matches!(sym.kind, SymbolKind::BuiltinModule { .. } | SymbolKind::ExternalPackage { .. })
+                        });
+                    match object.name() {
+                        Some(module) if through_module => format!("{module}.{field}"),
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
             let Some(sym) = self.resolved.resolutions.get(&e.id).and_then(|id| self.resolved.symbols.get(*id)) else {
                 continue;
             };
@@ -886,7 +909,7 @@ impl TypeChecker {
                     | SymbolKind::TypeAlias { .. }
                     | SymbolKind::BuiltinType { .. }
             ) {
-                self.errors.push(TypeError::TypeNameAsValue { name: name.clone(), span: e.span });
+                self.errors.push(TypeError::TypeNameAsValue { name, span: e.span });
             }
         }
     }
@@ -1814,7 +1837,7 @@ impl TypeChecker {
                     let shown = match &i.target_ty {
                         TypeExpr::Named { args, .. } => TypeExpr::Named {
                             path: self.types.shown_name(type_id).split('.').map(str::to_string).collect(),
-                            args: args.clone(),
+                            args: args.clone(), at: rask_ast::WrittenAt::NONE
                         }
                         .to_string(),
                         other => other.to_string(),
@@ -1942,8 +1965,16 @@ impl TypeChecker {
         // name it's filed under so the two don't overwrite each other here —
         // and so they don't emit one symbol between them downstream.
         let interface = i.interface.as_ref().map(|t| (t, self.types.interface_name(t)));
-        if let Some((_, name)) = &interface {
+        if let Some((written, name)) = &interface {
             self.conformance_interfaces.insert(decl_id, name.clone());
+               // The header's interface and its arguments are written type
+            // names like any other, for the navigation tools.
+            if let (TypeExpr::Named { at, .. }, Some(id)) = (written, self.types.interface_decl(written)) {
+                self.types.note_written(*at, super::type_table::WrittenType::Decl(id));
+            }
+            for arg in written.args() {
+                let _ = resolve_type_expr(arg, &self.types);
+            }
         }
         let new_methods: Vec<_> = i
             .methods
@@ -2763,7 +2794,8 @@ impl TypeChecker {
     /// Put a transparent alias in the table. Runs before any other declaration
     /// is registered; `register_type_alias` checks its target later, once
     /// every type it may name is known.
-    fn register_transparent_alias(&mut self, a: &TypeAliasDecl, span: rask_ast::Span) {
+    fn register_transparent_alias(&mut self, a: &TypeAliasDecl, decl: &Decl) {
+        let span = decl.span;
         // T6: check for cycles before registering
         if let Some(path) = self.types.check_alias_cycle(&a.name, &a.target) {
             self.errors.push(TypeError::CyclicTypeAlias {
@@ -2774,7 +2806,11 @@ impl TypeChecker {
             return;
         }
         let params = a.type_params.iter().map(|p| p.name.clone()).collect();
-        self.types.register_alias(a.name.clone(), params, a.target.clone());
+        // The resolver defines a symbol for every alias declaration it sees,
+        // and the checker only registers declarations the resolver saw.
+        let symbol = *self.resolved.decl_symbols.get(&decl.id)
+            .unwrap_or_else(|| panic!("alias `{}` reached the checker without a resolved symbol", a.name));
+        self.types.register_alias(a.name.clone(), params, a.target.clone(), symbol);
     }
 
     pub(super) fn register_type_alias(&mut self, a: &TypeAliasDecl, span: rask_ast::Span) {
@@ -3758,11 +3794,22 @@ impl TypeChecker {
             // accepts eligible types without an explicit `T implements`.
             // A conformance whose methods carry a `where` carries it too, so a
             // `T: Equal` bound refuses `Bx<Sock>` as `==` on it does.
+            //
+            // A `clone` the type writes for every instance is its clone
+            // whatever its fields are (CL2), so it is Cloneable without
+            // deriving one. A `Fresh` holding an `any Grows` wrote one and was
+            // refused as a `Vec<Fresh>` element, while a struct holding that
+            // `Vec` derived a clone that called it.
+            let own_clone = declared("clone") && !self.types.is_linear_value(&self_ty);
             for (ok, iface) in [(eq_ok, "Equal"), (hash_ok, "Hashable"), (cmp_ok, "Comparable"), (clone_ok, "Cloneable")] {
-                if !ok {
+                let own = iface == "Cloneable" && own_clone;
+                if !ok && !own {
                     continue;
                 }
                 self.types.record_derived_conformance(id, iface);
+                if own {
+                    continue;
+                }
                 let condition = Self::derive_bounds(&shape, iface);
                 if !condition.is_empty() {
                     self.types.record_conformance_condition(id, &TypeExpr::named(iface), condition);
@@ -4740,10 +4787,58 @@ impl TypeChecker {
             }
             DeclKind::TypeAlias(a) => {
                 let params = a.type_params.iter().map(|p| p.name.clone()).collect();
-                self.with_type_params(params, |this| this.resolve_written(&a.target, decl.span));
+                let target = self.with_type_params(params, |this| this.resolve_written(&a.target, decl.span));
+                if let Some(target) = target.filter(|_| !a.is_transparent) {
+                    self.note_inherited_interfaces(a, &target, decl.span);
+                }
             }
             _ => {}
         }
+    }
+
+    /// A newtype's `implements` clause promises the wrapped type's methods
+    /// (type.aliases/T11, T12), so the wrapped type has to have them, its
+    /// parameters through their declared bounds. `type Wr<T> = T implements
+    /// Cloneable` cloned whatever `T` was; it needs `T: Cloneable` (T4).
+    /// An interface whose methods the newtype writes itself, in an `extend`,
+    /// asks nothing of the wrapped type. Checked once here, as a struct's
+    /// field types are; uses of the newtype still check their arguments.
+    fn note_inherited_interfaces(&mut self, a: &rask_ast::decl::TypeAliasDecl, target: &Type, span: Span) {
+        let Some(id) = self.types.get_type_id(&a.name) else { return };
+        let Some(TypeDef::NominalAlias { methods, .. }) = self.types.get(id) else { return };
+        let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+        let inherited: Vec<TypeExpr> = a
+            .with_interfaces
+            .iter()
+            .filter(|i| checker.names_an_interface(i))
+            .filter(|i| {
+                !checker
+                    .interface_methods_written(i)
+                    .iter()
+                    .all(|m| methods.iter().any(|own| own.name == m.name))
+            })
+            .cloned()
+            .collect();
+        if inherited.is_empty() {
+            return;
+        }
+        let mut param_bounds: std::collections::HashMap<String, Vec<TypeExpr>> =
+            self.types.param_bounds(id).iter().map(|(p, b)| (p.clone(), b.clone())).collect();
+        for p in &a.type_params {
+            param_bounds.entry(p.name.clone()).or_default();
+        }
+        self.pending_bound_checks.push(super::validate::BoundObligation {
+            ty: target.clone(),
+            bounds: inherited,
+            args: Vec::new(),
+            on_type: None,
+            span,
+            scope: Vec::new(),
+            param_bounds,
+            in_type_decl: true,
+            within: None,
+            inherited_by: Some(a.name.clone()),
+        });
     }
 }
 
