@@ -46,7 +46,7 @@ pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConvers
 pub use type_table::{primitive_spelling, Fit, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook, WrittenType};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
-pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion, ExpectTextMisuse};
+pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion, ExpectTextMisuse, NotIterableShape};
 pub use parse_type::resolve_type_expr;
 
 pub use generics::{bind_header_patterns, header_pattern_names};
@@ -402,6 +402,9 @@ pub struct TypeChecker {
     /// even when it did infer — `let x: f64 = "42".parse<i64>()!` type-checked
     /// and ran the float parse (#1029).
     pub(super) written_method_type_args: HashMap<NodeId, Vec<Type>>,
+    /// A `for` loop's source as written, when it's a path (`b.h`), by its
+    /// node: what an E0827 fix quotes.
+    pub(super) loop_sources: HashMap<NodeId, String>,
     /// TR5 checks whose container hadn't resolved yet when the call was walked
     /// — `(argument node, was it an `as any Interface`, receiver, argument)`.
     pub(super) pending_interface_elem_coercions:
@@ -972,6 +975,7 @@ impl TypeChecker {
             module_function_values: HashMap::new(),
             callee_ident: None,
             written_method_type_args: HashMap::new(),
+            loop_sources: HashMap::new(),
             pending_interface_elem_coercions: Vec::new(),
             pending_interface_coercions: Vec::new(),
             try_block_errors: Vec::new(),
@@ -1245,6 +1249,7 @@ impl TypeChecker {
         self.check_resource_interfaces();
         self.check_type_names_as_values(decls);
         self.collect_gradual_fns(decls);
+        self.collect_uncalled_generics(decls);
 
         // Global scope for module-level bindings (imports, etc.)
         self.push_scope();
@@ -1278,11 +1283,12 @@ impl TypeChecker {
             }
         }
         let bodies: Vec<&Decl> =
-            decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d)).collect();
+            decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d) && !self.is_uncalled_generic(d)).collect();
         for decl in self.inferred_bodies_first(&bodies) {
             self.in_code_at(decl.span, |this| this.check_decl(decl));
         }
         self.check_gradual_copies();
+        self.check_uncalled_generics(decls);
         self.check_pending_derived();
         self.pop_scope();
 

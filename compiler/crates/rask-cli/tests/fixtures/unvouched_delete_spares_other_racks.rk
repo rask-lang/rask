@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A delete through a link read out of a vector can't say which node it took,
+// but it took one from `r`. Links to another node type, or into another rack
+// that never moves, still name live nodes (#2894).
+import memory.{Rack}
+
+struct Node {
+    n: i64
+}
+
+struct Other {
+    n: i64
+}
+
+func main() {
+    mut r: Rack<Node> = Rack.new()
+    mut o: Rack<Other> = Rack.new()
+    mut q: Rack<Node> = Rack.new()
+    let ol = o.insert(Other(n: 7))
+    let ql = q.insert(Node(n: 8))
+    r.insert(Node(n: 1))
+    r.insert(Node(n: 2))
+    let v = r.nodes()
+    r.delete(v[0])
+    for x in r.nodes() {
+        r.delete(x)
+    }
+    println("{ol.n} {ql.n} {r.len()}")
+}

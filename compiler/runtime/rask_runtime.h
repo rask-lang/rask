@@ -1128,6 +1128,16 @@ int32_t     rask_libc_unlink(const char *path);
 int32_t     rask_libc_mkdir(const char *path, uint32_t mode);
 int32_t     rask_libc_access(const char *path, int32_t mode);
 void       *rask_libc_fopen(const char *path, const char *mode);
+int32_t     rask_libc_fclose(void *f);
+int32_t     rask_libc_ferror(void *f);
+size_t      rask_libc_fread(void *ptr, size_t size, size_t count, void *f);
+size_t      rask_libc_fwrite(const void *ptr, size_t size, size_t count, void *f);
+int32_t     rask_libc_fseek(void *f, int64_t offset, int32_t whence);
+int64_t     rask_libc_ftell(void *f);
+size_t      rask_libc_strlen(const char *s);
+char       *rask_libc_getcwd(char *buf, size_t size);
+char       *rask_libc_getenv(const char *name);
+char       *rask_libc_realpath(const char *path, char *resolved);
 void       *rask_libc_opendir(const char *path);
 const char *rask_libc_readdir(void *dir);
 int32_t     rask_libc_closedir(void *dir);
@@ -1417,6 +1427,17 @@ int  rask_in_ffi_boundary(void);
 
 // Thread-local panic location — codegen sets before panicking calls
 void rask_set_panic_location(const char *file, int32_t line, int32_t col);
+
+// The user's call into the stdlib body now running, which that body's panics
+// report (#2880). Codegen brackets each such call with these; `save` is a slot
+// in the caller's frame that keeps the outer site until the call returns.
+typedef struct RaskCallSite {
+    const char *file;
+    int32_t     line;
+    int32_t     col;
+} RaskCallSite;
+void rask_call_site_enter(RaskCallSite *save, const char *file, int32_t line, int32_t col);
+void rask_call_site_leave(const RaskCallSite *save);
 
 // Location-aware panic wrappers for codegen
 void rask_panic_unwrap(int32_t was_error);

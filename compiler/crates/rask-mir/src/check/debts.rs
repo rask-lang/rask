@@ -337,8 +337,11 @@ fn paid(frame: &Frame, stmt: &MirStmt) -> Vec<Place> {
         }
         MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => out.extend(part(value)),
         // `self.inner.close()` on an `any Closer` part: the method takes the box.
-        MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
-            out.extend(part(&MirOperand::Local(*interface_object)))
+        MirStmtKind::InterfaceCall { interface_object, takes_receiver, args, taken, .. } => {
+            if *takes_receiver {
+                out.extend(part(&MirOperand::Local(*interface_object)));
+            }
+            out.extend(args.iter().zip(taken).filter(|(a, t)| **t && !frame.is_address(a)).filter_map(|(a, _)| part(a)));
         }
         _ => {}
     }

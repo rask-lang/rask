@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `for mutate (a, b) in xs` binds each name to its field of the element,
+// where it sits. The names used to be copies, so every write was lost
+// (#2942).
+
+import memory.Rack
+import memory.Link
+
+struct Node { val: i64 }
+
+func bump_vec(mutate xs: Vec<(i64, string)>) {
+    for mutate (a, b) in xs {
+        a = a + 10
+        b = "n{a}"
+    }
+}
+
+func bump_array(mutate xs: [(i64, string); 2]) {
+    for mutate (a, b) in xs {
+        a = a * 3
+        b = "{b}!"
+    }
+}
+
+test "a Vec of pairs writes through" {
+    mut v = Vec.from([(1, "x"), (2, "y")])
+    bump_vec(mutate v)
+    assert v[0].0 == 11
+    assert v[0].1 == "n11"
+    assert v[1].0 == 12
+    assert v[1].1 == "n12"
+}
+
+test "a mutate array parameter writes through" {
+    mut arr = [(4, "p"), (5, "q")]
+    bump_array(mutate arr)
+    assert arr[0].0 == 12
+    assert arr[0].1 == "p!"
+    assert arr[1].0 == 15
+    assert arr[1].1 == "q!"
+}
+
+test "a local array writes through" {
+    mut local = [(7, "r"), (8, "s")]
+    for mutate (k, w) in local {
+        k += 1
+        w = "{w}{k}"
+    }
+    assert local[0].0 == 8
+    assert local[0].1 == "r8"
+    assert local[1].1 == "s9"
+}
+
+test "a field that owns storage is the element's own" {
+    mut rows: Vec<(i64, Vec<i64>)> = Vec.new()
+    rows.push((1, Vec.new()))
+    rows.push((2, Vec.from([5])))
+    for mutate (n, tags) in rows {
+        tags.push(n * 100)
+        n = n + 1
+    }
+    assert rows[0].0 == 2
+    assert rows[0].1[0] == 100
+    assert rows[1].0 == 3
+    assert rows[1].1[1] == 200
+}
+
+test "leaving early keeps the writes made so far" {
+    mut v = Vec.from([(1, 0), (2, 0), (3, 0)])
+    for mutate (a, b) in v {
+        if a == 3 {
+            break
+        }
+        b = a * a
+    }
+    assert v[0].1 == 1
+    assert v[1].1 == 4
+    assert v[2].1 == 0
+}
+
+// A link stored through a name placed in an array slot is a real edge:
+// deleting its target clears it (it used to dangle).
+test "a link written into an array element clears on delete" {
+    mut r = Rack<Node>.new()
+    let b = r.insert(Node(val: 2))
+    let none_link: Link<Node>? = none
+    mut arr = [(none_link, 1), (none_link, 2)]
+    for mutate (l, n) in arr {
+        l = b
+    }
+    assert arr[1].0 != none
+    r.delete(b)
+    assert arr[0].0 == none
+    assert arr[1].0 == none
+}
+
+test "a single binding over an array of links clears on delete" {
+    mut r = Rack<Node>.new()
+    let b = r.insert(Node(val: 2))
+    let none_link: Link<Node>? = none
+    mut arr = [none_link, none_link]
+    for mutate l in arr {
+        l = b
+    }
+    r.delete(b)
+    assert arr[0] == none
+    assert arr[1] == none
+}
