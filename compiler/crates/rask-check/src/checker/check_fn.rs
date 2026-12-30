@@ -1052,6 +1052,10 @@ impl TypeChecker {
             /// `return`.
             collecting: bool,
             found: bool,
+            /// Tuples matched on: `match (self, other)` looks at both in
+            /// place, like `match self` does, and a payload bound out of
+            /// either is a view. Nothing is given away.
+            scrutinees: std::collections::HashSet<rask_ast::NodeId>,
         }
         impl Scan<'_> {
             /// `self` or a field chain off it, not Copy.
@@ -1127,10 +1131,15 @@ impl TypeChecker {
                 match &e.kind {
                     // A closure's `return` is the closure's.
                     ExprKind::Closure { .. } => return false,
+                    ExprKind::Match { scrutinee, .. } if matches!(scrutinee.kind, ExprKind::Tuple(_)) => {
+                        self.scrutinees.insert(scrutinee.id);
+                    }
                     ExprKind::StructLit { fields, .. } if fields.iter().any(|f| self.self_storage(&f.value)) => {
                         self.found = true;
                     }
-                    ExprKind::Tuple(parts) | ExprKind::Array(parts) if parts.iter().any(|p| self.self_storage(p)) => {
+                    ExprKind::Tuple(parts) | ExprKind::Array(parts)
+                        if !self.scrutinees.contains(&e.id) && parts.iter().any(|p| self.self_storage(p)) =>
+                    {
                         self.found = true;
                     }
                     ExprKind::MethodCall { object, method, args, .. }
@@ -1168,7 +1177,7 @@ impl TypeChecker {
                 !self.found
             }
         }
-        let mut scan = Scan { checker: self, self_ty, views: Default::default(), collecting: true, found: false };
+        let mut scan = Scan { checker: self, self_ty, views: Default::default(), collecting: true, found: false, scrutinees: Default::default() };
         rask_ast::visit::visit_body(body, &mut scan);
         scan.collecting = false;
         rask_ast::visit::visit_body(body, &mut scan);

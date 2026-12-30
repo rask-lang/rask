@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A private method that only matches on `(self, other)` keeps a borrowed
+// `self`, like one that matches on `self` alone. A tuple holding `self` was
+// counted as giving the receiver away even as a match scrutinee, so the
+// method was inferred `take self` and a loop calling it was "use of
+// maybe-moved value" (#3096). A payload bound out of the tuple is a view,
+// as it is from `match self`. A tuple that is built and returned still
+// hands the receiver on.
+
+enum Shape {
+    Circle(f64)
+    Poly(Vec<string>)
+}
+
+extend Shape {
+    func same_kind(self, other: Shape) -> bool {
+        return match (self, other) {
+            (Shape.Circle, Shape.Circle) => true,
+            (Shape.Poly, Shape.Poly) => true,
+            _ => false,
+        }
+    }
+
+    func total(self, other: Shape) -> usize {
+        return match (self, other) {
+            (Shape.Poly(v), Shape.Poly(w)) => v.len() + w.len(),
+            (Shape.Poly(v), _) => v.len(),
+            _ => 0,
+        }
+    }
+
+    func with_n(self, n: i64) {
+        return (self, n)
+    }
+}
+
+func poly(n: usize) -> Shape {
+    mut v = Vec.new()
+    for i in 0..n {
+        v.push("p")
+    }
+    return Shape.Poly(v)
+}
+
+test "a match on a tuple holding self borrows the receiver" {
+    let a = poly(1)
+    let b = poly(2)
+    let c = Shape.Circle(1.0)
+    mut hits = 0
+    for i in 0..3 {
+        if a.same_kind(b) {
+            hits += 1
+        }
+        if !a.same_kind(c) {
+            hits += 1
+        }
+    }
+    assert hits == 6
+    assert a.total(b) == 3
+    assert a.total(c) == 1
+    assert c.total(a) == 0
+}
+
+test "a built tuple still hands the receiver on" {
+    let a = poly(2)
+    let p = a.with_n(4)
+    assert p.1 == 4
+    assert p.0.total(Shape.Circle(0.0)) == 2
+}
