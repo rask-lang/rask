@@ -365,9 +365,7 @@ impl TypeChecker {
         loop {
             let mut changed = false;
             for decl in decls {
-                if let DeclKind::Impl(i) = &decl.kind {
-                    changed |= self.infer_self_mode_from_places(i, decl.id);
-                }
+                changed |= self.infer_self_mode_from_places(decl);
             }
             if !changed {
                 break;
@@ -3114,18 +3112,46 @@ impl TypeChecker {
     /// `take self` instead, whatever else it does: the call then moves the
     /// receiver (#2737). That is recorded in `take_self_fns` for check_fn
     /// and lowering. Says whether it upgraded any.
-    fn infer_self_mode_from_places(&mut self, i: &rask_ast::decl::ImplDecl, decl_id: rask_ast::NodeId) -> bool {
-        let Some(type_id) = self.impl_target_id(&i.target_ty) else { return false };
-        let self_ty = Type::Named(type_id);
-        // A field of a parameter type answers through the parameter's bounds,
-        // the header's and the block's `where` (#2159).
-        let mut block_bounds = declared_header_bounds(i, &self.types);
-        for tp in &i.where_bounds {
-            block_bounds.entry(tp.name.clone()).or_default().extend(tp.bound_types());
+    ///
+    /// Methods written in the type's own body (`struct Bag { … func add(self)
+    /// … }`) are asked too: skipped, `add` stayed a borrow at the call while
+    /// its body wrote through `self`, so a `let` binding was changed (#2949).
+    fn infer_self_mode_from_places(&mut self, decl: &Decl) -> bool {
+        match &decl.kind {
+            DeclKind::Impl(i) => {
+                let Some(type_id) = self.impl_target_id(&i.target_ty) else { return false };
+                // A field of a parameter type answers through the parameter's
+                // bounds, the header's and the block's `where` (#2159).
+                let mut block_bounds = declared_header_bounds(i, &self.types);
+                for tp in &i.where_bounds {
+                    block_bounds.entry(tp.name.clone()).or_default().extend(tp.bound_types());
+                }
+                self.infer_self_modes(type_id, &i.methods, i.interface.is_some(), block_bounds, decl.id)
+            }
+            DeclKind::Struct(rask_ast::decl::StructDecl { name, methods, .. })
+            | DeclKind::Enum(rask_ast::decl::EnumDecl { name, methods, .. }) => {
+                let Some(type_id) = self.types.get_type_id(name) else { return false };
+                let bounds = self.types.param_bounds(type_id).iter().cloned().collect();
+                self.infer_self_modes(type_id, methods, false, bounds, decl.id)
+            }
+            _ => false,
         }
+    }
+
+    /// `infer_self_mode_from_places` for one block of methods on `type_id`.
+    /// A block that fills in an interface (`conformance`) gets only `mutate`.
+    fn infer_self_modes(
+        &mut self,
+        type_id: rask_types::TypeId,
+        methods: &[FnDecl],
+        conformance: bool,
+        block_bounds: std::collections::HashMap<String, Vec<TypeExpr>>,
+        decl_id: rask_ast::NodeId,
+    ) -> bool {
+        let self_ty = Type::Named(type_id);
         let saved_bounds = std::mem::take(&mut self.current_type_param_bounds);
         let mut upgrade: Vec<(String, SelfParam)> = Vec::new();
-        for m in &i.methods {
+        for m in methods {
             let plain = m.params.iter().any(|p| p.name == "self" && !p.is_mutate && !p.is_take);
             if m.is_pub || !plain {
                 continue;
@@ -3136,7 +3162,7 @@ impl TypeChecker {
             }
             // A method that fills in an interface's takes the receiver the
             // way the interface says, so only `mutate` is inferred there.
-            let mode = if i.interface.is_none() && self.body_gives_away_self(&m.body, &self_ty) {
+            let mode = if !conformance && self.body_gives_away_self(&m.body, &self_ty) {
                 // check_fn and lowering read the decision from here.
                 self.take_self_fns.insert(m.id);
                 SelfParam::Take

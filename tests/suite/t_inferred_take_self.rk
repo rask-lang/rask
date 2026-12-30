@@ -5,6 +5,8 @@
 // as handing out the caller's vector under a second name (E0872), though the
 // spec says the mode is inferred from the body (#2737). Now the call moves the
 // receiver and the method owns it, so nothing is freed twice or leaked.
+// The same holds for a method in the struct's own body (#2949) and for one
+// with an untyped parameter, which is checked once per call (#2950).
 
 struct Stats {
     count: usize
@@ -14,6 +16,15 @@ struct Stats {
 struct Builder {
     items: Vec<string>
     name: string
+}
+
+// Declared in the struct's own body rather than an `extend` block.
+struct Bag {
+    items: Vec<string>
+
+    func finish(self) -> Vec<string> {
+        return self.items
+    }
 }
 
 extend Builder {
@@ -49,6 +60,14 @@ extend Builder {
     // A string field is Copy, so returning it lends nothing: still a borrow.
     func label(self) -> string {
         return self.name
+    }
+
+    // `extra` has no written type: each call checks a copy, and every copy
+    // takes `self`.
+    func done_with(self, extra) -> Vec<string> {
+        mut v = self.done()
+        v.push("{extra}")
+        return v
     }
 
     // Only reads: stays a borrow, and the caller keeps its value.
@@ -101,4 +120,21 @@ test "a reader keeps the receiver" {
     assert b.label() == "x"
     assert b.count() == 2
     assert b.label() == "x"
+}
+
+test "a method in the struct's own body that returns a field takes self" {
+    mut v = Vec.new()
+    v.push("a")
+    let b = Bag(items: v)
+    let w = b.finish()
+    assert w[0] == "a"
+}
+
+test "a method with an untyped parameter takes self in every copy" {
+    let b = make()
+    let w = b.done_with("c")
+    assert w[2] == "c"
+    let c = make()
+    let n = c.done_with(7)
+    assert n[2] == "7"
 }
