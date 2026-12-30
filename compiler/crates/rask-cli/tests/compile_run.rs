@@ -3133,6 +3133,23 @@ fn error_resource_unconsumed_in_test_body() {
 // compile. The default and both explicit locks pass, so the test also pins down
 // that the error is about `Local` and not about `spawn`.
 // A `@local` value moved to another task (mem.resources/RL1, E0993), and a
+// A `??` whose fallback settles only in the retry of deferred calls (#2817).
+#[test]
+fn run_coalesce_late_fallback() {
+    let (out, code) = compile_and_run("coalesce_late_fallback.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "2");
+}
+
+// A call that builds a new closure from a string, like `chars()`, gives
+// each side of a task its own (#2813).
+#[test]
+fn run_task_beside_fresh_sequences() {
+    let (out, code) = compile_and_run("task_fresh_sequences.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "2 2");
+}
+
 // `@local` family named on both sides of a joined task (RL3, E0961).
 #[test]
 fn error_a_local_value_cannot_be_sent() {

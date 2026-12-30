@@ -258,6 +258,15 @@ impl TypeChecker {
                         self.deferred_shapes.push(c);
                     }
                 }
+                // A `??` whose fallback is a closure parameter its caller pins
+                // late: `.map(|x| … v.map(|y| f(y) ?? x) …)` on a receiver that
+                // settles only in the retry of deferred calls. Dropped here, the
+                // inner closure's return type stayed open (#2817).
+                c @ TypeConstraint::Coalesce { .. } => {
+                    if Self::shape_waits_on(&c).is_some_and(|t| matches!(self.ctx.apply(t), Type::Var(_))) {
+                        self.deferred_shapes.push(c);
+                    }
+                }
                 // A widening into `T?` whose value never settled. The coercion
                 // re-defers while the value is a variable, waiting to find out
                 // whether it's already optional — and if nothing ever tells it,
@@ -420,6 +429,7 @@ impl TypeChecker {
             TypeConstraint::TakePlace { place, .. } => Some(place),
             TypeConstraint::Projection { base, .. } => Some(base),
             TypeConstraint::Lanewise { arg, .. } => Some(arg),
+            TypeConstraint::Coalesce { default, .. } => Some(default),
             _ => None,
         }
     }
