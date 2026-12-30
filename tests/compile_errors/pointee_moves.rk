@@ -18,59 +18,59 @@ enum Shape { Circle(f64), Poly(Vec<f64>) }
 
 func pushed(p: *string, ns: *Vec<string>) {
     mut v: Vec<Vec<string>> = Vec.new()
-    v.push(unsafe *ns)                 // [E1018]
+    v.push(unsafe *ns)                 // [E1022]
 }
 
 func returned(p: *Vec<i64>) -> Vec<i64> {
     let c = unsafe *p
-    return c                           // [E1018]
+    return c                           // [E1022]
 }
 
 func bound_mut(p: *Vec<i64>) {
-    mut w = unsafe *p                  // [E1018]
+    mut w = unsafe *p                  // [E1022]
     w.push(1)
 }
 
 func in_field(p: *Vec<string>) -> Holder {
-    return Holder(names: unsafe *p)    // [E1018]
+    return Holder(names: unsafe *p)    // [E1022]
 }
 
 func parts(pn: *Named, pv: *Vec<Vec<i64>>, pt: *(Vec<i64>, i64), ps: *Shape, po: *(Vec<i64>?)) {
     mut tags: Vec<Vec<string>> = Vec.new()
-    tags.push((unsafe *pn).tags)       // [E1018]
+    tags.push((unsafe *pn).tags)       // [E1022]
     let m = unsafe *pn
-    tags.push(m.tags)                  // [E1018]
+    tags.push(m.tags)                  // [E1022]
     let Named(id, tags as t) = unsafe *pn
-    tags.push(t)                       // [E1018]
+    tags.push(t)                       // [E1022]
     mut ints: Vec<Vec<i64>> = Vec.new()
-    ints.push((unsafe *pv)[0])         // [E1018]
-    ints.push((unsafe *pt).0)          // [E1018]
-    ints.push((unsafe *po)!)           // [E1018]
-    ints.push((unsafe *po) ?? Vec.new())   // [E1018]
+    ints.push((unsafe *pv)[0])         // [E1022]
+    ints.push((unsafe *pt).0)          // [E1022]
+    ints.push((unsafe *po)!)           // [E1022]
+    ints.push((unsafe *po) ?? Vec.new())   // [E1022]
     mut fs: Vec<Vec<f64>> = Vec.new()
     match unsafe *ps {
         Shape.Circle(r) => println("{r}"),
-        Shape.Poly(xs) => fs.push(xs), // [E1018]
+        Shape.Poly(xs) => fs.push(xs), // [E1022]
     }
 }
 
 func in_block(pn: *Named, pv: *Vec<Vec<i64>>, pt: *(Vec<i64>, i64)) {
     mut tags: Vec<Vec<string>> = Vec.new()
-    tags.push(unsafe { (*pn).tags })   // [E1018]
+    tags.push(unsafe { (*pn).tags })   // [E1022]
     mut ints: Vec<Vec<i64>> = Vec.new()
-    ints.push(unsafe { (*pv)[0] })     // [E1018]
-    ints.push(unsafe { (*pt).0 })      // [E1018]
+    ints.push(unsafe { (*pv)[0] })     // [E1022]
+    ints.push(unsafe { (*pt).0 })      // [E1022]
 }
 
 func block_returned(pn: *Named) -> Vec<string> {
     unsafe {
         let t = (*pn).tags
-        return t                       // [E1018]
+        return t                       // [E1022]
     }
 }
 
 func tried(po: *(Vec<i64>?)) -> Vec<i64>? {
-    return try (unsafe *po)            // [E1018]
+    return try (unsafe *po)            // [E1022]
 }
 
 func main() {

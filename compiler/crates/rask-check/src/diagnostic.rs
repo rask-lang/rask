@@ -2168,7 +2168,7 @@ impl ToDiagnostic for crate::TypeError {
 
             PointeeReadMoves { ty, span } => {
                 Diagnostic::error(format!("`read()` through a pointer can't copy a `{ty}`"))
-                    .with_code("E1018")
+                    .with_code("E1021")
                     .with_primary(*span, format!("`{ty}` moves, and the one at the pointer would still own the same memory"))
                     .with_fix("take it out and leave another in its place:\n    let old = p.replace(v)\nor copy what it holds:\n    let copy = (unsafe *p).clone()\nor use it where it lies: `unsafe p.len()`, `unsafe p.name`")
                     .with_why("`read()` copies the bytes and leaves the value where it is. For a type that moves, those bytes name a block only one owner may free, so the copy and the original would free it twice. Only a type that copies can be read out this way [mem.unsafe]")
