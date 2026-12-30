@@ -231,7 +231,6 @@ fn header_owner(target: &TypeExpr, header_params: Option<&[String]>) -> Option<M
     Some(MethodOwner { params, template: target.clone(), bounds: Vec::new(), comptime_params: Vec::new() })
 }
 
-/// Methods declared directly by a type declaration or an `extend` block.
 /// A method as `method_table` files it: the method, the declaration it
 /// sits in, and the type its `self` is.
 ///
@@ -257,6 +256,7 @@ impl Method<'_> {
     }
 }
 
+/// Methods declared directly by a type declaration or an `extend` block.
 fn methods_of(decl: &Decl) -> &[FnDecl] {
     match &decl.kind {
         DeclKind::Struct(s) => &s.methods,
