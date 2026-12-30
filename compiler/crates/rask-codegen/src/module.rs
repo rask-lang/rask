@@ -1498,12 +1498,12 @@ impl CodeGenerator {
                         let mir_ty = extern_mir_type(&decl.param_types[i]);
                         sig.params.push(AbiParam::new(mir_to_cranelift_type(&mir_ty)?));
                     }
-                    CArg::Registers(pieces) => {
+                    CArg::Registers { pieces, .. } => {
                         for p in pieces {
                             sig.params.push(AbiParam::new(piece_type(p.kind)));
                         }
                     }
-                    CArg::StackCopy(size) => sig.params.push(AbiParam::special(
+                    CArg::StackCopy { bytes: size, .. } => sig.params.push(AbiParam::special(
                         types::I64,
                         ArgumentPurpose::StructArgument(*size),
                     )),
