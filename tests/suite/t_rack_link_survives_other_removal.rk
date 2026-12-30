@@ -228,3 +228,15 @@ test "popping through a copy of a reused variable's copy" {
     assert s.len() == 1
     assert w.len() == 0
 }
+
+test "popping a rack pushed on top before the vector left its field" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 17))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p.racks.push(Rack.new())
+    mut old = p.racks
+    old.pop()
+    assert a.fd == 17
+    assert old.len() == 1
+}

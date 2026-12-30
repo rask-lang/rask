@@ -1399,6 +1399,33 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
             pushes > pops
         };
+        // Does the take at `taken` hand out the rack put at `put` into
+        // `c`, whose vector reached the receiver through the copy read at
+        // `read`? The rack's place is followed through the calls on `c` up
+        // to the copy, then through those on the receiver after it:
+        // `v.push(r)`, `v.push(x)`, `mut old = v`, `old.pop()` takes `x`.
+        let copied_taken = |c: Spot, put: (usize, usize), read: (usize, usize)| -> Option<LinkLoss> {
+            let maybe = Some(LinkLoss::ElementFreed);
+            if reaches(read, read) || reaches(taken, taken) || escaped_since(recv, None, got_at) {
+                return maybe;
+            }
+            let steps: Vec<_> = between(recv, read, taken).into_iter().filter(|&(_, s)| !matches!(s, VecStep::Read)).collect();
+            if !steps.iter().all(|&(p, _)| surely_before(read, p) && surely_before(p, taken)) {
+                return maybe;
+            }
+            let (mut end, mut front) = slots_at(c, put, read, Some(read));
+            let mut steps = steps;
+            steps.sort_unstable_by(|a, b| chain_order(&a.0, &b.0));
+            for (p, step) in steps {
+                for pos in std::iter::once(&mut end).chain(front.as_mut()) {
+                    *pos = pos.after(step, &constant);
+                    if *pos == Slot::Out && !kept_out(p, taken) {
+                        *pos = Slot::Lost;
+                    }
+                }
+            }
+            taken_from((end, front), step_at(recv, taken))
+        };
         // How the rack `r` sits in `recv` while the element is taken: at
         // this index or key for sure, or maybe. Through what holds it too:
         // `inner.push(r)` then `outer.push(inner)`, or an element taken
@@ -1429,10 +1456,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     let held = holders.get(&v).or_else(|| holders.get(&came_from(v))).copied()?;
                     // Which vector a copy holds isn't followed: the rack may be taken.
                     if !c.same(recv) {
-                        if copy_read(c, put).is_some_and(newer_on_top) {
-                            return None;
-                        }
-                        return Some(both_sure(held, LinkLoss::ElementFreed));
+                        let how = match copy_read(c, put) {
+                            Some(read) if newer_on_top(read) => None,
+                            Some(read) => copied_taken(c, put, read),
+                            None => Some(LinkLoss::ElementFreed),
+                        }?;
+                        return Some(both_sure(held, how));
                     }
                     let how = match (c.nested, recv.nested) {
                         // Into a container in one element, out of one in
