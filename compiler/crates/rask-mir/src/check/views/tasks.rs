@@ -119,7 +119,7 @@ pub(super) fn footprint(frame: &Frame, program: &Program, closure: LocalId) -> (
     let mut reads = Vec::new();
     for c in footprint_closures(frame, closure) {
         let (body, captures) = frame.closure_fn[&c];
-        let through = |via: Through, block: Option<u32>, off: u32, len: u32| match via {
+        let through = |via: Through, block: super::Blocks, off: u32, len: u32| match via {
             Through::Capture(k) => {
                 captures.iter().find(|c| c.by_ref && c.offset == k).map(|c| frame.handed(c.local_id, block, off, len))
             }
@@ -597,11 +597,8 @@ fn loaner(func: &MirFunction, l: LocalId) -> Option<Loaner> {
             _ => None,
         };
     }
-    func.holds.iter().find_map(|h| match &h.binding {
-        Some((b, _)) if *b == l => Some(match h.form {
-            crate::HoldForm::With => Loaner::With(h.collection.clone()),
-            _ => Loaner::Loop(h.collection.clone()),
-        }),
-        _ => None,
+    func.holds.iter().find(|h| h.bindings.iter().any(|(b, _)| *b == l)).map(|h| match h.form {
+        crate::HoldForm::With => Loaner::With(h.collection.clone()),
+        _ => Loaner::Loop(h.collection.clone()),
     })
 }

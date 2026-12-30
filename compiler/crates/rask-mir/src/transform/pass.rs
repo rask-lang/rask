@@ -19,6 +19,8 @@ pub struct PassContext {
     pub target: rask_ast::Target,
     /// DI5: inline region metadata per caller function name.
     pub inline_regions: HashMap<crate::FuncId, Vec<InlineRegion>>,
+    /// The calls each inlined block was copied for (`inline::InlineSites`).
+    pub inline_sites: crate::transform::inline::InlineSites,
     /// Accumulated diagnostics from analysis passes (typestate errors, etc.).
     pub diagnostics: Vec<Diagnostic>,
     /// BE1: Number of bounds checks proven unnecessary by interval analysis.
@@ -247,7 +249,7 @@ impl MirPass for InliningPass {
     fn name(&self) -> &str { "inlining" }
     fn run(&self, fns: &mut Vec<MirFunction>, ctx: &mut PassContext) {
         ctx.made_for_calls.extend(crate::transform::dead_fns::named_anywhere(fns));
-        ctx.inline_regions = crate::transform::inline::inline_functions(fns, ctx.target);
+        (ctx.inline_regions, ctx.inline_sites) = crate::transform::inline::inline_functions(fns, ctx.target);
     }
 }
 

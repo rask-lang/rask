@@ -140,6 +140,18 @@ pub struct PendingCall {
     pub bounds: HashMap<String, Vec<TypeExpr>>,
 }
 
+/// A `with s.staged() as x` whose payload is judged cloneable after solving:
+/// an integer literal inside it has a type only once defaults land.
+#[derive(Debug, Clone)]
+pub struct PendingStaged {
+    pub name: String,
+    pub payload: rask_types::Type,
+    /// The type parameter bounds where the block was written: a `T:
+    /// Cloneable` payload clones.
+    pub bounds: HashMap<String, Vec<TypeExpr>>,
+    pub span: rask_ast::Span,
+}
+
 /// A deferred `mutate self` check on a receiver whose type wasn't solved yet.
 /// See `pending_self_mutations`.
 #[derive(Debug, Clone)]
@@ -183,6 +195,8 @@ pub enum UnsafeCategory {
 pub struct TypeChecker {
     /// Symbol table from resolution.
     pub(super) resolved: ResolvedProgram,
+    /// The stdlib files the program carries, handed on to `TypedProgram`.
+    pub(super) stdlib_reach: rask_stdlib::Reach,
     /// Type registry.
     pub(super) types: TypeTable,
     /// Inference state.
@@ -668,6 +682,9 @@ pub struct TypeChecker {
     /// the receiver has a real type to answer from instead of the union of
     /// every stdlib method name (#928).
     pub(super) pending_self_mutations: Vec<PendingSelfMutation>,
+    /// Staged blocks whose payload must clone (ST1). Judged in
+    /// `validate_pending_staged`, after literal defaults.
+    pub(super) pending_staged: Vec<PendingStaged>,
     /// Closure accesses that collided with a call's loan while the body was
     /// walked (AL2), judged once types are solved.
     pub(super) pending_aliasing: Vec<borrow::PendingAliasing>,
@@ -893,6 +910,7 @@ impl TypeChecker {
         );
         Self {
             resolved,
+            stdlib_reach: rask_stdlib::Reach::everything(),
             conformance_disambiguation: HashMap::new(),
             conformance_interfaces: HashMap::new(),
             declared_methods: HashMap::new(),
@@ -1052,6 +1070,7 @@ impl TypeChecker {
             pending_lane_index: Vec::new(),
             pending_mutations: Vec::new(),
             pending_self_mutations: Vec::new(),
+            pending_staged: Vec::new(),
             pending_aliasing: Vec::new(),
             with_source_ids: std::collections::HashSet::new(),
             staged_reported: std::collections::HashSet::new(),
@@ -1326,6 +1345,7 @@ impl TypeChecker {
         // literal defaults, so `Holder { item: 5 }` is checked as the `i64` it
         // became rather than skipped as an open variable (#1462).
         self.validate_pending_bound_checks();
+        self.validate_pending_staged();
 
         // Every callee is known now, so every label has something to name.
         self.validate_arg_labels();
@@ -1686,6 +1706,7 @@ impl TypeChecker {
         };
 
         let program = TypedProgram {
+            stdlib_reach: self.stdlib_reach,
             symbols: self.resolved.symbols,
             resolutions: self.resolved.resolutions,
             body_locals: self.resolved.body_locals,
@@ -2091,17 +2112,19 @@ pub fn typecheck(
     operator_calls: &std::collections::HashSet<NodeId>,
     target: rask_ast::Target,
     calls: &crate::CallConditions,
+    reach: &rask_stdlib::Reach,
 ) -> (TypedProgram, Vec<TypeError>) {
     let (resolved, pattern_modules) = drop_module_qualifiers(resolved, decls);
     write_header_params(&resolved, decls);
     let decided = crate::const_branches::decide(decls, &resolved, calls);
     let mut checker = TypeChecker::new(resolved, target);
+    checker.stdlib_reach = reach.clone();
     checker.operator_calls = operator_calls.clone();
     checker.decided_branches = decided.taken;
     checker.blanked_branches = decided.blanked;
     // Stdlib types register first so a program declaration of the same name
     // shadows rather than overwrites.
-    let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls();
+    let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls(reach);
     write_header_params(&checker.resolved, &mut stdlib_decls);
     let stdlib_decls = &stdlib_decls[..];
     checker.types.stdlib_mode = true;
@@ -2117,7 +2140,7 @@ pub fn typecheck(
     // itself) and list each method twice (#1553).
     // The stdlib's own operators go in the same set: its bodies are checked
     // here too, and `path / "x"` in path.rk is an operator like any other.
-    let stdlib = rask_stdlib::StubRegistry::compilable();
+    let stdlib = rask_stdlib::StubRegistry::compilable(reach);
     checker.operator_calls.extend(stdlib.operator_calls.iter().copied());
     // A module const goes ahead of the bodies, which read its type. An
     // extern goes in for its signature, which the backends read.
