@@ -2521,6 +2521,16 @@ impl<'a> Monomorphizer<'a> {
             ExprKind::WithAs { bindings, body } => {
                 for binding in bindings {
                     self.visit_expr(&binding.source);
+                    // A staged working copy is the payload's clone, which
+                    // lowering calls where it runs program code. No call node
+                    // names it.
+                    if let ExprKind::MethodCall { method, args, .. } = &binding.source.kind {
+                        if method == "staged" && args.is_empty() {
+                            if let Some(payload) = self.node_type(binding.source.id) {
+                                self.note_elem_clone(&payload);
+                            }
+                        }
+                    }
                 }
                 for s in body {
                     self.visit_stmt(s);
