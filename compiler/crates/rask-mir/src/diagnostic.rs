@@ -105,16 +105,26 @@ fn link_deleted_diagnostic(
             .with_fix(format!("delete both with one call on that rack, `delete_all([{}, {}])`; a node named twice is deleted once", first, name))
             .with_why("two links the body can't tell apart may name one node, and a second `delete` of it would free it twice [mem.racks/RK25]");
     }
-    if let MoveReason::LinkRevoked(Some(RevokedBy::Rewritten { link, at, closure })) = reason {
+    if let MoveReason::LinkRevoked(Some(RevokedBy::Rewritten { link, at, closure, deleted })) = reason {
+        let whose = if *deleted { format!("`{}`'s too", name) } else { "the deleted one too".to_string() };
         let by = if *closure {
-            format!("this closure assigns `{}`, so after a call to it `{}` may name any node, `{}`'s too", link, link, name)
+            format!("this closure assigns `{}`, so after a call to it `{}` may name any node, {}", link, link, whose)
         } else {
-            format!("this call may write `{}`, so after it `{}` may name any node, `{}`'s too", link, link, name)
+            format!("this call may write `{}`, so after it `{}` may name any node, {}", link, link, whose)
+        };
+        let gone = if *deleted {
+            format!("this deletes whatever `{}` names now, so `{}` dies here", link, name)
+        } else {
+            format!("this deletes a node `{}` may name now, so `{}` dies here", name, name)
         };
         return d
             .with_secondary(*at, by)
-            .with_secondary(deleted_at, format!("this deletes whatever `{}` names now, so `{}` dies here", link, name))
-            .with_fix(format!("read `{}` before the delete, or delete through a link no call or closure writes", name))
+            .with_secondary(deleted_at, gone)
+            .with_fix(if *deleted {
+                format!("read `{}` before the delete, or delete through a link no call or closure writes", name)
+            } else {
+                format!("read `{}` before the delete, or find its node again after it", name)
+            })
             .with_why("a link written by a call or a closure no longer traces to the `insert` it came from, so the compiler can't tell it from the other links into that rack [mem.racks/RK5]");
     }
     if revoked {

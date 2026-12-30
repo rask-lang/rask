@@ -257,11 +257,19 @@ impl Program {
         }
         let rack_flow = rack_flow::rack_flow_of(fns, &rack_params, &deleting, modes);
         let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow };
-        let capture_writes: deleting::CaptureWrites = fns
-            .iter()
-            .map(|f| (f.id, deleting::capture_writes(f)))
-            .filter(|(_, w)| !w.is_empty())
-            .collect();
+        // A closure writes what a closure it makes writes: grow to a fixpoint.
+        let mut capture_writes = deleting::CaptureWrites::new();
+        loop {
+            let next: deleting::CaptureWrites = fns
+                .iter()
+                .map(|f| (f.id, deleting::capture_writes(f, &capture_writes)))
+                .filter(|(_, w)| !w.is_empty())
+                .collect();
+            if next == capture_writes {
+                break;
+            }
+            capture_writes = next;
+        }
         let link_kills = frames
             .iter()
             .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges, &capture_writes)?)))

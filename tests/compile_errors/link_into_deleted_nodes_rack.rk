@@ -67,6 +67,15 @@ func cleared() {
     println("{b.y}")
 }
 
+func replaced() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(leaf(1))
+    let b = a.toys.insert(Kid(y: 42))
+    r = Rack.new()
+    // ERROR: writing over `r` freed `a`, and `b`'s rack with it [E0328]
+    println("{b.y}")
+}
+
 func rack_given_away() {
     mut r: Rack<Ent> = Rack.new()
     let a = r.insert(leaf(1))

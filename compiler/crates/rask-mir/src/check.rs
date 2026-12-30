@@ -252,9 +252,10 @@ pub enum RevokedBy {
     /// Two deletes into one rack: the first, naming `first`, revoked the
     /// link the second names.
     SecondDelete { first: String },
-    /// The deleted link `link` was lent to a call that may write it, or
-    /// captured by a closure that assigns it, at `at`: it may name any node.
-    Rewritten { link: String, at: Span, closure: bool },
+    /// `link` was lent to a call that may write it, or captured by a
+    /// closure that assigns it, at `at`: it may name any node. `deleted`
+    /// when it is the link deleted through; otherwise it is the one read.
+    Rewritten { link: String, at: Span, closure: bool, deleted: bool },
 }
 
 /// What ended a local link.

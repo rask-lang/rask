@@ -215,19 +215,28 @@ pub(super) struct Links<'f> {
     /// The by-reference captures each closure body writes a value over,
     /// by environment offset.
     capture_writes: &'f CaptureWrites,
-    /// Locals something else may write a value over: one lent to a call
-    /// (`retarget(mutate a, b)`), or captured by a closure that assigns it
-    /// (`|| { a = b }`). What a link here names is unknown after that.
-    /// With where, and whether a closure does it.
-    rewritten: HashMap<LocalId, (Span, bool)>,
+    /// Before each block: the links a call or closure may have written a
+    /// value over on some path there (`Rewritten`).
+    rewritten_in: Vec<Rewritten>,
+    /// Locals holding another's address (`_35 = &a`), by the address: a
+    /// call handed it may write a value over that local.
+    lent: HashMap<LocalId, LocalId>,
 }
+
+/// Links something else may have written a value over: one lent to a call
+/// (`retarget(mutate a, b)`), or captured by a closure that assigns it
+/// (`|| { a = b }`), from where the closure is made or called. What such a
+/// link names is unknown until the body assigns it again; a copy taken
+/// before keeps its origin. With where, and whether a closure did it.
+pub(super) type Rewritten = HashMap<LocalId, (Span, bool)>;
 
 /// The by-reference captures each closure body writes a value over, by
 /// environment offset: `|| { w = Rack.new() }` frees the rack `w` held.
 pub type CaptureWrites = HashMap<crate::FuncId, HashSet<u32>>;
 
-/// The by-reference captures `func`, a closure body, stores through.
-pub(super) fn capture_writes(func: &crate::MirFunction) -> HashSet<u32> {
+/// The by-reference captures `func`, a closure body, stores through, given
+/// what the closures it makes store through (`known`).
+pub(super) fn capture_writes(func: &crate::MirFunction, known: &CaptureWrites) -> HashSet<u32> {
     let loaded: HashMap<LocalId, u32> = func
         .blocks
         .iter()
@@ -239,16 +248,32 @@ pub(super) fn capture_writes(func: &crate::MirFunction) -> HashSet<u32> {
             _ => None,
         })
         .collect();
+    let is_link = |l: LocalId| func.local_ty(l).is_some_and(|t| t.as_link().is_some());
     // A write lands in the builder's variable either as a store through the
     // loaded address or as a plain assignment to the loaded name, which
-    // codegen sends through the slot's pointer.
+    // codegen sends through the slot's pointer. A store through a captured
+    // link writes its node, not the variable.
     func.blocks
         .iter()
         .flat_map(|b| &b.statements)
-        .filter_map(|s| match &s.kind {
-            MirStmtKind::LoadCapture { .. } => None,
-            MirStmtKind::Store { addr, .. } => loaded.get(addr).copied(),
-            _ => loaded.get(&uses::stmt_def(s)?).copied(),
+        .flat_map(|s| -> Vec<u32> {
+            match &s.kind {
+                MirStmtKind::LoadCapture { .. } => Vec::new(),
+                MirStmtKind::Store { addr, .. } if is_link(*addr) => Vec::new(),
+                MirStmtKind::Store { addr, .. } => loaded.get(addr).copied().into_iter().collect(),
+                // A captured link lent to a call as `mutate`.
+                MirStmtKind::Assign { rvalue: MirRValue::Ref(l), .. } if is_link(*l) => loaded.get(l).copied().into_iter().collect(),
+                // Captured again by a closure that writes it.
+                MirStmtKind::ClosureCreate { func: body, captures, .. } => {
+                    let written = known.get(body);
+                    captures
+                        .iter()
+                        .filter(|c| c.by_ref && written.is_some_and(|w| w.contains(&c.offset)))
+                        .filter_map(|c| loaded.get(&c.local_id).copied())
+                        .collect()
+                }
+                _ => uses::stmt_def(s).and_then(|d| loaded.get(&d).copied()).into_iter().collect(),
+            }
         })
         .collect()
 }
@@ -273,8 +298,18 @@ impl<'f> Links<'f> {
                 _ => None,
             })
             .collect();
-        let mut links = Links { frame, modes, edges, placed, kept_in: HashMap::new(), kept_at: Vec::new(), capture_writes, rewritten: HashMap::new() };
-        links.rewritten = links.rewritten_locals();
+        let lent = frame
+            .func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(l) } => Some((*dst, *l)),
+                _ => None,
+            })
+            .collect();
+        let mut links = Links { frame, modes, edges, placed, kept_in: HashMap::new(), kept_at: Vec::new(), capture_writes, rewritten_in: Vec::new(), lent };
+        links.rewritten_in = links.rewritten_entries();
         let mut kept_at = Vec::new();
         let stmts = frame.func.blocks.iter().enumerate().flat_map(|(bi, b)| b.statements.iter().enumerate().map(move |(si, s)| ((bi, si), s)));
         for (at, stmt) in stmts {
@@ -352,13 +387,19 @@ impl<'f> Links<'f> {
 
     /// The `insert` result or `take` link parameter `l` is a copy of. Two
     /// links with different origins name different nodes; a link with none
-    /// (out of iteration, out of an edge) may name any node.
+    /// (out of iteration, out of an edge, `Rewritten`) may name any node.
+    /// `rewritten` holds the links rewritten where `l` is read.
+    pub(super) fn origin_in(&self, l: LocalId, rewritten: &Rewritten) -> Option<LocalId> {
+        if rewritten.contains_key(&l) {
+            return None;
+        }
+        self.origin(l)
+    }
+
+    /// `origin_in`, before any rewrite: where `l`'s value was made.
     pub(super) fn origin(&self, mut l: LocalId) -> Option<LocalId> {
         let func = self.frame.func;
         for _ in 0..16 {
-            if self.rewritten.contains_key(&l) {
-                return None;
-            }
             if self.placed.contains_key(&l) {
                 return Some(l);
             }
@@ -370,40 +411,95 @@ impl<'f> Links<'f> {
         None
     }
 
-    /// The local on `l`'s copy chain that a call or closure may write
-    /// (`Links::rewritten`), with where and whether a closure does it.
-    pub(super) fn rewrite_of(&self, mut l: LocalId) -> Option<(LocalId, Span, bool)> {
-        for _ in 0..16 {
-            if let Some(&(at, closure)) = self.rewritten.get(&l) {
-                return Some((l, at, closure));
-            }
-            l = *self.frame.copied_from.get(&l)?;
+    /// The links a call or closure may have written over, before statement
+    /// `si` of block `bi` runs.
+    pub(super) fn rewritten_at(&self, (bi, si): (usize, usize)) -> Rewritten {
+        let mut set = self.rewritten_in.get(bi).cloned().unwrap_or_default();
+        for stmt in &self.frame.func.blocks[bi].statements[..si] {
+            self.rewrite_step(stmt, &mut set);
         }
-        None
+        set
     }
 
-    fn rewritten_locals(&self) -> HashMap<LocalId, (Span, bool)> {
-        let stmts = || self.frame.func.blocks.iter().flat_map(|b| &b.statements);
-        let lent: HashMap<LocalId, Span> = stmts()
-            .filter_map(|s| match &s.kind {
-                MirStmtKind::Call { args, .. } => Some(args.iter().filter_map(uses::operand_local).map(|a| (a, s.span))),
+    /// A copy of a rewritten link is one too; any other value given to a
+    /// local makes it known again. Then what `stmt` lends or calls writes
+    /// over its links.
+    fn rewrite_step(&self, stmt: &crate::MirStmt, set: &mut Rewritten) {
+        if let Some(d) = uses::stmt_def(stmt) {
+            let from = match &stmt.kind {
+                MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(s)), .. } => set.get(s).copied(),
                 _ => None,
-            })
-            .flatten()
-            .collect();
-        stmts()
-            .flat_map(|s| -> Vec<(LocalId, (Span, bool))> {
-                match &s.kind {
-                    MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(l) } => lent.get(dst).map(|&at| (*l, (at, false))).into_iter().collect(),
-                    MirStmtKind::ClosureCreate { dst, captures, .. } => captures
-                        .iter()
-                        .filter(|c| c.by_ref && self.closure_writes(*dst, c.local_id))
-                        .map(|c| (c.local_id, (s.span, true)))
-                        .collect(),
-                    _ => Vec::new(),
+            };
+            match from {
+                Some(w) => set.insert(d, w),
+                None => set.remove(&d),
+            };
+        }
+        let is_link = |l: LocalId| self.frame.func.local_ty(l).is_some_and(|t| t.as_link().is_some());
+        let closure = |c: LocalId, set: &mut Rewritten| {
+            for inner in super::tasks::footprint_closures(self.frame, c) {
+                let Some(&(body, captures)) = self.frame.closure_fn.get(&inner) else { continue };
+                let written = self.capture_writes.get(&body);
+                for x in captures.iter().filter(|x| x.by_ref && is_link(x.local_id) && written.is_some_and(|w| w.contains(&x.offset))) {
+                    set.insert(x.local_id, (stmt.span, true));
                 }
-            })
-            .collect()
+            }
+        };
+        let args = match &stmt.kind {
+            MirStmtKind::Call { args, .. } => args,
+            MirStmtKind::ClosureCall { closure: c, args, .. } => {
+                closure(*c, set);
+                args
+            }
+            MirStmtKind::ClosureCreate { dst, .. } => {
+                closure(*dst, set);
+                return;
+            }
+            _ => return,
+        };
+        for a in args.iter().filter_map(uses::operand_local) {
+            match self.lent.get(&a) {
+                Some(&l) if is_link(l) => {
+                    set.insert(l, (stmt.span, false));
+                }
+                _ => closure(a, set),
+            }
+        }
+    }
+
+    fn rewritten_entries(&self) -> Vec<Rewritten> {
+        let func = self.frame.func;
+        let index: HashMap<crate::BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+        let mut entry: Vec<Option<Rewritten>> = vec![None; func.blocks.len()];
+        let Some(&first) = index.get(&func.entry_block) else { return Vec::new() };
+        entry[first] = Some(Rewritten::new());
+        let mut work = vec![first];
+        while let Some(bi) = work.pop() {
+            let mut set = entry[bi].clone().unwrap_or_default();
+            for stmt in &func.blocks[bi].statements {
+                self.rewrite_step(stmt, &mut set);
+            }
+            for s in crate::analysis::cfg::successors(&func.blocks[bi].terminator) {
+                let Some(&si) = index.get(&s) else { continue };
+                let changed = match &mut entry[si] {
+                    Some(e) => {
+                        let n = e.len();
+                        for (l, w) in &set {
+                            e.entry(*l).or_insert(*w);
+                        }
+                        e.len() != n
+                    }
+                    slot @ None => {
+                        *slot = Some(set.clone());
+                        true
+                    }
+                };
+                if changed && !work.contains(&si) {
+                    work.push(si);
+                }
+            }
+        }
+        entry.into_iter().map(Option::unwrap_or_default).collect()
     }
 
     /// The rack `l` was inserted into, as the local first holding it,
