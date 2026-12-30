@@ -559,7 +559,7 @@ impl<'a> MirLowerer<'a> {
         if let Type::Tuple(elems) = ty {
             let MirType::Tuple(fields) = self.ctx.type_to_mir(ty) else { return None };
             let shape = self.emit_shape_call("rask_json_shape_struct", vec![int(rask_layout::size_of(&self.ctx.type_to_mir(ty), self.ctx.target()) as i64)]);
-            // Tuple fields sit one after the other, as `debug_render_tuple`
+            // Tuple fields sit one after the other, as `debug_emit_tuple`
             // and field access read them.
             let mut offset: i64 = 0;
             for (elem, fty) in elems.iter().zip(&fields) {
@@ -782,7 +782,7 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<TypedOperand, LoweringError> {
         let (value, target_mir) = self.build_claim_value(target)?;
         let (name_op, _) = self.lower_expr(name)?;
-        let shown = self.debug_render_value(&MirOperand::Local(value), &target_mir, Some(target), 0)?;
+        let shown = self.debug_render_value(&MirOperand::Local(value), &target_mir, Some(target), &super::expr::no_links())?;
         let text = self.concat_all(vec![
             name_op,
             MirOperand::Constant(MirConst::String(" = ".to_string())),
