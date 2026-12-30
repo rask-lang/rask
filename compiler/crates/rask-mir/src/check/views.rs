@@ -118,9 +118,25 @@ struct Place {
     /// with `h` a `Heap`): the bytes live in another block, and `off`
     /// counts from its start (see `Region`).
     block: Option<u32>,
+    /// Reached through a second pointer (a box inside a box). `Region`
+    /// has one block coordinate, so every box nested in a block shares
+    /// its offsets: a field offset past the second pointer would land on
+    /// unrelated bytes of the outer block. Such a place stands for the
+    /// bytes of the pointer it went through instead, which hold
+    /// everything behind it, and indexing or a field doesn't move it.
+    nested: bool,
 }
 
 impl Place {
+    /// The bytes `[off, off + len)` from here, or here itself when
+    /// `nested`.
+    fn at(self, off: u32, len: u32) -> Place {
+        if self.nested {
+            return self;
+        }
+        Place { off: self.off.saturating_add(off), len, ..self }
+    }
+
     fn through(&self) -> bool {
         self.block.is_some()
     }
@@ -144,6 +160,9 @@ impl Place {
     /// stays inside what it was already confined to, or inside its own
     /// bytes when their size is known.
     fn unknown_index(self) -> Place {
+        if self.nested {
+            return self;
+        }
         let end = match (self.dynamic, self.len) {
             (true, _) => self.end,
             (false, u32::MAX) => u32::MAX,
@@ -822,7 +841,7 @@ impl<'a> Frame<'a> {
 
     /// Where `l` points, or which bytes of a variable it holds.
     fn place(&self, l: LocalId) -> Place {
-        self.places.get(&l).copied().unwrap_or(Place { root: l, off: 0, len: u32::MAX, dynamic: false, end: u32::MAX, loaded: false, block: None })
+        self.places.get(&l).copied().unwrap_or(Place { root: l, off: 0, len: u32::MAX, dynamic: false, end: u32::MAX, loaded: false, block: None, nested: false })
     }
 
     /// Where going past `b`, which sits at `p`, leads. When `b` holds a
@@ -833,7 +852,7 @@ impl<'a> Frame<'a> {
         match (pointer, p.block) {
             (false, _) => p,
             (true, None) => Place { block: Some(p.off), off: 0, len: u32::MAX, end: u32::MAX, loaded: false, ..p },
-            (true, Some(_)) => Place { loaded: false, ..p },
+            (true, Some(_)) => Place { loaded: false, nested: true, ..p },
         }
     }
 
@@ -876,7 +895,7 @@ impl<'a> Frame<'a> {
                     FieldAccess::InPlace(_) => false,
                 };
                 Some(match byte_offset {
-                    Some(o) => Place { off: p.off.saturating_add(*o), len, loaded, ..p },
+                    Some(o) => Place { loaded, ..p.at(*o, len) },
                     None => Place { loaded, ..p.unknown_index() },
                 })
             }
@@ -888,7 +907,7 @@ impl<'a> Frame<'a> {
                 let loaded = *elem_size <= 8;
                 Some(match index {
                     MirOperand::Constant(MirConst::Int(k)) if *k >= 0 => {
-                        Place { off: p.off.saturating_add(*k as u32 * elem_size), len: *elem_size, loaded, ..p }
+                        Place { loaded, ..p.at(*k as u32 * elem_size, *elem_size) }
                     }
                     _ => Place { loaded, ..p.unknown_index() },
                 })
@@ -905,11 +924,12 @@ impl<'a> Frame<'a> {
                 let p = Place { loaded: false, ..self.past(*b, self.place(*b)) };
                 Some(match right {
                     MirOperand::Constant(MirConst::Int(k)) if *k >= 0 => {
-                        Place { off: p.off.saturating_add(*k as u32), len: u32::MAX, ..p }
+                        p.at(*k as u32, u32::MAX)
                     }
                     // An element of a fixed array in a field: lowering
                     // noted the field's size, which bounds the element.
                     _ => match self.func.field_addrs.get(b) {
+                        _ if p.nested => p,
                         Some(n) if !p.dynamic => Place { len: *n, ..p }.unknown_index(),
                         _ => Place { len: u32::MAX, dynamic: true, ..p },
                     },
@@ -1000,7 +1020,7 @@ impl<'a> Frame<'a> {
     }
 
     fn bytes_at(&self, addr: LocalId, p: Place, off: u32, len: u32) -> Region {
-        if p.dynamic {
+        if p.dynamic || p.nested {
             return p.region();
         }
         let len = match (off, len, p.root != addr && p.block == self.place(addr).block) {
