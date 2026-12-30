@@ -379,6 +379,9 @@ struct Frame<'a> {
     /// Locals bound to a place (`with v[0] as e`, `for mutate x in a`),
     /// with the place's address: assigning one writes the place.
     place_bound: HashMap<LocalId, LocalId>,
+    /// The element pointer read out of a `[T]`, mapped to the view: a store
+    /// at it writes the elements the view was cut from.
+    view_ptr: HashMap<LocalId, LocalId>,
     /// A local assigned once, from another local or a clone of one
     /// (`let g = f.clone()`).
     copied_from: HashMap<LocalId, LocalId>,
@@ -436,7 +439,7 @@ impl<'a> Frame<'a> {
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), in_place_read: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), view_ptr: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), in_place_read: HashMap::new() };
         // Locals read out of a struct field, as opposed to an element.
         let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -452,6 +455,11 @@ impl<'a> Frame<'a> {
                 }
                 MirStmtKind::BindPlace { dst, addr } => {
                     frame.place_bound.insert(*dst, *addr);
+                }
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(v), field_index: 0, .. } }
+                    if func.local_ty(*v) == Some(&MirType::array_view(target)) =>
+                {
+                    frame.view_ptr.insert(*dst, *v);
                 }
                 MirStmtKind::Store { addr, value: MirOperand::Local(x), .. }
                     if wraps(*addr) && func.views.contains_key(addr) && func.views.contains_key(x) =>
@@ -1164,9 +1172,14 @@ impl<'a> Frame<'a> {
     }
 
     /// The containers one statement writes inside an element of without
-    /// freeing anything: a store through an element's address, or an
-    /// assignment to a name bound to one.
+    /// freeing anything: a store through an element's address, an
+    /// assignment to a name bound to one, or a store through a `[T]`.
     fn element_stores(&self, stmt: &MirStmt) -> Vec<Region> {
+        if let MirStmtKind::ArrayStore { base, .. } = &stmt.kind {
+            let Some(&v) = self.view_ptr.get(base) else { return Vec::new() };
+            let p = self.place(v);
+            return vec![Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } }];
+        }
         let at = match &stmt.kind {
             MirStmtKind::Store { addr, .. } => *addr,
             MirStmtKind::Assign { dst, .. } if self.place_bound.contains_key(dst) => *dst,

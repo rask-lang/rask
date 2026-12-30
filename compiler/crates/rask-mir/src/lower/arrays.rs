@@ -299,6 +299,8 @@ impl<'a> MirLowerer<'a> {
     /// know which vector it was cut from, so it can't write one.
     pub(super) fn refuse_view_links(&self, elem_ty: &MirType, elem: &Type) -> Result<(), LoweringError> {
         if elem_ty.is_link_slot() || self.ctx.struct_carries_links(elem_ty) {
+            let names = self.ctx.type_names;
+            let elem = elem.to_type_expr(&|id| names.get(&id).cloned().unwrap_or_else(|| "_".to_string()));
             return Err(LoweringError::InvalidConstruct(format!(
                 "writing an element that holds a link through a `[{elem}]` isn't supported yet; \
                  write through the vector it was cut from"
@@ -392,6 +394,20 @@ fn cut(expr: &Expr) -> Option<Cut<'_>> {
     Some(Cut { source: object, start: bound(&start.expr), end: bound(&end.expr) })
 }
 
+/// Whether evaluating `expr` can change a local: a call other than a cut, or
+/// a block, whose statements may assign.
+fn changes_something(expr: &Expr) -> bool {
+    let mut found = false;
+    rask_ast::visit::walk_expr(expr, &mut |e| {
+        found |= match &e.kind {
+            ExprKind::Call { .. } | ExprKind::Block(_) => true,
+            ExprKind::MethodCall { method, .. } => method != rask_ast::operators::SLICE_METHOD,
+            _ => false,
+        };
+    });
+    found
+}
+
 fn same_place(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
         (ExprKind::Ident(x), ExprKind::Ident(y)) => x == y,
@@ -405,8 +421,21 @@ fn same_place(a: &Expr, b: &Expr) -> bool {
 /// AR8: whether two cuts are known not to overlap without running anything.
 /// Bounds that are integer constants, or an end and a start that are the
 /// same name or constant (`..h` and `h..`). An empty range overlaps nothing.
-pub(crate) fn known_disjoint(a: &Expr, b: &Expr) -> bool {
-    let (Some(a), Some(b)) = (cut(a), cut(b)) else { return false };
+///
+/// `names_hold` says a name reads the same in both cuts. It doesn't when
+/// something evaluated between them can change it:
+/// `f(mutate v[h..bump(mutate h)], mutate v[0..h])` reads `h` before and after.
+pub(crate) fn known_disjoint(a: &Expr, b: &Expr, names_hold: bool) -> bool {
+    let (Some(mut a), Some(mut b)) = (cut(a), cut(b)) else { return false };
+    if !names_hold {
+        for c in [&mut a, &mut b] {
+            for end in [&mut c.start, &mut c.end] {
+                if matches!(end, Some(Bound::Name(_))) {
+                    *end = None;
+                }
+            }
+        }
+    }
     if !same_place(a.source, b.source) {
         return false;
     }
@@ -428,23 +457,28 @@ impl<'a> MirLowerer<'a> {
     /// here when AR8 can tell from the bounds; otherwise checked on entry.
     pub(super) fn guard_disjoint_views(&mut self, args: &[(&CallArg, MirOperand)]) {
         let view_ty = MirType::array_view(self.ctx.target());
-        let writable: Vec<(&Expr, MirOperand, Type)> = args
+        // (expr, operand, element, writable) for every `[T]` argument. A
+        // read-only one is compared against the writable ones: the callee
+        // would see writes through one name show up in the other.
+        let views: Vec<(&Expr, MirOperand, Type, bool)> = args
             .iter()
-            .filter(|(a, op)| {
-                a.mode == rask_ast::expr::ArgMode::Mutate
-                    && matches!(op, MirOperand::Local(l) if self.builder.local_type(*l).as_ref() == Some(&view_ty))
-            })
+            .filter(|(_, op)| matches!(op, MirOperand::Local(l) if self.builder.local_type(*l).as_ref() == Some(&view_ty)))
             .filter_map(|(a, op)| {
                 let elem = match self.checked_type_of(&a.expr)? {
                     Type::ArrayView(e) => *e,
                     other => self.collection_elem_type(&other)?,
                 };
-                Some((&a.expr, op.clone(), elem))
+                Some((&a.expr, op.clone(), elem, a.mode == rask_ast::expr::ArgMode::Mutate))
             })
             .collect();
-        for (i, (a, a_op, elem)) in writable.iter().enumerate() {
-            for (b, b_op, _) in &writable[i + 1..] {
-                if known_disjoint(a, b) {
+        if !views.iter().any(|v| v.3) {
+            return;
+        }
+        let names_hold = !args.iter().any(|(a, _)| changes_something(&a.expr));
+        for (i, (a, a_op, elem, a_writes)) in views.iter().enumerate() {
+            for (b, b_op, b_elem, b_writes) in &views[i + 1..] {
+                // Runs of different element types can't be one run.
+                if !(*a_writes || *b_writes) || elem != b_elem || known_disjoint(a, b, names_hold) {
                     continue;
                 }
                 let src = Type::ArrayView(Box::new(elem.clone()));

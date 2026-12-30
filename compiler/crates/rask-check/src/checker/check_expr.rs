@@ -4762,6 +4762,15 @@ impl TypeChecker {
     /// a field assignment, because whether a link or a pointer sits on the way
     /// depends on types that aren't settled yet.
     fn check_mutate_target(&mut self, arg: &Expr, arg_is_link: bool) {
+        // A cut writes the elements of what it was cut from, so `mutate v[1..]`
+        // asks the same of `v` (AR6).
+        let mut arg = arg;
+        while let ExprKind::MethodCall { object, method, .. } = &arg.kind {
+            if method != rask_ast::operators::SLICE_METHOD || !self.operator_calls.contains(&arg.id) {
+                break;
+            }
+            arg = object;
+        }
         if Self::place_object(arg).is_some() {
             let Some(root) = Self::root_ident_name(arg) else { return };
             let Some(kind) = self.lookup_binding_kind(&root) else { return };
@@ -4790,6 +4799,14 @@ impl TypeChecker {
             }
             Some(super::BindingKind::Bound(from)) => {
                 self.errors.push(TypeError::MutateBoundName { name: arg_name.clone(), from, span: arg.span });
+            }
+            // PS2: a bare module const is one value every task reaches.
+            Some(super::BindingKind::ModuleConst) => {
+                let ty = self.resolve_named(&self.ctx.apply(&self.lookup_local(arg_name).unwrap_or(Type::Error)));
+                if !matches!(ty, Type::Var(_) | Type::Error) && !self.is_sync_box(&ty) {
+                    let ty = self.render_type(&ty);
+                    self.errors.push(TypeError::MutatePackageState { name: arg_name.clone(), ty, span: arg.span });
+                }
             }
             _ => {}
         }
@@ -4951,7 +4968,7 @@ impl TypeChecker {
                 if !writes && !other_writes {
                     continue; // two reads never conflict
                 }
-                if !paths_overlap(path, other) {
+                if !paths_overlap(path, other) || sibling_cuts(path, other) {
                     continue;
                 }
                 let (write_path, read_path) = if *writes {
@@ -4994,6 +5011,17 @@ impl TypeChecker {
                 };
                 let mut path = Self::access_path(object)?;
                 path.push(step);
+                Some(path)
+            }
+            // A cut is part of what it was cut from: `two(mutate v, mutate
+            // v[1..])` let the callee grow `v` and then write through the
+            // freed run. Two cuts of one place are left to the overlap check
+            // at the call (type.arrays/AR8), which knows the bounds.
+            ExprKind::MethodCall { object, method, args, .. }
+                if method == rask_ast::operators::SLICE_METHOD && args.len() == 3 =>
+            {
+                let mut path = Self::access_path(object)?;
+                path.push(CUT_STEP.to_string());
                 Some(path)
             }
             _ => None,
@@ -10022,8 +10050,20 @@ pub(super) fn path_text(path: &[String]) -> String {
     out
 }
 
+/// The step `access_path` gives a cut, `v[a..b]`.
+pub(super) const CUT_STEP: &str = "[..]";
+
+/// A cut may hold any element, so it meets every index step.
 pub(super) fn paths_overlap(a: &[String], b: &[String]) -> bool {
-    a.iter().zip(b.iter()).all(|(x, y)| x == y)
+    a.iter().zip(b.iter()).all(|(x, y)| {
+        x == y || (x == CUT_STEP && y.starts_with('[')) || (y == CUT_STEP && x.starts_with('['))
+    })
+}
+
+/// Two cuts of one place, `v[..2]` and `v[2..]`: whether they share elements
+/// depends on the bounds, which the overlap check at the call judges.
+fn sibling_cuts(a: &[String], b: &[String]) -> bool {
+    a.iter().zip(b.iter()).position(|(x, y)| x != y || x == CUT_STEP).is_some_and(|i| a[i] == CUT_STEP && b[i] == CUT_STEP)
 }
 
 /// Does this type hold a projection anywhere inside it?

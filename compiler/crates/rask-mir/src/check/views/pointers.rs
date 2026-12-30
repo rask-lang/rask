@@ -396,6 +396,30 @@ impl<'f, 'a> Walk<'f, 'a> {
             if let Some(r) = into_array {
                 self.kill_arrays(state, r, stmt.span);
             }
+            // A store through a writable `[T]` writes what it was cut from,
+            // so a read-only cut of the same run ends: `let r = xs[0..2];
+            // xs[0] = 5` and `r` read 5.
+            let through = match &stmt.kind {
+                MirStmtKind::ArrayStore { base, .. } => Some(*base),
+                // A store into a view's own words builds it.
+                MirStmtKind::Store { addr, .. } if !self.arrays.contains(addr) => Some(*addr),
+                // `x = 7` on a `for mutate x in xs` item bound in place.
+                MirStmtKind::Assign { dst, .. } if frame.place_bound.contains_key(dst) => Some(*dst),
+                _ => None,
+            };
+            if let Some(at) = through {
+                // An element address (`ptr + i * size`) is a `Ptr`, which
+                // holds nothing; what it's an address in is its place's root.
+                let addr = frame.place_bound.get(&at).copied().unwrap_or(at);
+                let mut into = self.of(state, at);
+                into.extend(state.into.get(&frame.place(addr).root).into_iter().flatten().copied());
+                let lent_to_writer = self.writers.iter().filter_map(|w| state.into.get(w)).any(|w| !w.is_disjoint(&into));
+                if lent_to_writer {
+                    for p in into {
+                        self.kill_arrays(state, p, stmt.span);
+                    }
+                }
+            }
             // A `mutate` argument may have its elements written by the callee,
             // and `a.sort()` on a fixed array copies the sorted view back.
             if let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind {
