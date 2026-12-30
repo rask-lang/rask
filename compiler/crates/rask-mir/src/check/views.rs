@@ -1203,9 +1203,11 @@ impl<'a> Frame<'a> {
             MirStmtKind::Call { func, args, .. } if func.func_id().is_some_and(|id| bodies.contains(&id)) => {
                 self.read_through(reads, func.func_id().expect("checked above"), args, 0, &[])
             }
+            // Calling a function value reads it: a task calling `c` beside
+            // `c = counter()` would run the closure that assignment freed.
             MirStmtKind::ClosureCall { closure, args, .. } => match self.closure_fn.get(closure) {
                 Some((f, caps)) if bodies.contains(f) => self.read_through(reads, *f, args, 1, caps),
-                _ => locals(args),
+                _ => locals(args).into_iter().chain([whole(*closure)]).collect(),
             },
             MirStmtKind::Store { value, .. } => locals(std::slice::from_ref(value)),
             MirStmtKind::Assign { dst, .. } if self.places.contains_key(dst) => Vec::new(),
