@@ -1213,6 +1213,56 @@ fn declared_profiles_build_with_their_settings() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A release build drops `test` blocks (`std.testing/T1`), including after a
+/// build script writes `.rk-gen/` and the packages are discovered again, on
+/// the script's first run and when its cached result is reused (#2905).
+#[test]
+fn release_build_with_a_build_script_drops_test_blocks() {
+    let rask = rask_binary();
+    let dir = std::env::temp_dir()
+        .join(format!("rask_gen_release_{}_{}", std::process::id(), next_tmp_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("rask.toml"),
+        "schema = \"rask-package@3\"\n\n[package]\nname = \"gen\"\nversion = \"0.1.0\"\n\
+         description = \"generated source\"\nlicense = \"MIT\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("build.rk"),
+        "func build(ctx: BuildContext) -> void or Error {\n\
+         \x20   try ctx.write_source(\"answer.rk\", \"func answer() -> i64 \\{ return 42 \\}\\n\")\n\
+         \x20   return\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.rk"),
+        "func main() {\n    println(\"{answer()}\")\n}\n\n\
+         test \"only a debug build compiles this\" {\n    let wrong: i64 = \"text\"\n}\n",
+    )
+    .unwrap();
+
+    for pass in ["first", "cached"] {
+        let out = Command::new(&rask)
+            .args(["build", "--release"])
+            .arg(&dir)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("rask build");
+        assert!(
+            out.status.success(),
+            "{pass} release build:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let ran = Command::new(dir.join("build").join("release").join("gen")).output().expect("run");
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "42\n", "{pass}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `rask run --interp` builds under the same profile a native run does: a
 /// package's declared profiles, the built-ins for a single file (#2906).
 #[test]
