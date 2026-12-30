@@ -185,7 +185,7 @@ impl<'a> MirLowerer<'a> {
     /// (1) of `Shared<T, S>`, the `T` of `Mutex<T>`.
     pub(super) fn sync_type_arg(&self, object: &Expr, i: usize) -> Option<rask_types::Type> {
         let ty = self.checked_type_of(object)?;
-        let (_, args) = self.generic_head(&ty)?;
+        let args = self.generic_args(&ty)?;
         match args.get(i)? {
             rask_types::GenericArg::Type(t) => Some((**t).clone()),
         }

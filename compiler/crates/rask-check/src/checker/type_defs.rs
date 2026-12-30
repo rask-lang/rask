@@ -851,6 +851,11 @@ pub struct TypedProgram {
     ///
     /// Keyed by `FnDecl::id`, which an instantiation's copy keeps.
     pub mutate_self_fns: std::collections::HashSet<NodeId>,
+    /// GC9's other inferred mode: a private method with a plain `self` whose
+    /// body gives the receiver away (`return self.items`) is `take self`.
+    /// Lowering reads it to own and drop the receiver in the callee (#2737).
+    /// Keyed like `mutate_self_fns`, and disjoint from it.
+    pub take_self_fns: std::collections::HashSet<NodeId>,
     /// The `with` blocks that hold a lock across their body: a binding is
     /// `read()`, `write()` or `staged()` on a `Shared` whose strategy locks
     /// (anything but `Local`). A call in the body that can pause keeps the

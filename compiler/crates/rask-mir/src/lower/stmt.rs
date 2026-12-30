@@ -2744,6 +2744,7 @@ impl<'a> MirLowerer<'a> {
             kind: crate::ViewKind::Field,
             bound_out_of: None,
             by_instance: false,
+            owed: None,
         })
     }
 
@@ -2856,6 +2857,7 @@ impl<'a> MirLowerer<'a> {
                 kind: crate::ViewKind::Box { takeable },
                 bound_out_of: None,
                 by_instance: false,
+                owed: None,
             },
         );
     }
@@ -2890,6 +2892,7 @@ impl<'a> MirLowerer<'a> {
                         kind: crate::ViewKind::Field,
                         bound_out_of: None,
                         by_instance: false,
+                        owed: None,
                     };
                     self.builder.bind_field_move(t, view);
                 }

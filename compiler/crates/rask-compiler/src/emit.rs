@@ -1444,7 +1444,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::ViewStored { view, into, at, kept } => {
                     let into = sink_of(into);
                     (
-                        K::FieldViewStored { into, path: view.path, root: view.root, field_ty: view.ty, bound: view.bound, kept },
+                        K::FieldViewStored { into, path: view.path, root: view.root, field_ty: view.ty, bound: view.bound, kept, owed: view.owed },
                         at,
                     )
                 }

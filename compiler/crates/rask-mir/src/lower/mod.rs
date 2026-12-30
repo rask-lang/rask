@@ -263,7 +263,7 @@ impl FuncSig {
             aggregate_mutate_params: aggregate_mutate_params(f, sig.as_ref(), ctx),
             ret_vec_elem,
             param_tys: sig_param_tys(&f.params, sig.as_ref()),
-            take_self: f.params.first().is_some_and(|p| p.name == "self" && p.is_take),
+            take_self: f.params.first().is_some_and(|p| param_is_take(f, p, ctx)),
             mutates_self: method_mutates_self(f, ctx),
             takes: take_positions(&f.params),
         }
@@ -555,6 +555,7 @@ impl<'a> MirContext<'a> {
             type_defs: &typed.types,
             target: typed.types.target(),
             mutate_self_fns: Some(&typed.mutate_self_fns),
+            take_self_fns: Some(&typed.take_self_fns),
             interface_coercions: &typed.interface_coercions,
             interface_casts: &typed.interface_casts,
             erased_try_errors: &typed.erased_try_errors,
@@ -787,6 +788,10 @@ pub struct MirContext<'a> {
     /// arrives without it is a plumbing bug, and `method_mutates_self` says so
     /// rather than quietly answering "doesn't mutate".
     pub mutate_self_fns: Option<&'a std::collections::HashSet<NodeId>>,
+    /// GC9's inferred `take self`: private methods whose plain `self` the
+    /// checker decided is given away (#2737). `None` exactly when
+    /// `mutate_self_fns` is.
+    pub take_self_fns: Option<&'a std::collections::HashSet<NodeId>>,
     pub enum_layouts: &'a [EnumLayout],
     /// Type information for each expression node from type checking
     pub node_types: NodeMap<'a, Type>,
@@ -1369,6 +1374,7 @@ impl<'a> MirContext<'a> {
         MirContext {
             struct_layouts: &[],
             mutate_self_fns: None,
+            take_self_fns: None,
             enum_layouts: &[],
             node_types: NodeMap::of(map),
             type_names: &EMPTY_TYPE_NAMES,
@@ -3455,23 +3461,12 @@ impl<'a> MirLowerer<'a> {
         self.ctx.const_slot_types.borrow().get(name).cloned()
     }
 
-    /// Element MIR type of a checker `Vec<T>`, in either the pre-resolve
-    /// (`UnresolvedGeneric`) or resolved (`Generic`) spelling.
-    /// The name and type arguments of a possibly-generic checker type.
-    ///
-    /// `type_names` stores the *declaration* form, so a resolved `Generic` for a
-    /// Map comes back as `"Map<K, V>"`, not `"Map"`. Comparing that against a
-    /// bare name never matched, which quietly disabled the resolved-`Generic`
-    /// path entirely — only `UnresolvedGeneric`, which carries a bare name, ever
-    /// resolved. Strip the parameters before comparing.
-    pub(crate) fn generic_head<'t>(&self, ty: &'t Type) -> Option<(String, &'t Vec<rask_types::GenericArg>)> {
-        let (name, args) = match ty {
-            Type::UnresolvedGeneric { name, args } => (name.clone(), args),
-            Type::Generic { base, args } => (self.ctx.type_names.get(base)?.clone(), args),
-            _ => return None,
-        };
-        let bare = name.as_str().trim().to_string();
-        Some((bare, args))
+    /// The type arguments of a generic type, written or resolved.
+    pub(crate) fn generic_args<'t>(&self, ty: &'t Type) -> Option<&'t Vec<rask_types::GenericArg>> {
+        match ty {
+            Type::UnresolvedGeneric { args, .. } | Type::Generic { args, .. } => Some(args),
+            _ => None,
+        }
     }
 
     /// What a collection holds: the element of a `Vec`, the *value* of a
@@ -3494,9 +3489,13 @@ impl<'a> MirLowerer<'a> {
         // A box holding a collection is transparent here: `Shared<Map<K, V>>`
         // holds what its `Map` holds, and `self.counters.read().get(k)` asks
         // exactly that.
-        if let Some((name, args)) = self.generic_head(ty) {
-            let shared = matches!(ty, Type::Generic { base, .. } if self.ctx.handle_releases.is_shared(*base));
-            if shared || name == "Heap" {
+        // A program's own `struct Heap<T>` is no box: the built-in one is the
+        // only `Heap` the checker leaves unresolved (#2872).
+        if let Some(inner) = ty.heap_payload() {
+            return self.collection_elem_type(inner);
+        }
+        if let Type::Generic { base, args } = ty {
+            if self.ctx.handle_releases.is_shared(*base) {
                 let rask_types::GenericArg::Type(inner) = args.first()? else { return None };
                 return self.collection_elem_type(inner);
             }
@@ -3887,14 +3886,12 @@ impl<'a> MirLowerer<'a> {
     /// program otherwise treats as a plain `T` (OW5) — the rest of the family is
     /// opaque, reached through `with`. So it's the only one where a store or a
     /// read has to cross the boundary.
+    ///
+    /// The built-in box is the only `Heap` the checker leaves unresolved. Read
+    /// by name, a program's own `struct Heap<T>` in a field was boxed on store
+    /// and the box never freed (#2872).
     pub(crate) fn owned_payload(&self, ty: &rask_types::Type) -> Option<rask_types::Type> {
-        let (name, args) = self.generic_head(ty)?;
-        if name != "Heap" {
-            return None;
-        }
-        match args.first()? {
-            rask_types::GenericArg::Type(inner) => Some(inner.as_ref().clone()),
-        }
+        ty.heap_payload().cloned()
     }
 
     /// When `callee` names a local holding a function value: the local with
@@ -5993,6 +5990,7 @@ impl<'a> MirLowerer<'a> {
             // #270: a scalar `mutate` param is passed by pointer so the callee can
             // write back through it. Register the param local as a pointer; reads
             // load and writes store through it, keyed by the recorded scalar type.
+            let is_take = param_is_take(fn_decl, param, ctx);
             let scalar_mutate = param.is_mutate
                 && crate::lower::stmt::mutate_param_needs_own_pointer(
                     param.name == "self" && fn_decl.body_lives_elsewhere(),
@@ -6005,7 +6003,7 @@ impl<'a> MirLowerer<'a> {
             let local_id = lowerer.builder.add_param(
                 param.name.clone(),
                 declared_ty,
-                rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate),
+                rask_ast::ty::ParamMode::from_flags(is_take, param.is_mutate),
             );
             let linear = checked_param.as_ref().is_some_and(|t| ctx.type_defs.is_linear_value(t));
             let declared_ty = ctx
@@ -6033,7 +6031,7 @@ impl<'a> MirLowerer<'a> {
             });
             let consumes_itself = param.name == "self"
                 && checked_param.as_ref().is_some_and(|t| ctx.type_defs.take_self_consumes(t));
-            if param.is_take && !consumes_itself && linear {
+            if is_take && !consumes_itself && linear {
                 let consume = checked_param.as_ref().map(|t| lowerer.owed(t, &param.name)).unwrap_or_default();
                 lowerer.builder.note_linear(local_id, consume);
                 let debts = checked_param.as_ref().map(|t| lowerer.field_debts(t, 0)).unwrap_or_default();
@@ -6042,7 +6040,7 @@ impl<'a> MirLowerer<'a> {
             if checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_local_box(t)) {
                 lowerer.builder.note_local_box(local_id);
             }
-            let own_copy = param.is_take && ctx.take_gets_own_copy(&param_ty, checked_param.as_ref());
+            let own_copy = is_take && ctx.take_gets_own_copy(&param_ty, checked_param.as_ref());
             if own_copy {
                 own_copies.push((param.name.clone(), local_id, param_ty.clone()));
             }
@@ -7881,13 +7879,6 @@ fn stdlib_return_mir_type_known(func_name: &str, ctx: Option<&MirContext>) -> Op
     None
 }
 
-/// True if this method writes through `self`.
-///
-/// `mutate self` and `take self` are visible right here on the parameter. An
-/// *inferred* mode is not: type.gradual/GC9 lets a private method omit it and
-/// have the compiler decide from the body, and that decision happens in the type
-/// checker. It records the spans it decided for, so this reads the answer rather
-/// than walking the body again — one implementation of GC9, not two that drift.
 /// Parameter positions declared `take`, `self` excluded and not counted.
 fn take_positions(params: &[rask_ast::decl::Param]) -> Vec<usize> {
     params
@@ -7898,13 +7889,26 @@ fn take_positions(params: &[rask_ast::decl::Param]) -> Vec<usize> {
         .collect()
 }
 
+/// Is this parameter `take`? Written, or for `self` inferred by the checker
+/// (GC9: a private method that gives its receiver away, #2737).
+fn param_is_take(f: &rask_ast::decl::FnDecl, p: &rask_ast::decl::Param, ctx: &MirContext) -> bool {
+    p.is_take || (p.name == "self" && ctx.take_self_fns.is_some_and(|set| set.contains(&f.id)))
+}
+
+/// True if this method writes through `self`.
+///
+/// `mutate self` and `take self` are visible right here on the parameter. An
+/// *inferred* mode is not: type.gradual/GC9 lets a private method omit it and
+/// have the compiler decide from the body, and that decision happens in the type
+/// checker. It records the spans it decided for, so this reads the answer rather
+/// than walking the body again — one implementation of GC9, not two that drift.
 fn method_mutates_self(f: &rask_ast::decl::FnDecl, ctx: &MirContext) -> bool {
     let Some(p) = f.params.first() else { return false };
     if p.name != "self" {
         return false;
     }
-    // Written in the signature — no need to ask anyone.
-    if p.is_mutate || p.is_take {
+    // Written in the signature, or an inferred `take self`.
+    if p.is_mutate || param_is_take(f, p, ctx) {
         return true;
     }
     match ctx.mutate_self_fns {
@@ -9201,6 +9205,7 @@ mod tests {
             // No checker in a hand-built lowering unit, so there's no GC9
             // decision to read. Stated, not defaulted.
             mutate_self_fns: None,
+            take_self_fns: None,
             struct_layouts: &[],
             enum_layouts: &enum_layouts,
             node_types: NodeMap::of(&node_types),
@@ -9320,6 +9325,7 @@ mod tests {
             // No checker in a hand-built lowering unit, so there's no GC9
             // decision to read. Stated, not defaulted.
             mutate_self_fns: None,
+            take_self_fns: None,
             struct_layouts: &[],
             enum_layouts: &enum_layouts,
             node_types: NodeMap::of(&node_types),
@@ -9446,6 +9452,7 @@ mod tests {
             // No checker in a hand-built lowering unit, so there's no GC9
             // decision to read. Stated, not defaulted.
             mutate_self_fns: None,
+            take_self_fns: None,
             struct_layouts: &[],
             enum_layouts: &enum_layouts,
             node_types: NodeMap::of(&node_types),

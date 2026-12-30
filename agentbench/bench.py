@@ -235,7 +235,8 @@ def cmd_run(args) -> int:
 
     def run_one(job):
         task, lang = job
-        model = models.build(args.model, task.references.get(lang.name, ""),
+        reference = task.references.get(lang.name, "")
+        model = models.build(args.model, tasks.as_reply(reference, lang.fence),
                              fence=lang.fence, effort=args.effort)
         return attempts.run_task(task, lang, model, max_attempts=args.max_attempts,
                                  timeout=args.timeout, feedback_lines=args.feedback_lines,

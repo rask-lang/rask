@@ -319,11 +319,11 @@ fn ways(split: bool, cx: &Context, substitute: &HashSet<usize>, optional: &mut u
         let mode = if p.is_take { "take " } else if p.is_mutate { "mutate " } else { "" };
         match ty {
             None => {
-                let inferred = mode.is_empty() && sig.mutate_self;
-                if inferred {
-                    edits.push(Edit { file_id, start: p.name_span.start, old: String::new(), new: "mutate ".to_string() });
+                let inferred = sig.self_mode.filter(|_| mode.is_empty()).map(|m| format!("{m} "));
+                if let Some(written) = &inferred {
+                    edits.push(Edit { file_id, start: p.name_span.start, old: String::new(), new: written.clone() });
                 }
-                shown_params.push(format!("{}self", if inferred { "mutate " } else { mode }));
+                shown_params.push(format!("{}self", inferred.as_deref().unwrap_or(mode)));
             }
             Some(ty) => {
                 let text = show(ty, typed).to_string();
