@@ -64,6 +64,12 @@ impl Stores<'_> {
                     }
                     place = object;
                 }
+                // `(unsafe *p) = v`: the block is the one expression, and
+                // names the place that expression does.
+                ExprKind::Unsafe { body } => match body.as_slice() {
+                    [Stmt { kind: StmtKind::Expr(e), .. }] => place = e,
+                    _ => return false,
+                },
                 _ => return false,
             }
         }

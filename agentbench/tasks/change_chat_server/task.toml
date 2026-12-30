@@ -1,0 +1,26 @@
+title = "Serve hundreds of chat connections at once"
+horizon = "month"
+concepts = ["concurrency", "sharing", "edit"]
+issues = []
+
+run_limit = 5
+
+prompt = """
+The program below is a chat server running over simulated connections. Each
+input line is one client's connection: `<user>: <command>; <command>; ...`.
+Every command arrives through `receive`, which waits 40ms as a network read
+would, and is then applied to the server's rooms and users. At the end the
+program prints every room and every user with their counts.
+
+The server handles one connection at a time, so a batch of 300 connections
+takes about a minute. `receive` stands in for the network. Leave it as it is
+and keep calling it exactly once per command.
+
+Change the program to serve every connection at the same time, so that all
+their waits overlap: a batch of 400 connections must finish in well under a
+second. Each connection's commands still apply in the order it sent them. No
+user has more than one connection. The output must not change: the same lines
+for the same input, every run.
+
+Everything else behaves as before.
+"""

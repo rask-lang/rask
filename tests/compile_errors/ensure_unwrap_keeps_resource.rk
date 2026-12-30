@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: an `ensure` body that unwraps an optional resource and keeps it
+// Rejects: `if o? as h { println(h.id) }` in `ensure`, which never consumes `h`
+//
+// Unwrapping `o` inside `ensure` takes the resource out of it (#2560), so the
+// body must consume what it took.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+func main() {
+    mut o: Conn? = Conn(id: 1)
+    ensure {
+        if o? as h {
+            println(h.id)
+        }
+    }
+    // ERROR: the ensure body only reads `h`, so it is still owed [E0805]
+    println("x")
+}

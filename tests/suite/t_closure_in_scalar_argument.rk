@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that reads a variable is finished once the expression it sits in
+// answers a plain number, so a call that changes or reads that variable
+// around it doesn't conflict with it.
+//
+// `v.push(v.map(|x| v.len()).count())`: `count()` drains the closure before
+// `push` runs (#2746). An `i + 1` in an `if` condition used to leave `i`
+// borrowed across the body (#2761).
+
+func apply(f: |i64| -> i64, x: i64) -> i64 {
+    return f(x)
+}
+
+func pushes_count() -> usize {
+    mut v: Vec<usize> = Vec.new()
+    v.push(1)
+    v.push(v.map(|x| v.len()).count())
+    return v.len()
+}
+
+func closure_after_condition() -> i64 {
+    mut h = 0
+    let i = 2
+    if i + 1 == 3 {
+        h = apply(|z: i64| i, 1)
+    }
+    return h
+}
+
+func closure_in_while() -> i64 {
+    mut h = 0
+    let i = 2
+    while i + i == 4 {
+        h = apply(|z: i64| i + z, 1)
+        break
+    }
+    return h
+}
+
+test "closure finished inside a scalar argument" {
+    assert pushes_count() == 2
+    assert closure_after_condition() == 2
+    assert closure_in_while() == 3
+}

@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// conc.sync/ST1: the staged working copy is the payload's clone, and a `clone`
+// the program wrote is the one that runs. The copy used to be the runtime's
+// byte copy, which shared the rack such a clone makes anew; the commit then
+// freed that rack under the copy (double free).
+
+import memory.Rack
+import sync.Shared
+import sync.Mutex
+import thread.Thread
+
+struct Node { v: i64 }
+
+struct Reg {
+    nodes: Rack<Node>
+    n: i64
+    clones: i64
+}
+
+extend Reg {
+    public func clone(self) -> Reg {
+        if self.n < 0 {
+            panic("refusing to clone")
+        }
+        return Reg(nodes: self.nodes.snapshot(), n: self.n, clones: self.clones + 1)
+    }
+}
+
+struct Outer {
+    reg: Reg
+    label: string
+}
+
+func reg(n: i64) -> Reg {
+    mut nodes: Rack<Node> = Rack.new()
+    let _ = nodes.insert(Node(v: 7))
+    return Reg(nodes: nodes, n: n, clones: 0)
+}
+
+func risky(n: i64) -> i64 {
+    if n > 0 {
+        panic("boom")
+    }
+    return n
+}
+
+func edit_then_fail(s: Shared<Reg, Mutex>, n: i64) {
+    with s.staged() as r {
+        let _ = r.nodes.insert(Node(v: 9))
+        r.n = risky(n)
+    }
+}
+
+func stage(s: Shared<Reg, Mutex>) {
+    with s.staged() as r {
+        r.n = r.n + 1
+    }
+}
+
+test "the program's clone makes the working copy, and the commit keeps it" {
+    let s = Shared.new(reg(1))
+    with s.staged() as r {
+        let _ = r.nodes.insert(Node(v: 8))
+        r.n = 2
+    }
+    with s.read() as r {
+        assert r.n == 2
+        assert r.clones == 1
+        assert r.nodes.len() == 2
+    }
+}
+
+test "a panic in the body releases the clone and leaves the box's rack" {
+    let s = Shared.mutex(reg(0))
+    mut failed = false
+    using Multitasking {
+        let s2 = s.clone()
+        let h = Thread.spawn { edit_then_fail(s2, 5) }
+        failed = h.join() is JoinError
+    }
+    assert failed
+    with s.read() as r {
+        assert r.n == 0
+        assert r.clones == 0
+        assert r.nodes.len() == 1
+    }
+}
+
+test "a panic in the clone itself unlocks and releases nothing" {
+    let s = Shared.mutex(reg(-1))
+    mut failed = false
+    using Multitasking {
+        let s2 = s.clone()
+        let h = Thread.spawn { stage(s2) }
+        failed = h.join() is JoinError
+    }
+    assert failed
+    with s.read() as r {
+        assert r.n == -1
+        assert r.nodes.len() == 1
+    }
+}
+
+test "a derived clone reaching the program's clone runs it too" {
+    let s = Shared.new(Outer(reg: reg(3), label: "outer-label-long-enough"))
+    with s.staged() as o {
+        o.reg.n = 4
+        o.label = "renamed-label-long-enough"
+    }
+    with s.read() as o {
+        assert o.reg.n == 4
+        assert o.reg.clones == 1
+        assert o.reg.nodes.len() == 1
+        assert o.label == "renamed-label-long-enough"
+    }
+}
+
+// A `T: Cloneable` payload clones through its bound, and an integer literal
+// inside the payload is judged once it has a type.
+func bump<T: Cloneable>(s: Shared<T, Mutex>, v: T) {
+    with s.staged() as x {
+        x = v.clone()
+    }
+}
+
+test "a bounded type parameter payload" {
+    let s = Shared.mutex(1)
+    bump(s, 5)
+    with s.read() as x {
+        assert x == 5
+    }
+}
+
+test "a payload with an unsuffixed literal inside" {
+    let d = Shared.mutex((1, "first-long-enough-string"))
+    with d.staged() as x {
+        x.0 = 2
+    }
+    with d.read() as x {
+        assert x.0 == 2 && x.1 == "first-long-enough-string"
+    }
+}

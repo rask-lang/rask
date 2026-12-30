@@ -907,13 +907,10 @@ mod tests {
     /// Names a stub signature may mention that `stdlib_type_names` doesn't hold.
     ///
     /// Two groups. Declared elsewhere and genuinely resolvable: `Ordering` is
-    /// registered by the checker rather than by a stub;
-    /// `Reader`/`Writer` are stdlib interfaces in io.rk, and the stub registry only
-    /// collects structs and enums; `Self` isn't a type name at all. Genuinely still missing: `Error` is the
-    /// `any Error` catch-all that ER32 auto-boxing will register (#708).
-    const PENDING_STUB_TYPES: &[&str] = &[
-        "Ordering", "Reader", "Writer", "Self", "Error",
-    ];
+    /// registered by the checker rather than by a stub; `Self` isn't a type
+    /// name at all. Genuinely still missing: `Error` is the `any Error`
+    /// catch-all that ER32 auto-boxing will register (#708).
+    const PENDING_STUB_TYPES: &[&str] = &["Ordering", "Self", "Error"];
 
     /// PascalCase type names a signature string mentions, with generic
     /// arguments, `T or E` branches and pointer/optional markers peeled off.
@@ -941,7 +938,11 @@ mod tests {
     #[test]
     fn stub_signatures_only_name_types_that_exist() {
         let reg = StubRegistry::load();
-        let known = stdlib_type_names();
+        // The registry collects structs and enums; an interface
+        // (`any net.Connection`, `any Reader`) is declared in the stub sources.
+        let interfaces: HashSet<std::string::String> =
+            StubRegistry::public_interfaces().into_iter().map(|(_, name)| name).collect();
+        let known: HashSet<std::string::String> = stdlib_type_names().union(&interfaces).cloned().collect();
         let mut missing: Vec<std::string::String> = Vec::new();
 
         let mut check = |ty: &TypeExpr, at: std::string::String, missing: &mut Vec<std::string::String>| {

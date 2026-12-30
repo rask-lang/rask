@@ -1195,6 +1195,7 @@ impl<'a> MirLowerer<'a> {
         let mut body_captures = std::collections::HashSet::new();
         let mut body_ensure_flags = std::collections::HashMap::new();
         let mut owned_captures = Vec::new();
+        let mut lenders = Vec::new();
         for (i, FreeVar { name, outer: outer_id, ty, .. }) in free_vars.iter().enumerate() {
             let out = Some(*outer_id) == ret_value;
             let local_ty = if out { ty.clone() } else { self.capture_local_type(*outer_id, ty, crate::CaptureAccess::Borrowed) };
@@ -1232,6 +1233,9 @@ impl<'a> MirLowerer<'a> {
                 // is left to the checks that refuse carrying one in.
                 if self.builder.lent_param(*outer_id).is_none() && !self.builder.is_linear(*outer_id) {
                     owned_captures.push((*outer_id, dst));
+                    if let Some(l) = self.builder.seq_lender(*outer_id) {
+                        lenders.push((dst, l));
+                    }
                 }
                 if let Some((d, cause)) = self.builder.lent_param(*outer_id) {
                     if let Some(c) = cause {
@@ -1262,6 +1266,7 @@ impl<'a> MirLowerer<'a> {
         let mut body_result: Result<(), LoweringError> = Ok(());
         let outer_exits: Vec<(String, bool)>;
         {
+            yb.set_seq_lenders(lenders.clone());
             let saved_builder = std::mem::replace(&mut self.builder, yb);
             let saved_locals = std::mem::replace(&mut self.locals, yield_locals);
             let saved_captures = std::mem::replace(&mut self.addressed_locals, body_captures);
@@ -1377,7 +1382,7 @@ impl<'a> MirLowerer<'a> {
 
         let mut yield_fn = yb.finish();
         yield_fn.item_mode_from_body = !counted_aggregate;
-        yield_fn.seq_body = Some(crate::SeqBody { next: continue_block, returns: nonlocal_block, outer: outer_exit_block, flag: inner_flag });
+        yield_fn.seq_body = Some(crate::SeqBody { next: continue_block, returns: nonlocal_block, outer: outer_exit_block, flag: inner_flag, lenders });
         // A variable the body gives away is one the enclosing frame moves.
         for (outer, dst) in owned_captures {
             if let Some(cause) = yield_fn.moving_locals.get(&dst) {
@@ -1914,6 +1919,7 @@ impl<'a> MirLowerer<'a> {
                     vtable_offset: crate::vtable_layout::method_offset(idx),
                     args: Vec::new(),
                     mutated: Vec::new(),
+                    taken: Vec::new(),
                     takes_receiver: false,
                 }));
                 writes.push(CopyWrite::Store { offset, cloned, ty: ty.clone() });

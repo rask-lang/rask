@@ -61,7 +61,7 @@ extend fs {
     /// back as a NULL `File` and sail through as a success: the failure only
     /// surfaced on the first read, as "file handle is closed" (#858).
     public func open(path: string) -> File or IoError {
-        if fs.open_handle(path) is File as f {
+        if fs.open_handle(path)? as f {
             return f
         }
         return IoError.at(path)
@@ -72,7 +72,7 @@ extend fs {
     /// Named for what it makes, beside `create_dir` and `remove_file`. Bare
     /// `create` in a filesystem module doesn't say which of the two it is.
     public func create_file(path: string) -> File or IoError {
-        if fs.create_handle(path) is File as f {
+        if fs.create_handle(path)? as f {
             return f
         }
         return IoError.at(path)
@@ -336,7 +336,7 @@ extend fs {
         if opts.truncating {
             flags = flags + 16
         }
-        if fs.open_with_handle(path, flags) is File as f {
+        if fs.open_with_handle(path, flags)? as f {
             return f
         }
         return IoError.at(path)

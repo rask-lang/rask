@@ -433,12 +433,8 @@ impl<'t> Writes<'t> {
     /// A stdlib container, whose own methods change what it holds without
     /// replacing its handle.
     fn is_container_receiver(&self, object: &Expr) -> bool {
-        let name = match self.typed.node_types.get(&object.id) {
-            Some(Type::Generic { base, .. }) => self.typed.types.type_name(*base),
-            Some(Type::UnresolvedGeneric { name, .. }) => name.clone(),
-            _ => return false,
-        };
-        matches!(name.as_str(), "Vec" | "Map" | "Set" | "Rack")
+        let name = self.typed.node_types.get(&object.id).and_then(|t| self.typed.types.builtin_generic_name(t));
+        matches!(name.as_deref(), Some("Vec" | "Map" | "Set" | "Rack"))
     }
 }
 

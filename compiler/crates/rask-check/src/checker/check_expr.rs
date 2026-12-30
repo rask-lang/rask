@@ -596,7 +596,7 @@ impl TypeChecker {
         // where the fat pointer goes, and the first call through it read a
         // vtable out of the struct.
         for (node, slot, value, package) in std::mem::take(&mut self.pending_interface_coercions) {
-            self.note_interface_coercion_node(node, false, &slot, &value, package);
+            self.note_interface_coercion_node(node, false, &slot, &value, package, true);
         }
         let pending = std::mem::take(&mut self.pending_interface_elem_coercions);
         for (node, is_any_cast, recv_ty, arg_ty, package) in pending {
@@ -604,7 +604,7 @@ impl TypeChecker {
             for elem in Self::interface_object_type_args(&self.ctx.apply(&recv_ty)) {
                 let Type::InterfaceObject { ref interface_name, decl, ref args } = elem else { continue };
                 if crate::interfaces::implements_interface_object(&self.types, &applied, interface_name, decl, &args) {
-                    self.note_interface_coercion_node(node, is_any_cast, &elem, &arg_ty, package.clone());
+                    self.note_interface_coercion_node(node, is_any_cast, &elem, &arg_ty, package.clone(), true);
                 }
             }
         }
@@ -612,7 +612,7 @@ impl TypeChecker {
 
     pub(super) fn note_interface_coercion(&mut self, expr: &Expr, expected: &Type, found: &Type) {
         let package = self.boxing_package(expr.span);
-        self.note_interface_coercion_node(expr.id, Self::is_any_cast(expr), expected, found, package)
+        self.note_interface_coercion_node(expr.id, Self::is_any_cast(expr), expected, found, package, false)
     }
 
     /// The package whose code boxes a value at `span`, when the build has a
@@ -628,6 +628,7 @@ impl TypeChecker {
         expected: &Type,
         found: &Type,
         package: Option<String>,
+        settled: bool,
     ) {
         // `let b: (any Shape)? = Sq { … }` boxes the value, then wraps the box.
         // Only the box is a coercion; the wrap is the ordinary one any `T?`
@@ -638,7 +639,7 @@ impl TypeChecker {
         let expected = self.ctx.apply(expected);
         if let Some(inner) = expected.as_option() {
             if self.ctx.apply(found).as_option().is_none() {
-                self.note_interface_coercion_node(node, is_any_cast, inner, found, package);
+                self.note_interface_coercion_node(node, is_any_cast, inner, found, package, settled);
             }
             return;
         }
@@ -666,14 +667,23 @@ impl TypeChecker {
         //
         // A value that doesn't implement the interface is either the other branch or
         // a type error reported elsewhere; boxing it is wrong either way (#764).
-        // Anything still unresolved keeps the old behaviour — `implements_interface`
-        // can't answer for a variable, and refusing on "don't know" would drop
-        // boxes the checker had accepted.
+        // A value whose type isn't known yet is asked again once solving has
+        // settled it: in the stdlib `return HttpError.Tls(e)` is still a
+        // variable at the `return`, and a function returning
+        // `(any Connection) or HttpError` boxed the error as a connection
+        // ("vtable method HttpError.set_timeout"). Still unknown after
+        // solving, it keeps the box: `implements_interface` can't answer for
+        // a variable, and refusing on "don't know" would drop boxes the
+        // checker had accepted.
         let resolved = self.ctx.apply(found);
         let undecided = matches!(
             resolved,
             Type::Var(_) | Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. }
         );
+        if undecided && !settled {
+            self.pending_interface_coercions.push((node, expected.clone(), found.clone(), package));
+            return;
+        }
         if !undecided
             && !crate::interfaces::implements_interface_object(&self.types, &resolved, interface_name, *decl, &args)
         {
@@ -708,7 +718,10 @@ impl TypeChecker {
             };
             let Some(target) = decl.or_else(|| interface_id(interface_name)) else { return false };
             return bounds.iter().any(|b| {
-                let Some(id) = b.name().and_then(|n| interface_id(&n)) else { return false };
+                // `interface_decl`, not the bound's name: `io.Reader` joins to
+                // a name no type is filed under, and a bound written through
+                // its module never boxed.
+                let Some(id) = self.types.interface_decl(b) else { return false };
                 let same_args = b.args().len() == args.len()
                     && b.args().iter().zip(args).all(|(w, a)| {
                         super::parse_type::resolve_type_expr(w, &self.types).is_ok_and(|t| &t == a)
@@ -3287,6 +3300,16 @@ impl TypeChecker {
                             span: binding.source.span,
                         });
                     }
+                    // ST1: the working copy is a clone taken at entry. A
+                    // payload that can't be cloned (a rack, a file, a
+                    // resource) would be shared by the copy, and the commit
+                    // frees the original under it.
+                    self.pending_staged.push(super::PendingStaged {
+                        name: Self::source_text_for(recv).unwrap_or_else(|| "shared".to_string()),
+                        payload: elem_ty.clone(),
+                        bounds: self.current_type_param_bounds.clone(),
+                        span: binding.source.span,
+                    });
                 }
                 // W9 (tool.warnings, W0907): two or more fields of the
                 // locked value written without staging. Checked here rather
@@ -4416,10 +4439,8 @@ impl TypeChecker {
                 for arg in args { self.infer_expr(&arg.expr); }
                 match self.types.get(type_id) {
                     Some(TypeDef::Struct { name, fields, .. }) => {
-                        // As written: a program `Color` shadowing the
-                        // stdlib's carries a `Color#N` symbol in the table.
                         let (name, fields) = (
-                            self.types.written_name(name).to_string(),
+                            name.clone(),
                             fields.iter().map(|(f, _)| f.clone()).collect(),
                         );
                         self.errors.push(TypeError::TypeCalledAsFunction {
@@ -4431,7 +4452,7 @@ impl TypeChecker {
                         Type::Error
                     }
                     Some(TypeDef::Enum { name, .. }) => {
-                        let name = self.types.written_name(name).to_string();
+                        let name = name.clone();
                         self.errors.push(TypeError::TypeCalledAsFunction {
                             name,
                             kind: "an enum".to_string(),
@@ -5400,10 +5421,10 @@ impl TypeChecker {
             // A program type of a stdlib type's name is the program's: the
             // stub registry answers by spelling, so `Wide<4>.Full(…)` on a
             // program `enum Wide<comptime N>` was checked as a call on the
-            // stdlib's `Wide<T>` and its payload never seen (#2650).
-            let program_type = aliased.is_none()
-                && module.is_none()
-                && self.types.get_type_id(spelled).is_some_and(|id| !self.types.declared_in_stdlib(id));
+            // stdlib's `Wide<T>` and its payload never seen (#2650), and
+            // `Rack.new<Pair>()` on a program `struct Rack<T>` built the
+            // stdlib's rack and read its fields at the wrong offsets (#2872).
+            let program_type = aliased.is_none() && module.is_none() && self.types.program_declares(spelled);
             if !shadowed
                 && !program_type
                 // `Heap` is in this list rather than in the stub registry
@@ -5429,7 +5450,7 @@ impl TypeChecker {
         // A template copy's `Vec<T>.new()` names `Vec` by declaration; its
         // methods resolve by name all the same (#2369).
         if let ExprKind::Type(TypeExpr::Declared { name, args: type_args, .. }) = &object.kind {
-            if Self::resolved_by_name(name) {
+            if Self::resolved_by_name(name) && !self.types.program_declares(name) {
                 return Some(self.static_call_on_stdlib_type(call_id, None, name, type_args, object.span, method, args, span));
             }
         }
@@ -5777,7 +5798,7 @@ impl TypeChecker {
                 if let Some(kind) = self.lookup_binding_kind(var_name) {
                     self.pending_self_mutations.push(super::PendingSelfMutation {
                         root: var_name.to_string(),
-                        ty: recv_ty,
+                        ty: recv_ty.clone(),
                         kind,
                         method: method.to_string(),
                         span: object.span,
@@ -5822,7 +5843,18 @@ impl TypeChecker {
             }
 
 
-            self.push_borrow(var_name.to_string(), mode, object.span);
+            let call = super::borrow::LendingCall {
+                id: call_id,
+                span,
+                receiver_ty: recv_ty.clone(),
+                method: method.to_string(),
+                args: args
+                    .iter()
+                    .filter(|a| !matches!(a.expr.kind, ExprKind::Closure { .. }))
+                    .map(|a| (a.expr.id, a.expr.span))
+                    .collect(),
+            };
+            self.push_borrow(var_name.to_string(), mode, object.span, call);
         }
 
         let obj_ty_raw = match self.inferred_receiver.take() {
@@ -9302,7 +9334,7 @@ impl TypeChecker {
                 // (#620). A `Sequence<T>` yields `T`, which MIR has known since
                 // #1046.
                 if self.types.is_lang(ty, rask_types::LangItem::Range)
-                    || matches!(self.generic_name_of(ty).as_deref(), Some("Sequence") | Some("SequenceMut"))
+                    || matches!(self.types.builtin_generic_name(ty).as_deref(), Some("Sequence" | "SequenceMut"))
                 {
                     return arg(0).map_or(ContainerElem::Deferred, ContainerElem::Known);
                 }
@@ -9334,27 +9366,10 @@ impl TypeChecker {
         }
     }
 
-    /// The head name of a generic type, whatever spelling it's in.
-    /// `generic_base_name` only answers for the six container names it knows.
-    fn generic_name_of(&self, ty: &Type) -> Option<String> {
-        match ty {
-            Type::UnresolvedGeneric { name, .. } => Some(name.clone()),
-            Type::Generic { base, .. } => Some(self.types.type_name(*base)),
-            _ => None,
-        }
-    }
-
     pub(super) fn generic_base_name(&self, ty: &Type) -> Option<&'static str> {
         const NAMES: [&str; 4] = ["Vec", "Map", "Rack", "Link"];
-        match ty {
-            Type::UnresolvedGeneric { name, .. } => {
-                NAMES.iter().copied().find(|n| *n == name)
-            }
-            Type::Generic { base, .. } => NAMES.iter().copied().find(|n| {
-                self.types.get_type_id(n).map_or(false, |id| id == *base)
-            }),
-            _ => None,
-        }
+        let name = self.types.builtin_generic_name(ty)?;
+        NAMES.iter().copied().find(|n| *n == name)
     }
 
     /// #310: validate deferred index sites. Runs after constraint solving but
@@ -10445,3 +10460,4 @@ pub(super) fn module_members(module: &str) -> Vec<String> {
     available.dedup();
     available
 }
+

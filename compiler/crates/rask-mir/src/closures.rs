@@ -19,7 +19,6 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::analysis::uses;
-use crate::vtable_layout::VtableBodies;
 use crate::{FuncId, LocalId, MirFunction, MirOperand, MirStmt, MirStmtKind, MirTerminatorKind};
 
 /// Decide, for every closure, whether it lives on the stack or the heap.
@@ -28,16 +27,15 @@ use crate::{FuncId, LocalId, MirFunction, MirOperand, MirStmt, MirStmtKind, MirT
 /// parameter `take` (`declared_keeps`); a lent one stays in this frame, so the
 /// closure can stay on its stack. A callee with no body here (a runtime call)
 /// keeps it unless it's written down as using its callback up. A call through
-/// an interface keeps it when a body its slot can land in (`vtables`) declares
-/// it `take`.
-pub fn optimize_all_closures(fns: &mut [MirFunction], vtables: &VtableBodies) {
+/// an interface keeps it when the interface declares that parameter `take`.
+pub fn optimize_all_closures(fns: &mut [MirFunction]) {
     let callee_escapes = declared_keeps(fns);
     let kept = KeptThroughCalls::build(fns);
     let heap_slots = captures_holding_heap_closures(fns);
     let lent = LentCells::build(fns, heap_slots);
 
     for func in fns.iter_mut() {
-        decide_allocation(func, &callee_escapes, vtables, &kept, &lent);
+        decide_allocation(func, &callee_escapes, &kept, &lent);
     }
 }
 
@@ -298,7 +296,6 @@ fn uses_up_callback(callee: &crate::FunctionRef) -> bool {
 fn decide_allocation(
     func: &mut MirFunction,
     callee_escapes: &HashMap<FuncId, Vec<bool>>,
-    vtables: &VtableBodies,
     kept: &KeptThroughCalls,
     lent: &LentCells,
 ) {
@@ -306,7 +303,7 @@ fn decide_allocation(
     if created.is_empty() {
         return;
     }
-    let escaping = find_escaping_closures(func, &created, callee_escapes, vtables, kept, lent);
+    let escaping = find_escaping_closures(func, &created, callee_escapes, kept, lent);
 
     for block in &mut func.blocks {
         for stmt in &mut block.statements {
@@ -343,7 +340,7 @@ fn decide_allocation(
 /// `by_ref` on the create and the access on each `LoadCapture` — live in two
 /// separate `MirFunction`s that share nothing but the body. So a closure handed
 /// on in one frame captures by value in all of them.
-pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) -> HashSet<FuncId> {
+pub(crate) fn closures_handed_on(fns: &[MirFunction]) -> HashSet<FuncId> {
     let callee_escapes = declared_keeps(fns);
     let kept = KeptThroughCalls::build(fns);
     let routes = &kept.routes;
@@ -429,10 +426,9 @@ pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) ->
                             }
                         }
                     }
-                    MirStmtKind::InterfaceCall { interface_object, method_name, args, .. } => {
-                        for (i, arg) in args.iter().enumerate() {
-                            let Some(id) = uses::operand_local(arg) else { continue };
-                            if interface_keeps(func, &callee_escapes, vtables, *interface_object, method_name, i) {
+                    MirStmtKind::InterfaceCall { args, taken, .. } => {
+                        for (arg, _) in args.iter().zip(taken).filter(|(_, t)| **t) {
+                            if let Some(id) = uses::operand_local(arg) {
                                 names.extend(name_of(id));
                             }
                         }
@@ -850,24 +846,6 @@ fn declared_keeps(fns: &[MirFunction]) -> HashMap<FuncId, Vec<bool>> {
         .collect()
 }
 
-/// Whether `object.method(args)` keeps argument `i` (not counting `self`):
-/// when a body the slot can land in declares that parameter `take`. A slot
-/// with no known bodies might. The free pass hands the argument over on the
-/// same answer (`interface_gives`), so a closure it hands over is never one
-/// built on this frame's stack.
-fn interface_keeps(
-    func: &MirFunction,
-    declared: &HashMap<FuncId, Vec<bool>>,
-    vtables: &VtableBodies,
-    object: LocalId,
-    method: &str,
-    i: usize,
-) -> bool {
-    let Some(crate::MirType::InterfaceObject { interface_name }) = func.local_ty(object) else { return true };
-    let Some(bodies) = vtables.bodies(interface_name, method) else { return true };
-    bodies.iter().any(|b| b.and_then(|b| declared.get(&b)).and_then(|k| k.get(i + 1)).copied().unwrap_or(true))
-}
-
 /// Scan all blocks to find closure locals that escape.
 ///
 /// A closure escapes if it appears in:
@@ -892,7 +870,6 @@ fn find_escaping_closures(
     func: &MirFunction,
     closure_locals: &HashMap<LocalId, bool>,
     callee_escapes: &HashMap<FuncId, Vec<bool>>,
-    vtables: &VtableBodies,
     kept: &KeptThroughCalls,
     lent: &LentCells,
 ) -> HashSet<LocalId> {
@@ -963,10 +940,11 @@ fn find_escaping_closures(
                         }
                     }
                 }
-                MirStmtKind::InterfaceCall { interface_object, method_name, args, mutated, .. } => {
+                // The interface's `take` parameters keep their arguments.
+                MirStmtKind::InterfaceCall { args, mutated, taken, .. } => {
                     for (i, arg) in args.iter().enumerate() {
                         let Some(id) = uses::operand_local(arg) else { continue };
-                        if interface_keeps(func, callee_escapes, vtables, *interface_object, method_name, i) {
+                        if taken.get(i).copied().unwrap_or(false) {
                             escaping.extend(aliases.origins(&id).iter().copied());
                         }
                         // The variable lent to the method's `mutate` parameter,
@@ -1185,7 +1163,7 @@ mod tests {
     use crate::MirTerminatorKind;
 
     fn run_closure_passes(fns: &mut Vec<MirFunction>) {
-        optimize_all_closures(fns, &VtableBodies::default());
+        optimize_all_closures(fns);
     }
 
     fn temp(id: u32, ty: MirType) -> MirLocal { MirLocal { id: LocalId(id), name: None, ty, is_param: false } }
@@ -1224,6 +1202,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1316,6 +1295,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1401,6 +1381,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1492,6 +1473,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1566,6 +1548,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1658,6 +1641,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1733,6 +1717,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1842,6 +1827,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1928,6 +1914,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2042,6 +2029,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2121,6 +2109,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2249,6 +2238,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2362,6 +2352,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2495,6 +2486,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),

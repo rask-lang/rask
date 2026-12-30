@@ -140,6 +140,18 @@ pub struct PendingCall {
     pub bounds: HashMap<String, Vec<TypeExpr>>,
 }
 
+/// A `with s.staged() as x` whose payload is judged cloneable after solving:
+/// an integer literal inside it has a type only once defaults land.
+#[derive(Debug, Clone)]
+pub struct PendingStaged {
+    pub name: String,
+    pub payload: rask_types::Type,
+    /// The type parameter bounds where the block was written: a `T:
+    /// Cloneable` payload clones.
+    pub bounds: HashMap<String, Vec<TypeExpr>>,
+    pub span: rask_ast::Span,
+}
+
 /// A deferred `mutate self` check on a receiver whose type wasn't solved yet.
 /// See `pending_self_mutations`.
 #[derive(Debug, Clone)]
@@ -670,6 +682,12 @@ pub struct TypeChecker {
     /// the receiver has a real type to answer from instead of the union of
     /// every stdlib method name (#928).
     pub(super) pending_self_mutations: Vec<PendingSelfMutation>,
+    /// Staged blocks whose payload must clone (ST1). Judged in
+    /// `validate_pending_staged`, after literal defaults.
+    pub(super) pending_staged: Vec<PendingStaged>,
+    /// Closure accesses that collided with a call's loan while the body was
+    /// walked (AL2), judged once types are solved.
+    pub(super) pending_aliasing: Vec<borrow::PendingAliasing>,
     /// Suppressions from the enclosing function's `@allow(...)` attributes.
     /// Statements carry no attributes, so a per-site `@allow` isn't expressible;
     /// the function is the smallest scope the AST offers.
@@ -1052,6 +1070,8 @@ impl TypeChecker {
             pending_lane_index: Vec::new(),
             pending_mutations: Vec::new(),
             pending_self_mutations: Vec::new(),
+            pending_staged: Vec::new(),
+            pending_aliasing: Vec::new(),
             with_source_ids: std::collections::HashSet::new(),
             staged_reported: std::collections::HashSet::new(),
             allowed_warnings: Vec::new(),
@@ -1325,11 +1345,13 @@ impl TypeChecker {
         // literal defaults, so `Holder { item: 5 }` is checked as the `i64` it
         // became rather than skipped as an open variable (#1462).
         self.validate_pending_bound_checks();
+        self.validate_pending_staged();
 
         // Every callee is known now, so every label has something to name.
         self.validate_arg_labels();
         self.validate_static_calls_on_values();
         self.validate_method_visibility();
+        self.validate_pending_aliasing();
 
         // An integer literal has to fit the type it landed in.
         self.validate_pending_int_literals();

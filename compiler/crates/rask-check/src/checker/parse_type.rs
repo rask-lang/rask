@@ -385,7 +385,10 @@ fn resolve_generic(
         // erasure at once. Nothing downstream could tell a block from the value
         // in it, so `func() -> Heap<i64>` was checked as `func() -> i64` and
         // `*f()` had nothing to load through. `unify` peels it instead (#1256).
-        "Heap" if args.len() == 1 => {
+        // A program's own `struct Heap<T>` is its own type: written as a
+        // return type, it was the built-in, and `return Heap(items: …)` didn't
+        // match it (#2872).
+        "Heap" if args.len() == 1 && pinned.is_none() && !types.program_declares(name) => {
             if !matches!(args.first(), Some(GenericArg::Type(_))) {
                 return Err(TypeError::GenericError(
                     "Heap expects a type argument, not a const".to_string(),
@@ -470,7 +473,7 @@ fn lanes(args: Vec<GenericArg>, types: &TypeTable) -> Result<Type, TypeError> {
 /// strategy is a defaulted parameter (conc.sync/SH2), the one type-side
 /// default there is.
 fn declared_params(name: &str, pinned: Option<TypeId>, types: &TypeTable) -> Option<(Vec<String>, usize)> {
-    if name == "Heap" {
+    if name == "Heap" && pinned.is_none() && !types.program_declares(name) {
         return Some((vec!["T".to_string()], 1));
     }
     if names_shared(name, pinned, types) {

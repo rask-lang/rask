@@ -993,6 +993,11 @@ impl<'a> MirLowerer<'a> {
             }
 
             StmtKind::Assign { target, value, .. } => {
+                // `(unsafe *p) = v` stores where `*p` does.
+                let mut target = target;
+                while let Some(inner) = Self::unsafe_operand(target) {
+                    target = inner;
+                }
                 let reuses_old = self.ctx.field_reuses.contains(&stmt.id) || self.take_writes.contains(&stmt.id);
                 self.note_lent_replacement(target, stmt.span);
                 // `c = if cond { c } else { new }`: on one way in the new value
@@ -1950,14 +1955,30 @@ impl<'a> MirLowerer<'a> {
             // later use and reports it against this `discard`.
             StmtKind::Discard { name, .. } => {
                 if let Some(&(local, _)) = self.locals.get(name) {
-                    let ty = self.meta(name).and_then(|m| m.checked_type.clone());
+                    let ty = self
+                        .ctx
+                        .lookup_raw_type(stmt.id)
+                        .map(std::borrow::Cow::into_owned)
+                        .or_else(|| self.meta(name).and_then(|m| m.checked_type.clone()));
                     if let Some(ty) = &ty {
                         self.note_carrier_loss(ty, "discard", stmt.span);
                     }
-                    if let Some(ty) = ty.filter(|t| !self.ctx.is_copy(t)) {
-                        let cause = self.ctx.move_cause_of(&ty);
+                    let moves = ty.filter(|t| !self.ctx.is_copy(t));
+                    if let Some(ty) = &moves {
+                        let cause = self.ctx.move_cause_of(ty);
                         self.builder.note_moving(local, cause);
                     }
+                    // A sequence loop's body reaches the loop's variables by
+                    // address: take the value out, so the slot the enclosing
+                    // frame frees on its way out is empty. Dropped in place,
+                    // the frame freed it a second time.
+                    let local = match &moves {
+                        Some(_) if self.addressed_locals.contains(&local) => {
+                            let mty = self.locals.get(name).map(|(_, t)| t.clone()).expect("a local found above");
+                            self.take_through_address(local, &mty)
+                        }
+                        _ => local,
+                    };
                     self.builder.push_stmt(MirStmt::new(MirStmtKind::Drop { local }, stmt.span));
                     self.builder.note_free(stmt.span, crate::FreedBy::Discard);
                 }
@@ -2739,6 +2760,7 @@ impl<'a> MirLowerer<'a> {
             kind: crate::ViewKind::Field,
             bound_out_of: None,
             by_instance: false,
+            owed: None,
         })
     }
 
@@ -2851,6 +2873,7 @@ impl<'a> MirLowerer<'a> {
                 kind: crate::ViewKind::Box { takeable },
                 bound_out_of: None,
                 by_instance: false,
+                owed: None,
             },
         );
     }
@@ -2885,6 +2908,7 @@ impl<'a> MirLowerer<'a> {
                         kind: crate::ViewKind::Field,
                         bound_out_of: None,
                         by_instance: false,
+                        owed: None,
                     };
                     self.builder.bind_field_move(t, view);
                 }
