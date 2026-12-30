@@ -18,7 +18,7 @@ import memory.Rack
 struct Pt { a: i64 }
 extend Pt { func debug(self) -> string { return "P{self.a}" } }
 
-struct Bx<T> { v: T }
+struct Bx<T: Displayable> { v: T }
 extend Bx<T> { func debug(self) -> string { return "box {self.v}" } }
 
 struct Holds<T> { inner: T }

@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A box's `clone` gives a box of the same type arguments, so a generic
+// interface's `clone` returns its own box at its own parameters. With
+// `any Sub<i64>`, a `Sub<string>` box's copy came back typed as a box of
+// i64s and reading it crashed on both backends (#2687).
+
+interface Boxed<T> {
+    func get(self) -> T
+    func clone(self) -> any Boxed<T>
+}
+interface Sub<U>: Boxed<U> {
+    func extra(self) -> i64
+    // ERROR: must return any Sub<U> [E1018]
+    func clone(self) -> any Sub<i64>
+}
+struct Dog { s: string }
+Dog implements Sub<string> {
+    func get(self) -> string { return self.s }
+    func clone(self) -> Dog { return Dog(s: self.s) }
+    func extra(self) -> i64 { return 0 }
+}
+
+func main() {
+    let d: any Sub<string> = Dog(s: "x") as any Sub<string>
+    println("{d.extra()}")
+}

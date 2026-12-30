@@ -268,6 +268,9 @@ pub enum TypeError {
         /// A method on the type that answers its text fallibly
         /// (`cstring.decode`), which is the fix when there is one.
         fallible_text: Option<String>,
+        /// A type parameter whose bounds don't render it: the fix is a
+        /// bound, not a conformance.
+        type_param: bool,
         span: Span,
     },
     /// A generic instance renders a value that no block renders at its
@@ -1142,6 +1145,9 @@ pub enum TypeError {
         ty: String,
         method: String,
         first: Span,
+        /// For two `extend` blocks with different headers: the instance
+        /// both fit (`Opt<string>` for `Opt<T>` and `Opt<string>`).
+        meets_at: Option<String>,
         span: Span,
     },
 
@@ -1233,6 +1239,15 @@ pub enum TypeError {
     InherentMethodOnPrimitive {
         ty: String,
         method: String,
+        span: Span,
+    },
+
+    /// A program's `extend` or `implements` block on `Lanes<T, N>` or one of
+    /// its names (`f32x4`). Its methods are the stdlib's; nothing else files
+    /// under it.
+    #[error("a program can't add to `{ty}`")]
+    BlockOnLanes {
+        ty: String,
         span: Span,
     },
 
@@ -1629,6 +1644,28 @@ pub enum TypeError {
         part: Option<String>,
         /// The value inside, when the receiver is a `Shared` that holds one.
         payload: Option<String>,
+        span: Span,
+    },
+
+    /// type.aliases/T10: `clone` on a value holding a newtype that has no
+    /// `clone`, inside a struct, enum, tuple or collection.
+    #[error("`{ty}` can't be cloned — it holds a `{part}`, which has no `clone`")]
+    CloneNewtypePart {
+        ty: String,
+        part: String,
+        /// `ty` is a struct or enum, which can write a `clone` of its own.
+        can_write_clone: bool,
+        span: Span,
+    },
+
+    /// type.interfaces/TR11: an interface's `clone` returning its own box at
+    /// other arguments (`any Sub<i64>` in `interface Sub<U>`). A box's clone
+    /// hands back a box of the same type, so it names the box it is in.
+    #[error("`clone` in `{interface}` returns `{found}`, not its own box `{own}`")]
+    InterfaceCloneOtherBox {
+        interface: String,
+        found: String,
+        own: String,
         span: Span,
     },
 
@@ -2826,6 +2863,7 @@ impl TypeError {
             | MissingAssocType { .. }
             | UnknownAssocType { .. }
             | InherentMethodOnPrimitive { .. }
+            | BlockOnLanes { .. }
             | NoOperatorConformance { .. }
             | AmbiguousLiteralOperand { .. }
             | NotSerializable { .. }
@@ -2867,6 +2905,8 @@ impl TypeError {
             | BareSyncAccess { .. }
             | NotAPlace { .. }
             | CloneLinear { .. }
+            | CloneNewtypePart { .. }
+            | InterfaceCloneOtherBox { .. }
             | CloneHandle { .. }
             | CloneMissing { .. }
             | TakeFromSharedBox { .. }

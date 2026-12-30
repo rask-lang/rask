@@ -6,6 +6,7 @@ use rask_ast::Span;
 use super::errors::TypeError;
 use rask_types::{MethodSig, SelfParam, TypeDef};
 use super::TypeChecker;
+use super::check_expr::PendingBoxing;
 
 use rask_types::Type;
 
@@ -148,12 +149,12 @@ impl TypeChecker {
         }
     }
 
-    /// A box made while the value's type arguments were open, asked again
-    /// now that literals have their types. Still open means nothing settles
-    /// it, and the rest of inference reports that.
-    pub(super) fn validate_pending_box_checks(&mut self) {
-        for (found, interface_name, decl, args, span) in std::mem::take(&mut self.pending_box_checks) {
-            let found = self.resolve_named(&self.ctx.apply(&found));
+    /// Boxings into `any I` made while the value's type was open, asked
+    /// again now that inference is done.
+    pub(super) fn validate_pending_boxings(&mut self) {
+        for pb in std::mem::take(&mut self.pending_boxings) {
+            let PendingBoxing { source, interface_name, decl, args, scope_bounds, span } = pb;
+            let found = self.resolve_named(&self.ctx.apply(&source));
             let args: Vec<Type> = args.iter().map(|a| self.ctx.apply(a)).collect();
             if found.has_unsolved_var() {
                 // Inference has had its say. A value nothing settled (`let s:
@@ -171,7 +172,11 @@ impl TypeChecker {
             if matches!(found, Type::Error) {
                 continue;
             }
-            if !self.boxes_as(&found, &interface_name, decl, &args) {
+            let bounds = match &found {
+                Type::UnresolvedNamed(p) => scope_bounds.get(p).cloned(),
+                _ => None,
+            };
+            if !self.boxes_as_bounded(&found, bounds, &interface_name, decl, &args) {
                 let err = self.not_boxable(&found, &interface_name, &args, span);
                 self.errors.push(err);
             }
@@ -411,7 +416,7 @@ impl TypeChecker {
         if let Type::UnresolvedNamed(p) = ty {
             let has: Vec<String> = params[p]
                 .iter()
-                .flat_map(|b| checker.interface_methods_written(b))
+                .flat_map(|b| checker.methods_bound_gives(b))
                 .map(|m| m.name)
                 .collect();
             let meets = checker.interface_methods_written(bound).iter().all(|m| has.contains(&m.name));
@@ -480,7 +485,7 @@ impl TypeChecker {
         let checker = crate::interfaces::InterfaceChecker::new(&self.types);
         let has: Vec<String> = declared
             .iter()
-            .flat_map(|b| checker.interface_methods_written(b))
+            .flat_map(|b| checker.methods_bound_gives(b))
             .map(|m| m.name)
             .collect();
         let missing: Vec<String> = bounds

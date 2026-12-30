@@ -122,7 +122,7 @@ extend Lexer {
     // `pos` is a byte offset, so stepping means the character's own UTF-8
     // width — not 1. Advancing by 1 walked into the middle of any multi-byte
     // character and read the rest as garbage.
-    func advance(self) -> char? {
+    func advance(mutate self) -> char? {
         if self.pos >= self.source.len() { return none }
         let c = self.source.char_at(self.pos)
         if c? as ch {
@@ -143,7 +143,7 @@ extend Lexer {
     }
 
     // Check if current char matches expected, and consume it if so.
-    func match_char(self, expected: char) -> bool {
+    func match_char(mutate self, expected: char) -> bool {
         if self.peek()? as c {
             if c == expected {
                 self.advance()
@@ -156,7 +156,7 @@ extend Lexer {
     }
 
     // Skip whitespace (spaces and tabs, NOT newlines — those are tokens)
-    func skip_whitespace(self) {
+    func skip_whitespace(mutate self) {
         while self.peek()? as c {
             if c == ' ' || c == '\t' || c == '\r' {
                 self.advance()
@@ -226,7 +226,7 @@ extend Lexer {
         }
     }
 
-    func next_token(self) -> Token or LexError {
+    func next_token(mutate self) -> Token or LexError {
         self.skip_whitespace()
         let c = self.peek() ?? return Token.Eof
         match c {
@@ -299,7 +299,7 @@ extend Lexer {
         }
     }
 
-    func read_number(self) -> Token or LexError {
+    func read_number(mutate self) -> Token or LexError {
         mut is_float = false
         let start = self.pos
 
@@ -332,7 +332,7 @@ extend Lexer {
         }
     }
 
-    func read_string(self) -> Token or LexError {
+    func read_string(mutate self) -> Token or LexError {
         self.advance()  // skip opening quote
         let start = self.pos
         let end = loop {
@@ -361,7 +361,7 @@ extend Lexer {
         return Token.StringLit(raw)
     }
 
-    func read_identifier(self) -> Token or LexError {
+    func read_identifier(mutate self) -> Token or LexError {
         let start = self.pos
         while self.peek()? as c {
             if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {

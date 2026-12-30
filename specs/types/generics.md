@@ -216,7 +216,7 @@ One type, one method name, one meaning. A collision gets a second type, not a se
 | Rule | Description |
 |------|-------------|
 | **MN1: Single namespace** | Methods defined in `T implements Interface { }` are ordinary methods of T, same namespace as plain `extend T` blocks |
-| **MN2: Shared implementation** | Two conformances requiring the same method name share the one implementation — legal iff both signatures match it. One implementation means one definition: two blocks each defining `label` on the same type is a duplicate method (E0898), whichever interfaces they name, plain `extend` blocks included. The standard library's methods count too, since it is part of every program: `f64 implements Rooty { func sqrt(self) -> string { … } }` is E0806, because `f64` already has `sqrt`. A nominal type takes the second one (MN3) |
+| **MN2: Shared implementation** | Two conformances requiring the same method name share the one implementation — legal iff both signatures match it. One implementation means one definition: two blocks each defining `label` on the same type is a duplicate method (E0898), whichever interfaces they name, plain `extend` blocks included. Blocks whose headers share no instance define separate methods (`extend Opt<i64>` and `extend Opt<string>`); two that share one are a duplicate (`extend Opt<T>` and `extend Opt<string>` meet at `Opt<string>`), unless a `where` clause keeps them apart. The standard library's methods count too, since it is part of every program: `f64 implements Rooty { func sqrt(self) -> string { … } }` is E0806, because `f64` already has `sqrt`. A nominal type takes the second one (MN3) |
 | **MN3: Conflict means a second type** | If the signatures disagree, the second conformance is a compile error (E0889) naming both interfaces. The way out is a nominal type of its own: `type Loud = Doc` then `Loud implements Tagged { ... }`, one line, same layout. Two applied forms of one generic interface are the exception GT7 makes: their methods may differ, as long as their parameters do, since that's what a call picks by. Two that take the same arguments (`Make<Html>` and `Make<Json>` each with `make(self)`) are E0889, and so are two that could for some instantiation: `Boxed<T> implements Render<T>` and `Render<Html>` meet at `Boxed<Html>`. `Render<T>` and `Render<Vec<T>>` never do. It is a rule about one name, not about ownership: who declared the type or the interface never matters here (XC2), and there is no orphan rule anywhere in Rask |
 
 <!-- test: skip -->
@@ -436,7 +436,7 @@ interface Cloneable {
 | Struct with raw pointer | Auto-derived (address copy). One that owns what it points at is a `@resource`: no clone, no copy |
 | Array/Vec of Cloneable | Auto-derived (element-wise clone) |
 | `Map<K, V>`, `Set<T>` of Cloneable | Auto-derived (entry-wise clone) |
-| Handle types | Auto-derived (handle copy, not referent) |
+| Handle types | Auto-derived (handle copy, not referent). A channel end's clone is another end of the same channel: a cloned `Receiver` competes for values (`conc.async/CH5`) |
 
 ## Compiler-Verified Equal
 

@@ -52,7 +52,7 @@ func apply(f: func(i64) -> i64, x: i64) -> i64 {
 // SL4's other half: a `take` argument is given away, so it lends the result
 // nothing. Recording a limit from it made `return f` below an escape — over a
 // vector the closure owns, with no borrow left to outlive. Found in review.
-func make_counter(take tags: Vec<string>) -> func() -> u64 {
+func make_counter(take tags: Vec<string>) -> func() -> usize {
     return || tags.len()
 }
 

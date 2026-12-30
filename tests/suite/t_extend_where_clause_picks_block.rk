@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Two blocks with one header shape, kept apart by a `where` clause: a call
+// takes the block whose clause the receiver's argument meets, in either
+// order. With the clause block first, `Opt<string>.c()` went to it and was
+// refused as "`string` does not implement `Show`" (#2590).
+interface Show {
+    func show(self) -> string
+}
+struct Item {
+    n: i64
+}
+Item implements Show {
+    public func show(self) -> string { return "i" }
+}
+enum Opt<T> {
+    Some(T)
+    Nothing
+}
+extend Opt<T> where T: Show {
+    public func c(self) -> string { return "show" }
+}
+extend Opt<string> {
+    public func c(self) -> string { return "str" }
+}
+extend Opt<i64> {
+    public func d(self) -> string { return "i64" }
+}
+extend Opt<T> where T: Show {
+    public func d(self) -> string { return "show" }
+}
+
+test "the block whose where clause the argument meets" {
+    let p: Opt<Item> = Opt.Nothing
+    let o: Opt<string> = Opt.Some("x")
+    assert p.c() == "show"
+    assert o.c() == "str"
+    let n: Opt<i64> = Opt.Some(1)
+    assert n.d() == "i64"
+    assert p.d() == "show"
+}

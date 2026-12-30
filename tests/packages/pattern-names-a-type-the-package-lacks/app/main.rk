@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `libpkg` has no `Mood`, so the second arm names nothing. It used to match
+// the program's own `Mood` and print "sad".
+import libpkg
+
+enum Mood {
+    Happy
+    Sad
+}
+
+func main() {
+    let m = Mood.Sad
+    match m {
+        Mood.Happy => println("happy"),
+        libpkg.Mood.Sad => println("sad"),
+    }
+}

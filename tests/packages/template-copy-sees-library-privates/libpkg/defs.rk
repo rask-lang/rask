@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Functions written out per instance (a `comptime if` on `T`, a `comptime N`)
+// are declared in the program that calls them, but their bodies were written
+// here. They still call this package's private helpers, and a `T` the program
+// passes in still means the program's type, not this package's `Pt`.
+
+import reflect
+
+struct Pt {
+    y: i64
+    z: i64
+}
+
+func helper() -> string {
+    return "!"
+}
+
+func count<T>() -> i64 {
+    mut n = 0
+    comptime for f in reflect.fields<T>() {
+        n = n + 1
+    }
+    return n
+}
+
+public func kind<T>(v: T) -> string {
+    comptime if reflect.is_struct<T>() {
+        return "struct {count<T>()}{helper()}"
+    }
+    return "other{helper()}"
+}
+
+public func width<comptime N: i64>() -> i64 {
+    if helper() == "!" {
+        return N + 1
+    }
+    return N
+}
+
+public func own() -> string {
+    return kind(Pt(y: 1, z: 2))
+}

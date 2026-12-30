@@ -90,7 +90,7 @@ ASCII (`std.strings/U4`).
 | **D1: Interface** | `interface Displayable { func to_string(self) -> string }`. `to_string()` renders any value; the one conversion to text that can fail, `cstring`'s, is `decode()` and isn't part of this interface |
 | **D2: Primitives** | All primitive types implement `Displayable` by default |
 | **D3: Structs opt-in** | Structs do NOT auto-implement `Displayable` — must add via `Type implements Displayable` |
-| **D4: Required for {}** | `format("{}", x)` calls `to_string()`. Compile error if `Displayable` not implemented. `print(x)` and `println(x)` are the same rule with a different spelling — each argument is rendered through `to_string()`, so a value that can't render is rejected at the call and one that can uses its own impl. Two ways to reach the renderer, one renderer |
+| **D4: Required for {}** | `format("{}", x)` calls `to_string()`. Compile error if `Displayable` not implemented. `print(x)` and `println(x)` are the same rule with a different spelling — each argument is rendered through `to_string()`, so a value that can't render is rejected at the call and one that can uses its own impl. Two ways to reach the renderer, one renderer. In a generic body a type parameter renders only when one of its bounds does (`Displayable`, `Error`, `Integer`, `Float`): the body is checked once for every type it may be called with |
 | **D5: Error bridge** | Types satisfying `Error` (have `message(self) -> string`) auto-satisfy `Displayable` — `to_string()` calls `message()`. No boilerplate needed for error types in `format("{}", err)` |
 
 <!-- surface -->

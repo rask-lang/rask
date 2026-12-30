@@ -47,7 +47,13 @@ four-line program used to print 83 of them (#1062).
 stale compiler against a fresh runtime (#1041), not your program. Rebuild:
 `cd compiler && cargo build --release -p rask-cli`.
 
+## Reducing a failing program
+
+`tools/fuzz/fuzz.py reduce prog.rk` shrinks it mechanically with Shrink Ray,
+pinned to the exact failure (divergence, compiler panic site, leak). Use it
+before cutting a program down by hand. `tools/fuzz/README.md` has the rest.
+
 ## When a reduction won't reproduce
 
-Stop writing reductions. Copy the real program, instrument it (print each field,
+Stop writing reductions by hand. Copy the real program, instrument it (print each field,
 each hop) and let it tell you which one is wrong.

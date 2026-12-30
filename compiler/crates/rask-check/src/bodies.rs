@@ -49,7 +49,8 @@ pub(crate) fn bodies<'d>(decls: &'d [Decl], typed: &TypedProgram) -> Vec<Body<'d
             DeclKind::Impl(i) => {
                 let mut owner = crate::header_type_params(i, &typed.types);
                 owner.extend(names(&i.where_bounds));
-                out.extend(i.methods.iter().map(|m| method(m, owner.clone(), &i.where_bounds)));
+                let bounds = crate::block_type_param_bounds(i, &typed.types);
+                out.extend(i.methods.iter().map(|m| method(m, owner.clone(), &bounds)));
             }
             // A default method: the interface's parameters and `Self`.
             DeclKind::Interface(t) => {

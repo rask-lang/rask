@@ -279,7 +279,7 @@ impl<'t> InferPass<'t> {
         let borrowing_joins: HashSet<rask_ast::NodeId> = rask_ast::tasks::all_windows(body)
             .iter()
             .filter(|w| matches!(w.spawn.kind, ExprKind::Spawn { target: SpawnTarget::Pool, .. }))
-            .map(|w| w.join_call.id)
+            .flat_map(|w| std::iter::once(w.join_call.id).chain(w.cancels.iter().map(|c| c.id)))
             .collect();
         let cx = Cx { targets: self.targets, imports: &self.imports, borrowing_joins: &borrowing_joins };
         classify_body(body, &mut direct, &mut callees, &cx);
@@ -1208,7 +1208,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: sp(),
-                decl_start: sp().start,
+                decl_start: sp().start, header: None,
             }),
             span: sp(),
         }
@@ -1232,7 +1232,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: sp(),
-                decl_start: sp().start,
+                decl_start: sp().start, header: None,
             }),
             span: sp(),
         }
