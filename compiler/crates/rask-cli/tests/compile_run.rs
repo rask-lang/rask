@@ -12636,3 +12636,65 @@ test "runs clean after them" {
         assert!(out.contains("left: 3, right: 4"), "interp={interp}:\n{out}");
     }
 }
+
+// `{:debug}` of a type that holds itself goes as deep as the value. The
+// rendering was expanded inline and cut at four levels, so these two trees,
+// which differ at the bottom, printed the same text (#2897). Covers a type
+// that holds itself through a Vec, two that hold each other, one through a
+// Heap, and a generic one; a rack cycle through links still stops.
+#[test]
+fn debug_renders_a_recursive_value_whole() {
+    const SRC: &str = r#"import memory.Heap
+import memory.Rack
+import memory.Link
+
+enum Expr { Int(i64), Call(string, Vec<Expr>) }
+
+struct Dept { name: string, teams: Vec<Team> }
+struct Team { n: i64, depts: Vec<Dept> }
+
+enum List { Cons(i64, Heap<List>), Nil }
+
+struct Tree<T> {
+    v: T
+    kids: Vec<Tree<T>>
+}
+
+struct Node {
+    v: i64
+    next: Link<Node>?
+}
+
+func deep(n: i64) -> Expr {
+    if n == 0 {
+        return Expr.Int(99)
+    }
+    return Expr.Call("f{n}", Vec.from([deep(n - 1)]))
+}
+
+func main() {
+    println("{deep(5):debug}")
+    let d = Dept(name: "a", teams: Vec.from([Team(n: 1, depts: Vec.from([Dept(name: "b", teams: Vec.from([Team(n: 2, depts: Vec.new())]))]))]))
+    println("{d:debug}")
+    let l = List.Cons(1, Heap(List.Cons(2, Heap(List.Cons(3, Heap(List.Cons(4, Heap(List.Nil))))))))
+    println("{l:debug}")
+    let t = Tree(v: "x", kids: Vec.from([Tree(v: "y", kids: Vec.from([Tree(v: "z", kids: Vec.from([Tree(v: "w", kids: Vec.new())]))]))]))
+    println("{t:debug}")
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(v: 1, next: none))
+    let b = r.insert(Node(v: 2, next: a))
+    a.next = b
+    println("{a:debug}")
+}
+"#;
+    let want = r#"Expr.Call("f5", [Expr.Call("f4", [Expr.Call("f3", [Expr.Call("f2", [Expr.Call("f1", [Expr.Int(99)])])])])])
+Dept(name: "a", teams: [Team(n: 1, depts: [Dept(name: "b", teams: [Team(n: 2, depts: [])])])])
+List.Cons(1, List.Cons(2, List.Cons(3, List.Cons(4, List.Nil))))
+Tree(v: "x", kids: [Tree(v: "y", kids: [Tree(v: "z", kids: [Tree(v: "w", kids: [])])])])
+Node(v: 1, next: Node(v: 2, next: Node(v: 1, next: …)))
+"#;
+    for interp in [false, true] {
+        let out = run_rask_run_source(SRC, interp);
+        assert!(out.contains(want), "interp={interp}:\n{out}");
+    }
+}

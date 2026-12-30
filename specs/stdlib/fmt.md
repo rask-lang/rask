@@ -138,11 +138,11 @@ extend AppError {
 | Rule | Description |
 |------|-------------|
 | **G1: Interface** | `interface Debug { func debug(self) -> string }` |
-| **G2: Auto-derive** | All types auto-derive `Debug` by default. A struct or variant renders the way it's built: `Point(x: 1, y: 2)`, `Shape.Rect(w: 3, h: 4)`, `Shape.Circle(1.5)` |
+| **G2: Auto-derive** | All types auto-derive `Debug` by default. A struct or variant renders the way it's built: `Point(x: 1, y: 2)`, `Shape.Rect(w: 3, h: 4)`, `Shape.Circle(1.5)`. The whole value renders, however deep: a type that holds itself (`Expr.Call(string, Vec<Expr>)`) prints every level |
 | **G3: Override** | A type's own `debug`, in `Type implements Debug` or an `extend` block, replaces the derived one. It has G1's shape, `func debug(self) -> string`: any other `debug` on a type is a compile error (E1009), in a block for any interface |
 | **G4: Debug format** | `format("{:debug}", x)` calls `debug()` |
 | **G5: Map order** | A `Map` renders its entries sorted by key. A key with no ordering falls back to sorting the rendered entries |
-| **G6: Wrappers** | A wrapper renders as what it holds, in that value's own debug form, with no wrapper name around it. A present `T?` is its payload and an absent one is `none`. A `T or E` is whichever side it holds, so an error enum shows its type (`Oops.Bad`) and a success shows the value. A union error renders as the member it holds. A `Link<T>` renders as the node it names. A struct that reads as a field (`type.reads-as`), such as a string slice or view, renders as that field, wherever it sits: `Line(text: "hi", n: 1)` |
+| **G6: Wrappers** | A wrapper renders as what it holds, in that value's own debug form, with no wrapper name around it. A present `T?` is its payload and an absent one is `none`. A `T or E` is whichever side it holds, so an error enum shows its type (`Oops.Bad`) and a success shows the value. A union error renders as the member it holds. A `Heap<T>` renders as the value in its block. A `Link<T>` renders as the node it names; a rack can link back to a node already printed, so after four links in a row the node renders as `…`. A struct that reads as a field (`type.reads-as`), such as a string slice or view, renders as that field, wherever it sits: `Line(text: "hi", n: 1)` |
 
 <!-- surface -->
 ```rask
