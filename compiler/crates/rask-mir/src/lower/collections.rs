@@ -359,7 +359,7 @@ impl<'a> MirLowerer<'a> {
             }
         }
 
-        if let Some(elem) = self.collection_arg(ty, "Vec", 0) {
+        if let Some(elem) = self.collection_arg(ty, rask_types::LangItem::Vec, 0) {
             let elem_mir = self.ctx.type_to_mir(&elem);
             let (text, _) =
                 self.lower_json_encode_vec(MirOperand::Local(value), Some(elem), Some(elem_mir))?;
@@ -367,7 +367,7 @@ impl<'a> MirLowerer<'a> {
             return Ok(());
         }
 
-        if let (Some(key), Some(val)) = (self.collection_arg(ty, "Map", 0), self.collection_arg(ty, "Map", 1)) {
+        if let (Some(key), Some(val)) = (self.collection_arg(ty, rask_types::LangItem::Map, 0), self.collection_arg(ty, rask_types::LangItem::Map, 1)) {
             let text = self.lower_json_encode_map(MirOperand::Local(value), &key, &val)?;
             self.emit_json_raw(sink, MirOperand::Local(text));
             return Ok(());
@@ -1121,11 +1121,6 @@ impl<'a> MirLowerer<'a> {
         match ty {
             rask_types::Type::String | rask_types::Type::Bytes => Some(crate::runtime_ops::STRING_SHARE),
             rask_types::Type::UnresolvedNamed(n) if n == "string" => Some(crate::runtime_ops::STRING_SHARE),
-            // The runtime's copy: this in-place clone is only for a stdlib
-            // type whose name the program reuses (`lower_method_call`), and
-            // reads no element types to call their clone with.
-            rask_types::Type::UnresolvedGeneric { name, .. } if name == "Vec" => Some("Vec_copy_clone"),
-            rask_types::Type::UnresolvedGeneric { name, .. } if name == "Map" => Some("Map_copy_clone"),
             // A closure is one pointer, and its clone is a new environment.
             rask_types::Type::Fn { .. } => Some("rask_closure_clone"),
             _ => None,

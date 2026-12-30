@@ -484,7 +484,7 @@ mod tests {
     fn a_node_comes_before_its_children() {
         let call = e(ExprKind::Call {
             func: Box::new(ident("f")),
-            args: vec![CallArg { name: None, mode: ArgMode::Default, expr: ident("a") }],
+            args: vec![CallArg { name: None, mode: ArgMode::Default, expr: ident("a"), name_span: crate::Span::new(0, 0) }],
         });
         let mut kinds = Vec::new();
         walk_expr(&call, &mut |x| {
@@ -501,7 +501,7 @@ mod tests {
     fn it_reaches_into_every_arm_of_a_nested_shape() {
         // if f(a) { g(b) } else { h(c) } — condition, both branches, and the
         // arguments inside each.
-        let arg = |n: &str| CallArg { name: None, mode: ArgMode::Default, expr: ident(n) };
+        let arg = |n: &str| CallArg { name: None, mode: ArgMode::Default, expr: ident(n), name_span: crate::Span::new(0, 0) };
         let call = |f: &str, a: &str| {
             e(ExprKind::Call { func: Box::new(ident(f)), args: vec![arg(a)] })
         };
@@ -522,7 +522,7 @@ mod tests {
             ty: None,
             init: e(ExprKind::Call {
                 func: Box::new(ident("f")),
-                args: vec![CallArg { name: None, mode: ArgMode::Default, expr: ident("a") }],
+                args: vec![CallArg { name: None, mode: ArgMode::Default, expr: ident("a"), name_span: crate::Span::new(0, 0) }],
             }),
         })];
         let loop_expr = e(ExprKind::Loop { label: None, body });
@@ -543,7 +543,7 @@ mod tests {
     fn a_pruned_node_keeps_its_siblings() {
         // f(|| { g(a) }, b) — the closure is a boundary, so `g` and `a` are
         // not this walk's, but `b` still is.
-        let arg = |e: Expr| CallArg { name: None, mode: ArgMode::Default, expr: e };
+        let arg = |e: Expr| CallArg { name: None, mode: ArgMode::Default, expr: e, name_span: crate::Span::new(0, 0) };
         let inner = e(ExprKind::Call {
             func: Box::new(ident("g")),
             args: vec![arg(ident("a"))],

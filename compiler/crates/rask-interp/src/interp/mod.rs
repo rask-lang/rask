@@ -838,7 +838,7 @@ impl Interpreter {
         let kind = if concrete.args().is_empty() {
             rask_ast::expr::ExprKind::Ident(base)
         } else {
-            rask_ast::expr::ExprKind::GenericName { name: base, type_args: concrete.args().to_vec() }
+            rask_ast::expr::ExprKind::GenericName { name: base, type_args: concrete.args().to_vec(), name_span: rask_ast::Span::new(0, 0) }
         };
         Some(rask_ast::expr::Expr { id: object.id, span: object.span, kind })
     }
@@ -861,7 +861,7 @@ impl Interpreter {
         let kind = if target.args().is_empty() {
             rask_ast::expr::ExprKind::Ident(base)
         } else {
-            rask_ast::expr::ExprKind::GenericName { name: base, type_args: target.args().to_vec() }
+            rask_ast::expr::ExprKind::GenericName { name: base, type_args: target.args().to_vec(), name_span: rask_ast::Span::new(0, 0) }
         };
         Some(rask_ast::expr::Expr { id: object.id, span: object.span, kind })
     }
