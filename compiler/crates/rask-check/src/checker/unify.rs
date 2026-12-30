@@ -3117,6 +3117,19 @@ impl TypeChecker {
             if to_inner == Type::Unit {
                 return Ok(());
             }
+            // A pointee still open inside (`&v` on `Vec.from([1])`, whose
+            // element is a literal not yet settled) is settled by the slot:
+            // the two must be the same type, so unifying them is the check.
+            // Compared as they stood, `Vec<?>` against `Vec<i64>` was a
+            // mismatch, reported once inference had printed both as
+            // `Vec<i64>` (#2611).
+            if !open && from_inner != to_inner && (from_inner.has_unsolved_var() || to_inner.has_unsolved_var()) {
+                return self.unify(&from_inner, &to_inner, span).map(|_| ()).map_err(|_| TypeError::PointeeMismatch {
+                    from: source.clone(),
+                    to: target.clone(),
+                    span,
+                });
+            }
             if !open && from_inner != to_inner {
                 return Err(TypeError::PointeeMismatch {
                     from: source,

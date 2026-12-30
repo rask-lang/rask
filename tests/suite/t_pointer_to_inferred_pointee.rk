@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `&v` where `v`'s type is still being inferred fits a pointer slot that
+// settles it. The pointee check compared `Vec<?>` with `Vec<i64>` before the
+// element was known and refused, printing both as `Vec<i64>` (#2611).
+
+struct Holder<T> {
+    v: T
+}
+
+func swap_in(p: *Vec<i64>) -> usize {
+    let old = unsafe p.replace(Vec.from([4, 5, 6]))
+    return old.len()
+}
+
+func get<T>(p: *Holder<T>) -> T {
+    return unsafe p.read().v
+}
+
+test "a pointer to a Vec whose element is still a literal" {
+    mut v = Vec.from([1])
+    assert swap_in(&v) == 1
+    assert v.len() == 3
+}
+
+test "a pointer to a generic struct whose argument is inferred" {
+    let h = Holder(v: 5)
+    assert get(&h) == 5
+}
