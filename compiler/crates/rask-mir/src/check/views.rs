@@ -879,6 +879,17 @@ impl<'a> Frame<'a> {
                         Some(r) => (*dst, *r),
                         None => continue,
                     },
+                    // A box loaded out of an element (`*vs[0]` of a
+                    // `Vec<Heap<Heap<T>>>`) points into a block the element
+                    // owns: a store through it writes inside that element.
+                    MirStmtKind::Assign { dst, rvalue: MirRValue::Deref(MirOperand::Local(u)) }
+                        if matches!(func.local_ty(*dst), Some(MirType::Heap(_) | MirType::Ptr)) =>
+                    {
+                        match frame.containers.get(u) {
+                            Some(r) => (*dst, *r),
+                            None => continue,
+                        }
+                    }
                     // `hs[0].o?.tags` stores the element's field into the
                     // optional's payload: the optional reads the same
                     // container (#2664).

@@ -352,6 +352,34 @@ func box_in_element_field_replaced() {
     println("{c[0]}")
 }
 
+// A box inside a box in an element: still the element's.
+func box_in_box_in_element_written() {
+    mut vs: Vec<Heap<Heap<Big>>> = Vec.new()
+    ensure vs.consume(|take h| drop(h))
+    vs.push(Heap(make()))
+    let c = (**vs[0]).v
+    *vs[0] = make()                     // ERROR: E0958
+    println("{c[0]}")
+}
+
+func box_in_box_in_element_refilled() {
+    mut vs: Vec<Heap<Heap<Big>>> = Vec.new()
+    ensure vs.consume(|take h| drop(h))
+    vs.push(Heap(make()))
+    let c = (**vs[0]).v
+    (**vs[0]).v = Vec.new()             // ERROR: E0958
+    println("{c[0]}")
+}
+
+func box_in_box_in_element_popped() {
+    mut vs: Vec<Heap<Heap<Big>>> = Vec.new()
+    ensure vs.consume(|take h| drop(h))
+    vs.push(Heap(make()))
+    let c = (**vs[0]).v
+    if vs.pop()? as h { drop(h) }       // ERROR: E0958
+    println("{c[0]}")
+}
+
 func main() {
     resource_closed_through_view()
     resource_field_closed_through_view()
@@ -384,4 +412,7 @@ func main() {
     box_in_element_refilled()
     box_in_element_popped()
     box_in_element_field_replaced()
+    box_in_box_in_element_written()
+    box_in_box_in_element_refilled()
+    box_in_box_in_element_popped()
 }

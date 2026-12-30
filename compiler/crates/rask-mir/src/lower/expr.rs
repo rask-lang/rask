@@ -4428,8 +4428,14 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
-    /// `w.h`, `(*h).a`, `*hh`: fields and box payloads down from a local.
+    /// `w.h`, `(*h).a`, `*hh`, `*vs[0]`: fields and box payloads down from a
+    /// local or from a value something lends.
     fn box_path_of_name(&self, expr: &Expr) -> bool {
+        // A value already lent from somewhere: an element (`vs[0]` in
+        // `(**vs[0]).v`) or a field view.
+        if self.viewing_local(expr).is_some() {
+            return true;
+        }
         match &expr.kind {
             ExprKind::Field { object, .. } => self.box_path_of_name(object),
             ExprKind::Unary { op: UnaryOp::Deref, operand } => {
@@ -4547,7 +4553,7 @@ impl<'a> MirLowerer<'a> {
                 // lends (#2896).
                 ExprKind::Unary { op: UnaryOp::Deref, operand }
                     if operand.name().is_some_and(|n| matches!(self.locals.get(n), Some((_, MirType::Heap(_)))))
-                        || ((self.box_path_of_name(operand) || self.viewing_local(operand).is_some())
+                        || (self.box_path_of_name(operand)
                             && matches!(self.ctx.lookup_node_type(operand.id), Some(MirType::Heap(_)))) =>
                 {
                     forced = true;
