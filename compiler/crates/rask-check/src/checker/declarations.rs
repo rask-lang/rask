@@ -3744,11 +3744,22 @@ impl TypeChecker {
             // accepts eligible types without an explicit `T implements`.
             // A conformance whose methods carry a `where` carries it too, so a
             // `T: Equal` bound refuses `Bx<Sock>` as `==` on it does.
+            //
+            // A `clone` the type writes for every instance is its clone
+            // whatever its fields are (CL2), so it is Cloneable without
+            // deriving one. A `Fresh` holding an `any Grows` wrote one and was
+            // refused as a `Vec<Fresh>` element, while a struct holding that
+            // `Vec` derived a clone that called it.
+            let own_clone = declared("clone") && !self.types.is_linear_value(&self_ty);
             for (ok, iface) in [(eq_ok, "Equal"), (hash_ok, "Hashable"), (cmp_ok, "Comparable"), (clone_ok, "Cloneable")] {
-                if !ok {
+                let own = iface == "Cloneable" && own_clone;
+                if !ok && !own {
                     continue;
                 }
                 self.types.record_derived_conformance(id, iface);
+                if own {
+                    continue;
+                }
                 let condition = Self::derive_bounds(&shape, iface);
                 if !condition.is_empty() {
                     self.types.record_conformance_condition(id, &TypeExpr::named(iface), condition);
