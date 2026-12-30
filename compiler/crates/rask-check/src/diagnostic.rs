@@ -3008,6 +3008,15 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("a type has one method per name (type.generics/MN1), and the block read last used to win without a word, so reordering two files changed what a program did. This is a rule about one name, not about who owns the type or the interface: there is no orphan rule [type.generics/MN2]")
             }
 
+            BinaryMethodClash { ty, method, first, span } => {
+                Diagnostic::error(format!("`{}` is `@binary`, so it already has `{}`", ty, method))
+                    .with_code("E1034")
+                    .with_primary(*span, "defined again here")
+                    .with_secondary(*first, format!("`@binary` writes `{}` from the fields", method))
+                    .with_fix(format!("rename this method, or drop it and use the generated `{}`", method))
+                    .with_why("a `@binary` struct gets `build`, `build_into`, `parse` and `from_bytes` written from its field specifiers (type.binary/G1–G3), and a type has one method per name [type.generics/MN2]")
+            }
+
             BuiltinMethodClash { ty, method, interface, span } => {
                 Diagnostic::error(format!("`{}` already has `{}` from the standard library", ty, method))
                     .with_code("E0806")
