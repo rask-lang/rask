@@ -3120,13 +3120,17 @@ impl<'a> MirLowerer<'a> {
     /// Moved out first, an ensure that writes `r` writes the variable, and
     /// one that reads it is refused as reading a value given away, as with
     /// `return r`.
-    pub(super) fn settle_block_value(&mut self, value: TypedOperand, depth: usize) -> TypedOperand {
+    pub(super) fn settle_block_value(&mut self, value: TypedOperand, depth: usize, span: Span) -> TypedOperand {
         let (MirOperand::Local(l), ty) = &value else { return value };
         if self.ensure_stack.len() <= depth {
             return value;
         }
         let t = self.builder.alloc_temp(ty.clone());
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: t, rvalue: MirRValue::Use(MirOperand::Local(*l)) }));
+        self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign { dst: t, rvalue: MirRValue::Use(MirOperand::Local(*l)) }, span));
+        // The temporary takes the value as `return r` would: without this
+        // the variable still looked whole, and an ensure writing `r.a`
+        // freed what the block's value held.
+        self.builder.note_taking_temp(t);
         (MirOperand::Local(t), ty.clone())
     }
 
@@ -15368,7 +15372,8 @@ impl<'a> MirLowerer<'a> {
         // `continue` drain back to the loop's depth. Only the fall-through
         // exit is left to us.
         if self.builder.current_block_unterminated() {
-            (last_val, last_ty) = self.settle_block_value((last_val, last_ty), ensure_depth);
+            let tail_span = stmts.last().map_or(Span::new(0, 0), |s| s.span);
+            (last_val, last_ty) = self.settle_block_value((last_val, last_ty), ensure_depth, tail_span);
             self.emit_scope_cleanup(ensure_depth);
         }
         self.ensure_stack.truncate(ensure_depth);

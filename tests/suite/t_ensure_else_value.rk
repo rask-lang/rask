@@ -72,23 +72,17 @@ func nested(n: i64) {
     }
 }
 
-func overwritten_after(n: i64) {
-    ensure {
-        mut r = close(n)
-        ensure { r = close(1) }
-        r
-    } catch e => {
-        HANDLED.fetch_add(e.code)
-    }
-}
-
+// The block's value is taken before its own ensures run, so an ensure that
+// writes the variable afterwards doesn't change it. Only a value that copies
+// can be written there; one that moves is refused, as with `return r`
+// (tests/compile_errors/ensure_writes_block_value.rk).
 func block_value(n: i64) -> i64 {
     let v = {
-        mut r = close(n)
-        ensure { r = close(1) }
+        mut r = n
+        ensure { r = 1 }
         r
     }
-    return v catch e => e.code
+    return v
 }
 
 func not_fallible() {
@@ -137,14 +131,7 @@ test "the cleanup's own ensure runs before the handler" {
     assert ORDER.load() == 1
 }
 
-test "an ensure inside the cleanup that rewrites its value doesn't change what the handler sees" {
-    HANDLED.store(0)
-    overwritten_after(500)
-    assert HANDLED.load() == 500
-    overwritten_after(700)
-    assert HANDLED.load() == 1200
-    overwritten_after(2)
-    assert HANDLED.load() == 1200
+test "an ensure that rewrites a block's value after it was taken doesn't change it" {
     assert block_value(500) == 500
     assert block_value(3) == 3
 }
