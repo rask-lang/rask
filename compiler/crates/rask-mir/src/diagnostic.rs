@@ -2405,6 +2405,22 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a closure that stays in its frame points at what it captured instead of carrying it, and a clone of it points there too. A `take` parameter may keep it anywhere, another task included (CV2, CV3)")
             }
 
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Boxed, limiter } => {
+                let whose = match limiter {
+                    Limiter::Own => format!("`{local}` dies with this frame"),
+                    Limiter::Lent | Limiter::LentClosure => format!("`{local}` is the caller's, lent only for this call"),
+                };
+                let fix = match limiter {
+                    Limiter::Own => format!("store a closure built right there, so it carries `{local}`"),
+                    Limiter::Lent | Limiter::LentClosure => format!("take `{local}` (`take {local}: ...`) so what's stored can carry it"),
+                };
+                Diagnostic::error(format!("the closure stored in `{name}` outlives `{local}`, which it points at"))
+                    .with_code("E0862")
+                    .with_primary(self.span, format!("`{name}` is shared, so any handle to it can call the closure after `{local}` is gone; {whose}"))
+                    .with_fix(fix)
+                    .with_why("a closure that stays in its frame points at what it captured instead of carrying it, and a clone of it points there too. A `Shared` box outlives the block that writes it, so what's stored there can't point into a frame (CV2, SL5)")
+            }
+
             ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Block, .. } => {
                 let shown = if name == "<closure>" { "this closure".to_string() } else { format!("the closure in `{name}`") };
                 Diagnostic::error(format!("{shown} outlives `{local}`, which it points at"))

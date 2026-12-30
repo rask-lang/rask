@@ -142,7 +142,7 @@ impl BoxWithSyms {
     // access back and keeps nothing.
     pub(super) const MUTEX: Self = Self {
         acquire: Mint::like("rask_mutex_acquire", "Shared_read").box_payload(),
-        data: Mint::like("rask_mutex_data", "Shared_read"),
+        data: Mint::like("rask_mutex_data", "Shared_read").payload_address(),
         release: Some(Mint::borrowing("rask_mutex_release")),
         open: None,
     };
@@ -152,21 +152,21 @@ impl BoxWithSyms {
     /// (CE6) is the same call loading the value out.
     pub(super) const CELL: Self = Self {
         acquire: Mint::like("rask_cell_get", "Shared_read").box_payload(),
-        data: Mint::like("rask_cell_get", "Shared_read"),
+        data: Mint::like("rask_cell_get", "Shared_read").payload_address(),
         release: None,
         open: None,
     };
 
     pub(super) const SHARED_READ: Self = Self {
         acquire: Mint::like("rask_shared_read_acquire", "Shared_read").box_payload(),
-        data: Mint::like("rask_shared_data", "Shared_read"),
+        data: Mint::like("rask_shared_data", "Shared_read").payload_address(),
         release: Some(Mint::borrowing("rask_shared_release")),
         open: None,
     };
 
     pub(super) const SHARED_WRITE: Self = Self {
         acquire: Mint::like("rask_shared_write_acquire", "Shared_write").box_payload(),
-        data: Mint::like("rask_shared_data", "Shared_read"),
+        data: Mint::like("rask_shared_data", "Shared_read").payload_address(),
         release: Some(Mint::borrowing("rask_shared_release")),
         open: None,
     };
@@ -177,14 +177,14 @@ impl BoxWithSyms {
     /// the discard the acquire registered instead (ST3).
     pub(super) const MUTEX_STAGED: Self = Self {
         acquire: Mint::like("rask_mutex_staged_acquire", "Shared_read").box_payload(),
-        data: Mint::like("rask_mutex_staged_data", "Shared_read"),
+        data: Mint::like("rask_mutex_staged_data", "Shared_read").payload_address(),
         release: Some(Mint::borrowing("rask_mutex_staged_commit")),
         open: Some(Mint::like("rask_mutex_staged_open", "Shared_read")),
     };
 
     pub(super) const SHARED_STAGED: Self = Self {
         acquire: Mint::like("rask_shared_staged_acquire", "Shared_staged").box_payload(),
-        data: Mint::like("rask_shared_staged_data", "Shared_staged"),
+        data: Mint::like("rask_shared_staged_data", "Shared_staged").payload_address(),
         release: Some(Mint::borrowing("rask_shared_staged_commit")),
         open: Some(Mint::like("rask_shared_staged_open", "Shared_read")),
     };

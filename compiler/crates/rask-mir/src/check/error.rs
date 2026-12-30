@@ -1181,6 +1181,9 @@ pub enum ClosureEscape {
     /// Passed to a parameter declared `take`: the callee keeps it and may
     /// send it anywhere, past this frame.
     Taken,
+    /// Stored in a sync box's payload: every handle to the box reaches it,
+    /// past this frame.
+    Boxed,
 }
 
 /// What the variable limiting a closure is to this frame.

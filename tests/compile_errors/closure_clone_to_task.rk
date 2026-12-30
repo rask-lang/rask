@@ -73,8 +73,8 @@ func lent_handed(f: func() -> i64) {
     taken(f.clone())
 }
 
-// OK: a callee that hands what it takes back keeps it in its result, which
-// is checked where it goes.
+// A callee that hands what it takes back may still have sent a clone of it
+// to a task first; only its signature speaks for it, and `take` lets it.
 func wrap(take f: func() -> i64) -> Holder {
     return Holder(cb: f)
 }
@@ -82,6 +82,7 @@ func wrap(take f: func() -> i64) -> Holder {
 func wrapped() {
     let w: Vec<i64> = Vec.from([7, 8, 9])
     let g = || w[0]
+    // ERROR: E0862 — taken, though `wrap` only hands it back
     let h = wrap(g.clone())
     println("{(h.cb)()} {g()}")
 }
@@ -140,6 +141,26 @@ func main() {
     lent_handed(|| 7)
     wrapped()
     handed_itself()
+    registered()
+}
+
+// Taking it beside a `mutate` argument says nothing about where it goes.
+struct Registry { count: i64 }
+
+extend Registry {
+    func on(mutate self, take f: func() -> i64) {
+        self.count += 1
+        Thread.spawn { println("{f()}") }.detach()
+    }
+}
+
+func registered() {
+    mut reg = Registry(count: 0)
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w[0]
+    // ERROR: E0862 — `on` may send it anywhere
+    reg.on(g.clone())
+    println("{g()} {reg.count}")
 }
 
 // OK: the closure itself goes to the callee and carries `w`.
