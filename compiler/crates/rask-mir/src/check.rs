@@ -2733,7 +2733,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                     below = true;
                     // Held by the array's own bytes: an element of a fixed
                     // array, not a copy of one being walked.
-                    if let Some(h) = func.holds.iter().find(|h| h.part.is_some() && h.binding.as_ref().is_some_and(|(b, _)| *b == cur)) {
+                    if let Some(h) = func.holds.iter().find(|h| h.part.is_some() && h.bindings.iter().any(|(b, _)| *b == cur)) {
                         placed = Some(h.collection.clone());
                     }
                     at = None;

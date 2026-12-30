@@ -2899,6 +2899,8 @@ pub struct MirLowerer<'a> {
     /// or map, the container too: a link stored into the element is recorded
     /// against it (`emit_link_store`).
     pub(crate) placed_locals: HashMap<LocalId, Option<stmt::ElementHolder>>,
+    /// The address each placed local sits at (`bind_place`).
+    pub(crate) place_addrs: HashMap<LocalId, LocalId>,
     /// Elements the enclosing `with` blocks of this function hold open. A
     /// nested `with` naming one of them again panics like two bindings of one
     /// `with` do (mem.borrowing/W3).
@@ -3638,6 +3640,7 @@ impl<'a> MirLowerer<'a> {
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::BindPlace { dst: local, addr }));
         self.addressed_locals.insert(local);
         self.placed_locals.insert(local, None);
+        self.place_addrs.insert(local, addr);
     }
 
     /// Read `array[at]` into `dst` for a walk over the array. An element that
@@ -5692,6 +5695,7 @@ impl<'a> MirLowerer<'a> {
             matched_var: None,
             arm_names: None,
             placed_locals: HashMap::new(),
+            place_addrs: HashMap::new(),
             open_with_elements: Vec::new(),
             assign_loan: None,
             linear_bindings: HashMap::new(),
