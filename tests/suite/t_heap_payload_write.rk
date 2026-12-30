@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `*hb = v` writes a new payload into the box: the old one is released, the
+// block stays, and `hb` still owns it. It also refills a box that
+// `mut c = *hb` emptied. It used to be read as `hb = v`, which wrote over
+// the box itself and was refused (#2637).
+//
+// Spec: specs/memory/heap.md, Drop Behavior.
+import memory.Heap
+
+struct Big { v: Vec<i64>, n: i64 }
+
+@resource
+struct Tok { id: i64 }
+
+extend Tok {
+    func done(take self) -> i64 {
+        return self.id
+    }
+}
+
+func big(n: i64) -> Big {
+    mut v: Vec<i64> = Vec.new()
+    for i in 0..n {
+        v.push(i)
+    }
+    return Big(v: v, n: n)
+}
+
+test "writing a payload releases the old one and keeps the box" {
+    mut hb: Heap<Big> = Heap(big(2))
+    ensure drop(hb)
+    *hb = big(5)
+    check (*hb).n == 5
+    check (*hb).v.len() == 5
+    *hb = big(1)
+    (*hb).n = 10
+    check (*hb).n == 10
+    check (*hb).v.len() == 1
+}
+
+test "a box emptied by a move is refilled by a write" {
+    mut hb: Heap<Big> = Heap(big(3))
+    ensure drop(hb)
+    mut c = *hb
+    check c.v.len() == 3
+    *hb = big(4)
+    check (*hb).v.len() == 4
+}
+
+test "a resource goes back into its box after the first one is consumed" {
+    mut ht: Heap<Tok> = Heap(Tok(id: 3))
+    ensure drop(ht)
+    mut t = *ht
+    check t.done() == 3
+    *ht = Tok(id: 4)
+    mut t2 = *ht
+    check t2.done() == 4
+}
+
+// The payload of a box inside a box moves out of the inner box. Copied, the
+// new owner and the inner box both freed it.
+test "a payload moves out of a box inside a box" {
+    mut h1: Heap<Big> = Heap(big(1))
+    ensure drop(h1)
+    let hh: Heap<Heap<Big>> = Heap(Heap(big(2)))
+    ensure drop(hh)
+    *h1 = **hh
+    check (*h1).v.len() == 2
+    let hh2: Heap<Heap<Big>> = Heap(Heap(big(3)))
+    ensure drop(hh2)
+    mut c = **hh2
+    check c.v.len() == 3
+}

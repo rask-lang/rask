@@ -1330,10 +1330,14 @@ impl ToDiagnostic for crate::TypeError {
                         "this points at `{}`, the slot reads `{}`",
                         from_elem, to_elem
                     ))
-                    .with_fix(format!(
-                        "build the buffer at the element type the slot wants — a `Vec<{}>` here",
-                        to_elem
-                    ))
+                    // A pointer to a scalar usually comes from a buffer's
+                    // `as_ptr()`; a pointer to anything else from `&x`.
+                    .with_fix(match to {
+                        crate::Type::RawPtr(inner) if matches!(**inner, crate::Type::Generic { .. } | crate::Type::UnresolvedGeneric { .. } | crate::Type::UnresolvedNamed(_)
+                            | crate::Type::Named(_) | crate::Type::Tuple(_) | crate::Type::Array { .. }
+                            | crate::Type::String) => format!("point at a `{}`: `&x` where `x: {}`", to_elem, to_elem),
+                        _ => format!("build the buffer at the element type the slot wants — a `Vec<{}>` here", to_elem),
+                    })
                     .with_why("a pointer's element type is part of it: nothing converts the bytes, so the other side would read a different number of them at a different stride [mem.unsafe, struct.c-interop/TM2]")
             }
 
@@ -2201,6 +2205,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, format!("`{ty}` holds something a store over it would lose"))
                     .with_fix("say which memory it is:\n    p.init(v)              // nothing lives there yet (malloc, a C buffer)\n    let old = p.replace(v) // a live value: it comes back and drops normally\nfor a field or element, point at it first: `let f = &p.items`, then `f.replace(v)`")
                     .with_why("`=` through a pointer writes the bytes and drops nothing, so the value it writes over would never be freed or consumed. A plain store is only for a type that holds nothing: numbers, pointers, and structs, enums, tuples and arrays made only of those [mem.unsafe/PT9]")
+            }
+
+            PointeeReadMoves { ty, span } => {
+                Diagnostic::error(format!("`read()` through a pointer can't copy a `{ty}`"))
+                    .with_code("E1028")
+                    .with_primary(*span, format!("`{ty}` moves, and the one at the pointer would still own the same memory"))
+                    .with_fix("take it out and leave another in its place:\n    let old = p.replace(v)\nor copy what it holds:\n    let copy = (unsafe *p).clone()\nor use it where it lies: `unsafe p.len()`, `unsafe p.name`")
+                    .with_why("`read()` copies the bytes and leaves the value where it is. For a type that moves, those bytes name a block only one owner may free, so the copy and the original would free it twice. Only a type that copies can be read out this way [mem.unsafe]")
             }
 
             RepeatNotCopy { ty, cause, span } => {
@@ -3143,6 +3155,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, "shape-matching can't cross a package boundary")
                     .with_fix(format!("drop `duck` to harden it — `public interface {}`, then declare conformance with `Type implements {} {{}}` on each matching type. Or drop `public` to keep it a package-internal sketch", name, name))
                     .with_why("a duck interface matches by shape, so an external type could start or stop satisfying it without either author changing a line they'd notice — a break semver can't describe. Duck interfaces stay package-internal (DT1)")
+            }
+
+            ResourceInterfaceWithoutTake { name, span } => {
+                Diagnostic::error(format!("`@resource interface {name}` has no `take self` method a box can call"))
+                    .with_code("E1025")
+                    .with_primary(*span, format!("an `any {name}` has to be consumed, and nothing here consumes it"))
+                    .with_fix(format!("declare the method that ends a value's life, e.g. `func close(take self) -> void or IoError`, or drop `@resource` if `any {name}` needn't be consumed"))
+                    .with_why("the box of a `@resource` interface is linear: it's consumed by calling one of the interface's `take self` methods through it. With none, every box would be an error the moment it was made. A method that mentions `Self` or has type parameters of its own can't be called through a box, so it doesn't count [type.interfaces/TR20]")
             }
 
             // The fix used to name `string.concat(a, b)`, which has never
@@ -4807,19 +4827,6 @@ impl ToDiagnostic for crate::TypeError {
                          back and consume it"
                             .to_string(),
                     ),
-                    L::Drops if container == "Heap" => (
-                        format!("dropping this `Heap` would lose the `{}` in it", elem),
-                        format!(
-                            "`{}` must be consumed, and there are no destructors: freeing the box \
-                             can't consume what it holds [mem.resource-types/RC5]",
-                            elem
-                        ),
-                        format!(
-                            "nothing takes a value back out of a `Heap`, so keep the `{}` where it \
-                             can be taken from: a `{}?` field, a `Vec` or a `Rack`",
-                            elem, elem
-                        ),
-                    ),
                     L::Drops => {
                         let what = if method == "=" {
                             "assigning over an element".to_string()
@@ -4837,14 +4844,6 @@ impl ToDiagnostic for crate::TypeError {
                                 "take the old one out first and consume it: `let old = v.remove(i)`, \
                                  then `v.insert(i, new)`"
                                     .to_string()
-                            } else if container == "Heap" {
-                                // Nothing moves a value back out of a box yet
-                                // (mem.heap, Drop Behavior).
-                                format!(
-                                    "a box can't hand its `{}` back, so keep it where it can come \
-                                     out: a `{}?`, a `Vec` or a `Rack`",
-                                    elem, elem
-                                )
                             } else if rack {
                                 "take the node out and consume it: `rack.take(n)` hands it back, \
                                  and `rack.consume(|take x| …)` hands back all of them"

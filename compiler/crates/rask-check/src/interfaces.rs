@@ -1956,15 +1956,25 @@ pub fn interface_vtable_methods(types: &TypeTable) -> std::collections::HashMap<
         .collect()
 }
 
-/// The methods of each interface that are declared `take self`, super-interfaces
-/// included, keyed by the interface's symbol as `interface_vtable_methods` is.
-/// A call through `any Interface` to one of them consumes the box.
+/// The methods of each interface that consume a box, keyed by the interface's
+/// symbol as `interface_vtable_methods` is.
 pub fn interface_take_self_methods(
     types: &TypeTable,
 ) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
     types
         .interfaces()
-        .map(|(id, name)| (types.interface_symbol(name, Some(id)), take_self_methods_of(types, id, &mut Vec::new())))
+        .map(|(id, name)| (types.interface_symbol(name, Some(id)), box_consumers(types, id)))
+        .collect()
+}
+
+/// The `take self` methods of an interface, super-interfaces included, that an
+/// `any` of it can call (TR2/TR3): a call to one through the box consumes it.
+/// TR20 asks a `@resource` interface for at least one.
+pub fn box_consumers(types: &TypeTable, id: TypeId) -> std::collections::HashSet<String> {
+    let callable = object_compatible_methods_of(types, id);
+    take_self_methods_of(types, id, &mut Vec::new())
+        .into_iter()
+        .filter(|m| callable.contains(m))
         .collect()
 }
 
@@ -2073,6 +2083,7 @@ mod tests {
             is_duck: false,
             by_shape: false,
             local: false,
+            resource: false,
         });
         let ring = types.register_type(TypeDef::Struct {
             name: "Ring".to_string(),

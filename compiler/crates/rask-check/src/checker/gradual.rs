@@ -760,6 +760,9 @@ impl TypeChecker {
             if let Some(&s) = self.resolved.statement_symbols.get(&old) {
                 self.resolved.statement_symbols.insert(new, s);
             }
+            if let Some(r) = self.resolved.pattern_bindings.get(&old).cloned() {
+                self.resolved.pattern_bindings.insert(new, r);
+            }
             if self.resolved.patterns_hiding_constants.contains(&old) {
                 self.resolved.patterns_hiding_constants.insert(new);
             }

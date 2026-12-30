@@ -258,6 +258,15 @@ impl TypeChecker {
                         self.deferred_shapes.push(c);
                     }
                 }
+                // A `??` whose fallback is a closure parameter its caller pins
+                // late: `.map(|x| … v.map(|y| f(y) ?? x) …)` on a receiver that
+                // settles only in the retry of deferred calls. Dropped here, the
+                // inner closure's return type stayed open (#2817).
+                c @ TypeConstraint::Coalesce { .. } => {
+                    if Self::shape_waits_on(&c).is_some_and(|t| matches!(self.ctx.apply(t), Type::Var(_))) {
+                        self.deferred_shapes.push(c);
+                    }
+                }
                 // A widening into `T?` whose value never settled. The coercion
                 // re-defers while the value is a variable, waiting to find out
                 // whether it's already optional — and if nothing ever tells it,
@@ -422,6 +431,7 @@ impl TypeChecker {
             TypeConstraint::TakePlace { place, .. } => Some(place),
             TypeConstraint::Projection { base, .. } => Some(base),
             TypeConstraint::Lanewise { arg, .. } => Some(arg),
+            TypeConstraint::Coalesce { default, .. } => Some(default),
             _ => None,
         }
     }
@@ -2021,6 +2031,25 @@ impl TypeChecker {
                 }
             }
             match &resolved_ret {
+                // GC7: no `->`, a `try`, and a returned value that is
+                // already a `T or E` or a `T?`. Its success side is the
+                // function's; its error side (or `none`) is one more thing
+                // the function can fail with, collected beside the `try`s'.
+                // Unified whole, it settled the error side to its own `Bad`
+                // and the `try`'s `Other` was thrown away, so a failing `try`
+                // handed the caller an `Other` read as a `Bad`.
+                Type::Result { ok: ret_ok, err: ret_err }
+                    if self.accumulate_errors
+                        && site == CoercionSite::Return
+                        && matches!(self.ctx.apply(err), Type::Var(_))
+                        && !matches!(self.ctx.apply(ret_err), Type::Var(_)) =>
+                {
+                    let ret_err = self.ctx.apply(ret_err);
+                    self.unify(ok, ret_ok, span)?;
+                    self.inferred_errors.push((ret_err.clone(), span));
+                    self.whole_error_returns.push((ret_err, span));
+                    Ok(true)
+                }
                 Type::Result { err: ret_err, .. } => {
                     // ER9: in a `T? or E` function, a `T?` value is the success
                     // branch — not a sum to match against the whole return
@@ -2130,9 +2159,17 @@ impl TypeChecker {
                     // value doesn't match ok, treat as an err and accumulate.
                     // Don't unify err here — leave it for the function-level
                     // finalization to compute the union.
+                    //
+                    // With the success side open too (no `->`, a `try` and a
+                    // `return n * 2`), only an error-typed value is an error
+                    // (GC7); anything else is what the function returns, and
+                    // settles the success side.
+                    let settles_success =
+                        matches!(resolved_ok, Type::Var(_)) && !self.is_error_typed(&resolved_ret);
                     if self.accumulate_errors
                         && matches!(resolved_err, Type::Var(_))
                         && resolved_ret != resolved_ok
+                        && !settles_success
                     {
                         self.inferred_errors.push((resolved_ret, span));
                         if let (CoercionSite::Return, Some(node)) = (site, value_node) {
@@ -3121,19 +3158,24 @@ impl TypeChecker {
         if let (Type::RawPtr(from), Type::RawPtr(to)) = (&source, &target) {
             let from_inner = self.resolve_named(&self.ctx.apply(from));
             let to_inner = self.resolve_named(&self.ctx.apply(to));
-            // An open pointee has nothing to compare yet.
-            let open = matches!(from_inner, Type::Var(_) | Type::Error)
-                || matches!(to_inner, Type::Var(_) | Type::Error);
             // `*T` into a `*void` slot is the whole point of `*void`. The other
             // direction isn't: an address with no element type doesn't become
             // one by being assigned somewhere, so it needs `cast<T>()`.
             if to_inner == Type::Unit {
                 return Ok(());
             }
-            if !open && from_inner != to_inner {
+            // A pointer reads and writes its pointee, so the two pointees are
+            // one type. Unify first so a pointee still open inside (`Vec<?T>`
+            // from `Vec.from([1])`) settles to the `Vec<i64>` it is about to
+            // become (#2611); then compare, because `unify` lets integers
+            // widen and `*i64` is not a `*i32` (#947).
+            let settled = self.unify(&from_inner, &to_inner, span).is_ok()
+                && self.resolve_named(&self.ctx.apply(&from_inner))
+                    == self.resolve_named(&self.ctx.apply(&to_inner));
+            if !settled {
                 return Err(TypeError::PointeeMismatch {
-                    from: source,
-                    to: target,
+                    from: self.ctx.apply(&source),
+                    to: self.ctx.apply(&target),
                     span,
                 });
             }

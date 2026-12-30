@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `@resource` in a `Heap` leaves it by a move: `mut c = *hc` empties the
+// box, `drop(hc)` frees the empty block, and `c` is consumed like any
+// resource. The drop used to be refused whatever came before it, so a
+// resource could never live in a box (#2645).
+//
+// Spec: specs/memory/heap.md, Drop Behavior.
+import memory.Heap
+
+@resource
+struct Conn {
+    id: i64
+    log: Vec<string>
+}
+
+extend Conn {
+    public func close(take self) -> i64 {
+        return self.id + self.log.len().wrap<i64>()
+    }
+}
+
+func conn(id: i64) -> Conn {
+    return Conn(id: id, log: Vec.from(["open"]))
+}
+
+func open_box<T>(take h: Heap<T>) -> T {
+    ensure drop(h)
+    mut v = *h
+    return v
+}
+
+test "a resource moved out of its box is consumed after the drop" {
+    let hc = Heap(conn(1))
+    ensure drop(hc)
+    mut c = *hc
+    assert c.close() == 2
+}
+
+test "a resource two boxes down comes out one box at a time" {
+    let ho = Heap(Heap(conn(2)))
+    ensure drop(ho)
+    mut hi = *ho
+    ensure drop(hi)
+    mut c = *hi
+    assert c.close() == 3
+}
+
+test "a generic body hands the payload of a box back" {
+    let c = open_box(Heap(conn(4)))
+    assert c.close() == 5
+    assert open_box(Heap(7)) == 7
+}

@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `Heap` element of a fixed array, bound with `with` or `for mutate`, is the
+// box in the array: replacing it, directly or through a `mutate` parameter,
+// puts the new box in the array and releases the old one. `with` used to bind
+// the payload, so `e = mk(5)` wrote a box over the payload and leaked; and a
+// `mutate e` call made the array's drop land on a stale copy of it, which
+// freed the old box twice and leaked the new one (#2771). A closure that
+// replaces the element went the same way.
+//
+// Spec: specs/memory/heap.md, Drop Behavior.
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+func mk(n: i64) -> Heap<Item> {
+    return Heap(Item(tag: "tag-long-enough-to-allocate-{n}", n: n))
+}
+
+func reset(mutate h: Heap<Item>, n: i64) {
+    h = mk(n)
+}
+
+func apply(f: func()) {
+    f()
+}
+
+test "with replaces a box element by assignment" {
+    mut c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    with c[1] as e {
+        e = mk(5)
+    }
+    check (*c[0]).n == 1
+    check (*c[1]).n == 5
+}
+
+test "with replaces a box element through a mutate parameter" {
+    mut c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    with c[1] as e {
+        reset(mutate e, 5)
+    }
+    check (*c[0]).n == 1
+    check (*c[1]).n == 5
+}
+
+test "for mutate replaces box elements" {
+    mut c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    for mutate e in c {
+        e = mk(7)
+    }
+    check (*c[0]).n == 7
+    check (*c[1]).n == 7
+}
+
+test "for mutate replaces box elements through a mutate parameter" {
+    mut c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    for mutate e in c {
+        reset(mutate e, 7)
+    }
+    check (*c[0]).n == 7
+    check (*c[1]).n == 7
+}
+
+test "a one-element array" {
+    mut c: [Heap<Item>; 1] = [mk(1)]
+    for mutate e in c {
+        reset(mutate e, 3)
+    }
+    check (*c[0]).n == 3
+}
+
+test "a closure replaces a box element bound by with" {
+    mut c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    with c[1] as e {
+        apply(|| { reset(mutate e, 9) })
+    }
+    check (*c[0]).n == 1
+    check (*c[1]).n == 9
+    with c[0] as e {
+        apply(|| { e = mk(8) })
+    }
+    check (*c[0]).n == 8
+}
+
+test "a closure replaces box elements in a for mutate loop" {
+    mut c: [Heap<Item>; 2] = [mk(1), mk(2)]
+    for mutate e in c {
+        apply(|| { reset(mutate e, 9) })
+    }
+    check (*c[0]).n == 9
+    check (*c[1]).n == 9
+}

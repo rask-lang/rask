@@ -1108,6 +1108,11 @@ fn raw_pointer_null_checks_follow_build_mode_and_attributes() {
     assert!(!panicked(&release_plain, "null pointer"), "{release_plain:?}");
     let debug_unchecked = run(false, &["a", "b", "c"]);
     assert!(!panicked(&debug_unchecked, "null pointer"), "{debug_unchecked:?}");
+    // Through a field of the pointee: the address read is past null (#2785).
+    let field_method = run(false, &["a", "b", "c", "d"]);
+    assert!(panicked(&field_method, "null pointer read"), "{field_method:?}");
+    let field_write = run(false, &["a", "b", "c", "d", "e"]);
+    assert!(panicked(&field_write, "null pointer write"), "{field_write:?}");
 }
 
 /// struct.build/PR1-PR4: a profile from the root's `[profiles]` builds into
@@ -1415,6 +1420,18 @@ fn a_field_default_that_does_io_is_rejected() {
     assert!(out.contains("the default for field `retries`"), "{out}");
     assert!(out.contains("the default for field `tries`"), "{out}");
     assert!(!out.contains("__decode_default"), "the generated name leaked into the message: {out}");
+}
+
+/// #2801: a generic copy with two resource parameters blames each lost value
+/// on the parameter that put it there, not on the first linear one.
+#[test]
+fn a_lost_resource_names_the_type_parameter_it_came_from() {
+    let (failed, out) = compile_error_output("generic_frees_resource.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("`pair_kill` frees a `Heap`, and this call puts `B` = `Tok` in it"), "{out}");
+    assert!(out.contains("`pair_kill` frees a `Heap`, and this call puts `A` = `Tik` in it"), "{out}");
+    assert!(out.contains("`pair_toss` drops elements with `discard`, and this call gives it `B` = `Tok`"), "{out}");
+    assert!(out.contains("`pair_toss` drops elements with `discard`, and this call gives it `A` = `Tik`"), "{out}");
 }
 
 /// A compile-time call reading a run-time variable names it. It used to say
@@ -3365,6 +3382,30 @@ fn error_resource_unconsumed_in_test_body() {
     );
 }
 
+// A `??` whose fallback settles only in the retry of deferred calls (#2817).
+#[test]
+fn run_coalesce_late_fallback() {
+    let (out, code) = compile_and_run("coalesce_late_fallback.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "2");
+}
+
+// A call that builds a new closure from a string, like `chars()`, gives
+// each side of a task its own (#2813).
+#[test]
+fn run_task_beside_fresh_sequences() {
+    let (out, code) = compile_and_run("task_fresh_sequences.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "2 2");
+}
+
+#[test]
+fn run_tasks_on_separate_counters() {
+    let (out, code) = compile_and_run("task_separate_counters.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "3 3");
+}
+
 // conc.sync/SH7. `Shared.local` is the opt-out — no lock at all — and this rule
 // is what makes it safe to reach for: taking one to a second task doesn't
 // compile. The default and both explicit locks pass, so the test also pins down
@@ -4182,6 +4223,20 @@ fn check_output_with(source: &str, flags: &[&str]) -> String {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     format!("{}{}", stdout, stderr)
+}
+
+// A mistake elsewhere in the program used to stop the branch a `comptime
+// func` call drops from being dropped, so its errors were reported on top
+// of the real one (#2766). Now only the real one is.
+#[test]
+fn comptime_call_drops_branch_despite_other_error() {
+    let out = check_output(
+        "comptime func small() -> bool {\n    return true\n}\n\n\
+         func other() -> i64 {\n    return \"oops\"\n}\n\n\
+         func main() {\n    comptime if small() {\n        println(\"small\")\n    } else {\n        let s: string = 1\n    }\n}\n",
+    );
+    assert!(out.contains("Check FAILED: 1 error"), "{out}");
+    assert!(out.contains(":6:5"), "the error is the one in `other`: {out}");
 }
 
 // E1015 names where an instance was made (#2567). A function value makes
@@ -8891,6 +8946,11 @@ fn error_field_view_stored_says_why_it_stays() {
         "`push` takes `bags[0].items`, which `bags` still holds",
         "`push` takes `items`, which `h` still holds",
         "hand on a copy: `items.clone()`",
+        // #2658: the whole written place, not the first field on its path.
+        "`h.u.v` and `n.v` would be the same `Vec<i64>`",
+        "`h.u.v = n.v.clone()`",
+        "`*hv` and `src.v` would be the same `Vec<i64>`",
+        "`*hv = src.v.clone()`",
     ] {
         assert!(out.contains(said), "should say {said:?}: {out}");
     }

@@ -29,10 +29,14 @@ pub enum Kind {
     ParamMode,
     /// What a closure that outlives its frame carries in.
     Captures,
+    /// A `match` that takes the value it matches on.
+    MatchMode,
     /// The types an untyped function's copies have.
     InferredSignature,
     /// What a function does beyond computing its result.
     Effects,
+    /// A call that can park the thread (conc.io-context).
+    Pause,
 }
 
 impl Kind {
@@ -41,8 +45,10 @@ impl Kind {
         match self {
             Kind::ParamMode => "param_mode",
             Kind::Captures => "captures",
+            Kind::MatchMode => "match_mode",
             Kind::InferredSignature => "inferred_signature",
             Kind::Effects => "effects",
+            Kind::Pause => "pause",
         }
     }
 }
@@ -92,10 +98,11 @@ pub struct InferredSignature {
     pub copies: Vec<Copy>,
     /// A parameter has no written type.
     pub untyped: bool,
-    /// `self` is written without a mode and the body writes through it, so
-    /// the method takes `mutate self` (type.gradual/GC9). Nothing at the
-    /// call says so (mem.parameters/PM4 marks arguments, not receivers).
-    pub mutate_self: bool,
+    /// `self` is written without a mode and the checker gave it one
+    /// (type.gradual/GC9): `"mutate"` when the body writes through it,
+    /// `"take"` when it gives it away. Nothing at the call says so
+    /// (mem.parameters/PM4 marks arguments, not receivers).
+    pub self_mode: Option<&'static str>,
     /// The error type is written `or _` (type.errors/ER39).
     pub infers_errors: bool,
 }
@@ -108,8 +115,9 @@ pub struct Copy {
 }
 
 /// Every label for the program's functions, sorted by file, position and
-/// kind. `effects` is effect inference's map for the same program.
-pub fn annotate(decls: &[Decl], typed: &TypedProgram, effects: &EffectMap) -> Vec<Annotation> {
+/// kind. `effects` is effect inference's map for the same program and
+/// `pausing` the calls it found can park the thread.
+pub fn annotate(decls: &[Decl], typed: &TypedProgram, effects: &EffectMap, pausing: &HashSet<NodeId>) -> Vec<Annotation> {
     let mut out = Vec::new();
     for sig in inferred_signatures(decls, typed) {
         out.push(Annotation {
@@ -135,19 +143,21 @@ pub fn annotate(decls: &[Decl], typed: &TypedProgram, effects: &EffectMap) -> Ve
                 function: key.clone(),
             });
         }
-        body_labels(&f.body, &key, typed, &mut out);
+        body_labels(&f.body, &key, typed, pausing, &mut out);
     }
     for decl in decls {
         if let DeclKind::Test(t) = &decl.kind {
             if decl.span.end > decl.span.start {
-                body_labels(&t.body, &format!("test {:?}", t.name), typed, &mut out);
+                body_labels(&t.body, &format!("test {:?}", t.name), typed, pausing, &mut out);
             }
         }
     }
     out.sort_by(|a, b| {
-        (a.span.file_id, a.span.start, a.kind, &a.text).cmp(&(b.span.file_id, b.span.start, b.kind, &b.text))
+        (a.span.file_id, a.span.start, a.kind, &a.text, a.tier).cmp(&(b.span.file_id, b.span.start, b.kind, &b.text, b.tier))
     });
-    // Copies of one untyped function share their body's spans.
+    // Copies of one untyped function share their body's spans. Where they
+    // disagree on the tier (one copy holds a lock, another doesn't), the
+    // review one sorts first and is the one kept.
     out.dedup_by(|a, b| a.span == b.span && a.kind == b.kind && a.text == b.text);
     out
 }
@@ -182,8 +192,8 @@ pub fn inferred_signatures(decls: &[Decl], typed: &TypedProgram) -> Vec<Inferred
         if f.is_pub || !has_source(f) || conforming.contains(&f.id) {
             continue;
         }
-        let mutate_self = infers_mutate_self(f, typed);
-        if !leaves_types_out(f) && !mutate_self {
+        let self_mode = inferred_self_mode(f, typed);
+        if !leaves_types_out(f) && self_mode.is_none() {
             continue;
         }
         let untyped = f.params.iter().any(|p| p.name != "self" && p.ty.is_none());
@@ -193,10 +203,10 @@ pub fn inferred_signatures(decls: &[Decl], typed: &TypedProgram) -> Vec<Inferred
             span: f.span,
             copies: Vec::new(),
             untyped,
-            mutate_self: false,
+            self_mode: None,
             infers_errors: infers_errors(f),
         });
-        entry.mutate_self |= mutate_self;
+        entry.self_mode = entry.self_mode.or(self_mode);
         if !is_copy.contains(&f.id) || first_copy.contains(&f.id) {
             entry.name = f.name.clone();
             entry.key = key;
@@ -215,22 +225,31 @@ pub fn inferred_signatures(decls: &[Decl], typed: &TypedProgram) -> Vec<Inferred
     by_original
         .into_values()
         .filter(|s| {
-            s.untyped || s.mutate_self || s.infers_errors || s.copies.iter().any(|c| !matches!(c.sig.ret, Type::Unit))
+            s.untyped || s.self_mode.is_some() || s.infers_errors || s.copies.iter().any(|c| !matches!(c.sig.ret, Type::Unit))
         })
         .collect()
 }
 
-/// `self` written bare, and the checker found the body writes through it.
-fn infers_mutate_self(m: &FnDecl, typed: &TypedProgram) -> bool {
-    let bare = m.params.iter().any(|p| p.name == "self" && !p.is_mutate && !p.is_take);
-    bare && typed.mutate_self_fns.contains(&m.id)
+/// `self` written bare, and the checker found the body writes through it
+/// (`mutate`) or gives it away (`take`).
+fn inferred_self_mode(m: &FnDecl, typed: &TypedProgram) -> Option<&'static str> {
+    if !m.params.iter().any(|p| p.name == "self" && !p.is_mutate && !p.is_take) {
+        return None;
+    }
+    if typed.take_self_fns.contains(&m.id) {
+        Some("take")
+    } else if typed.mutate_self_fns.contains(&m.id) {
+        Some("mutate")
+    } else {
+        None
+    }
 }
 
 /// `name: (string) -> usize, (Vec<i32>) -> usize` (IS3), the copies in
 /// text order so the label doesn't move when calls are reordered.
 /// `name: no callers` when nothing calls it.
 pub fn render_signature(sig: &InferredSignature, typed: &TypedProgram) -> String {
-    let mut copies: Vec<String> = sig.copies.iter().map(|c| render_copy(&c.sig, sig.mutate_self, typed)).collect();
+    let mut copies: Vec<String> = sig.copies.iter().map(|c| render_copy(&c.sig, sig.self_mode, typed)).collect();
     copies.sort();
     copies.dedup();
     if copies.is_empty() {
@@ -241,10 +260,10 @@ pub fn render_signature(sig: &InferredSignature, typed: &TypedProgram) -> String
 
 /// One copy: `(Vec<i32>) -> usize`, or `(mutate self, i32)` for a method
 /// whose receiver mode was inferred.
-pub fn render_copy(sig: &FnSignature, mutate_self: bool, typed: &TypedProgram) -> String {
+pub fn render_copy(sig: &FnSignature, self_mode: Option<&str>, typed: &TypedProgram) -> String {
     let mut params: Vec<String> = Vec::new();
-    if mutate_self {
-        params.push("mutate self".to_string());
+    if let Some(mode) = self_mode {
+        params.push(format!("{mode} self"));
     }
     params.extend(sig.params.iter().filter(|(n, _)| n != "self").map(|(_, t)| show(t, typed)));
     let ret = if matches!(sig.ret, Type::Unit) { String::new() } else { format!(" -> {}", show(&sig.ret, typed)) };
@@ -289,8 +308,18 @@ pub(crate) fn functions(decls: &[Decl]) -> Vec<(String, &FnDecl)> {
     out
 }
 
-/// Moves at `take` call sites and what carrying closures take in.
-fn body_labels(body: &[Stmt], key: &str, typed: &TypedProgram, out: &mut Vec<Annotation>) {
+/// Moves at `take` call sites and in `match`es, what carrying closures take
+/// in, and calls that can pause.
+fn body_labels(body: &[Stmt], key: &str, typed: &TypedProgram, pausing: &HashSet<NodeId>, out: &mut Vec<Annotation>) {
+    let locked = calls_under_lock(body, typed);
+    for_each_call(body, &mut |e| {
+        if pausing.contains(&e.id) {
+            // Only a pause with a lock held is something a reviewer can act
+            // on; elsewhere `[blocks]` on the function already says it.
+            let tier = if locked.contains(&e.id) { Tier::Review } else { Tier::Full };
+            out.push(Annotation { span: e.span, kind: Kind::Pause, text: "⟨pauses⟩".into(), tier, function: key.to_string() });
+        }
+    });
     let mut push = |span: Span, kind: Kind, text: String| {
         out.push(Annotation { span, kind, text, tier: Tier::Review, function: key.to_string() });
     };
@@ -311,6 +340,10 @@ fn body_labels(body: &[Stmt], key: &str, typed: &TypedProgram, out: &mut Vec<Ann
                     }
                 }
             }
+        }
+        // On the scrutinee, so it sits on the `match` line.
+        ExprKind::Match { scrutinee, .. } if typed.taking_matches.contains(&e.id) => {
+            push(scrutinee.span, Kind::MatchMode, "[takes]".into());
         }
         ExprKind::Closure { .. } if typed.escaping_closures.contains(&e.id) => {
             let moved: Vec<&str> =
@@ -333,6 +366,38 @@ fn body_labels(body: &[Stmt], key: &str, typed: &TypedProgram, out: &mut Vec<Ann
         }
         _ => {}
     });
+}
+
+/// Every call in `body`, closures included: a closure body is labelled
+/// where it is written.
+fn for_each_call<'a>(body: &'a [Stmt], f: &mut impl FnMut(&'a Expr)) {
+    rask_ast::visit::walk_body(body, &mut |e: &'a Expr| {
+        if matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+            f(e)
+        }
+    });
+}
+
+/// The calls made while a `with` block holds a lock (`TypedProgram::lock_withs`).
+/// A closure written inside the block runs whenever it is called, so its
+/// body isn't counted.
+fn calls_under_lock(body: &[Stmt], typed: &TypedProgram) -> HashSet<NodeId> {
+    let mut out = HashSet::new();
+    rask_ast::visit::walk_body(body, &mut |e: &Expr| {
+        let ExprKind::WithAs { body, .. } = &e.kind else { return };
+        if !typed.lock_withs.contains(&e.id) {
+            return;
+        }
+        rask_ast::visit::walk_body_pruned(body, &mut |inner: &Expr| match inner.kind {
+            ExprKind::Closure { .. } | ExprKind::Spawn { .. } => false,
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } => {
+                out.insert(inner.id);
+                true
+            }
+            _ => true,
+        });
+    });
+    out
 }
 
 /// The place a `take` argument names, when passing it moves the value: a

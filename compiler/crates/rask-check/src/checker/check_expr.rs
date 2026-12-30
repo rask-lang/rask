@@ -3327,6 +3327,17 @@ impl TypeChecker {
                     }
                     _ => false,
                 };
+                if lock_on_shared {
+                    if let ExprKind::MethodCall { object, .. } = &binding.source.kind {
+                        let strategy = self
+                            .node_types
+                            .get(&object.id)
+                            .map(|t| self.shared_strategy_name(&self.resolve_named(&self.ctx.apply(t))));
+                        if strategy.as_deref() != Some("Local") {
+                            self.lock_withs.insert(expr.id);
+                        }
+                    }
+                }
                 if !indexes && !is_box && !lock_on_shared {
                     match &binding.source.kind {
                         ExprKind::MethodCall { object, method, args, .. } => {
@@ -4037,10 +4048,7 @@ impl TypeChecker {
                     return Type::Unit;
                 }
                 for arg in args {
-                    let ty = self.infer_expr(&arg.expr);
-                    if name == "drop" {
-                        self.pending_element_uses.push((span, ty, "drop".to_string()));
-                    }
+                    self.infer_expr(&arg.expr);
                 }
                 // What the declaration in `builtins.rk` says it returns: a
                 // `@noreturn` one (`panic`, `exit`) never comes back.
@@ -8542,7 +8550,7 @@ impl TypeChecker {
     ///
     /// Callers guard on `type_is_shared` first; anything unreadable lands on the
     /// default, which is the safe side of both rules that read this.
-    fn shared_strategy_name(&self, ty: &Type) -> String {
+    pub(super) fn shared_strategy_name(&self, ty: &Type) -> String {
         let args = match ty {
             Type::UnresolvedGeneric { args, .. } | Type::Generic { args, .. } => args.as_slice(),
             _ => return "Readers".to_string(),

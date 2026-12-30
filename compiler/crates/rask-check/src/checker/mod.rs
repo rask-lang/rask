@@ -269,6 +269,8 @@ pub struct TypeChecker {
     /// was written: `Buf<N>` inside `Buf`'s own methods has no size, and read
     /// after the scope closed, `N` looked like a length nobody had settled.
     pub(super) pending_value_sizes: Vec<(Type, rask_ast::Span, Vec<String>)>,
+    /// TR20: `@resource` interfaces, checked for a consuming method once all are registered.
+    pub(super) pending_resource_interfaces: Vec<(rask_types::TypeId, rask_ast::Span)>,
     /// Every value made (not a read of a binding, field or element), read
     /// once inference has settled whether each is a fixed array and of what
     /// (RC6).
@@ -605,6 +607,11 @@ pub struct TypeChecker {
     /// ER20: Collected error types from `try` calls in error-accumulation
     /// mode, each with where it came from.
     pub(super) inferred_errors: Vec<(Type, rask_ast::Span)>,
+    /// GC7: the error sides of whole `T or E` / `T?` values returned while
+    /// the error union was being collected (`return positive(n)` beside a
+    /// `try`). Also in `inferred_errors`; kept here so the finished union can
+    /// be checked against each, as a written signature would be.
+    pub(super) whole_error_returns: Vec<(Type, rask_ast::Span)>,
     /// ER20: Whether we're collecting errors instead of unifying them.
     pub(super) accumulate_errors: bool,
     /// Types for binding names and parameters, keyed by (span.start, span.end).
@@ -614,6 +621,13 @@ pub struct TypeChecker {
     /// the method's span so lowering can look up the answer instead of working
     /// the rule out a second time.
     pub(super) mutate_self_fns: std::collections::HashSet<NodeId>,
+    /// GC9: private methods with a plain `self` the inference decided give
+    /// it away, so they're `take self` (#2737). Filled with the signatures
+    /// (`infer_self_mode_from_places`), read by check_fn. Not in
+    /// `mutate_self_fns`.
+    pub(super) take_self_fns: std::collections::HashSet<NodeId>,
+    /// `with` blocks that hold a lock for their body (see `TypedProgram`).
+    pub(super) lock_withs: std::collections::HashSet<NodeId>,
     /// Each checked function's signature, by `FnDecl::id`, with inference
     /// variables still in it until the program is finished.
     pub(super) fn_sigs: HashMap<NodeId, rask_types::FnSignature>,
@@ -904,6 +918,7 @@ impl TypeChecker {
             pending_loop_ranges: Vec::new(),
             inferred_receiver: None,
             pending_value_sizes: Vec::new(),
+            pending_resource_interfaces: Vec::new(),
             pending_array_values: Vec::new(),
             refused_slots: Vec::new(),
             pending_fn_modes: Vec::new(),
@@ -1010,8 +1025,11 @@ impl TypeChecker {
             else_binding_types: HashMap::new(),
             coalesce_index_operands: std::collections::HashSet::new(),
             inferred_errors: Vec::new(),
+            whole_error_returns: Vec::new(),
             span_types: HashMap::new(),
             mutate_self_fns: std::collections::HashSet::new(),
+            take_self_fns: std::collections::HashSet::new(),
+            lock_withs: std::collections::HashSet::new(),
             fn_sigs: HashMap::new(),
             method_spans: HashMap::new(),
             const_types: HashMap::new(),
@@ -1208,6 +1226,7 @@ impl TypeChecker {
         self.check_user_annotations(decls);
         self.check_allow_names(decls);
         self.per_decl(decls, Self::check_bound_names);
+        self.check_resource_interfaces();
         self.check_type_names_as_values(decls);
         self.collect_gradual_fns(decls);
 
@@ -1729,6 +1748,7 @@ impl TypeChecker {
             closure_captures: HashMap::new(),
             // Filled by `typecheck` once the bodies are rewritten.
             moving_reads: std::collections::HashSet::new(),
+            taking_matches: std::collections::HashSet::new(),
             moved_captures: HashMap::new(),
             field_reuses: std::collections::HashSet::new(),
             quiet_loops: std::collections::HashSet::new(),
@@ -1742,6 +1762,8 @@ impl TypeChecker {
             unsafe_ops,
             span_types,
             mutate_self_fns: self.mutate_self_fns,
+            take_self_fns: self.take_self_fns,
+            lock_withs: self.lock_withs,
             fn_sigs,
             const_types,
             extern_sigs,
@@ -2135,10 +2157,13 @@ pub fn typecheck(
     let mut bodies = bodies;
     typed.rewrite_checked_nodes(&mut bodies);
     let all: [&[Decl]; 2] = [&decls[..], &bodies[..]];
-    let (moving_reads, consumed, payloads) = crate::moving_reads::find(&typed, &all);
-    typed.moving_reads = moving_reads;
-    let ensures = crate::ensure_cancels::find(&typed, &consumed, &all);
-    let closures = crate::closures::find(&typed, &typed.moving_reads, &consumed, &payloads, &ensures.subject_symbols, &all);
+    let moves = crate::moving_reads::find(&typed, &all);
+    typed.moving_reads = moves.reads.clone();
+    let (consumed, payloads) = (&moves.consumed, &moves.payloads);
+    let ensures = crate::ensure_cancels::find(&typed, consumed, &all);
+    let closures = crate::closures::find(&typed, &typed.moving_reads, consumed, payloads, &ensures.subject_symbols, &all);
+    typed.taking_matches =
+        crate::moving_reads::taking_matches(&typed, &moves, closures.moved_symbols.values().flatten().copied());
     typed.ensure_cancels = ensures.cancels;
     typed.ensure_subjects = ensures.subjects;
     typed.escaping_closures = closures.escaping;

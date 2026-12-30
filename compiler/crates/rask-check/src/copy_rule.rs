@@ -496,6 +496,11 @@ impl TypeTable {
                 None => None,
             },
             Type::Generic { base, args } => {
+                // `Sequence<T>` is declared as an empty struct, but its value
+                // is the closure that drives it, environment and all.
+                if [self.stdlib_type("Sequence"), self.stdlib_type("SequenceMut")].contains(&Some(*base)) {
+                    return Some(false);
+                }
                 if self.is_handle(*base) {
                     // A link names a node and owns nothing; every other
                     // handle owns its storage.

@@ -161,6 +161,8 @@ pub struct CheckResult {
     pub effects: EffectMap,
     /// The direct calls effect inference followed.
     pub effect_calls: rask_effects::CallGraph,
+    /// Calls that can park the thread (`EffectReport::pausing_calls`).
+    pub pausing_calls: std::collections::HashSet<rask_ast::NodeId>,
     pub effect_warnings: Vec<EffectWarning>,
     /// Where `format(…)` was called. Desugar compiles each one into string
     /// building, so `decls` has no call left to find (std.fmt/CM5).
@@ -888,12 +890,37 @@ pub fn settle_call_conditions(
         return calls;
     }
     let sources = source_map(source_files);
+    let mut failed_at: Vec<rask_ast::Span> = Vec::new();
     loop {
         let mut first = decls.to_vec();
-        let pass = rask_check::CallConditions { settled: calls.settled.clone(), blank_rest: true };
+        let pass = rask_check::CallConditions {
+            settled: calls.settled.clone(),
+            blank_rest: true,
+            failed_at: failed_at.clone(),
+        };
         let (typed, errors) = rask_check::typecheck(resolved.clone(), &mut first, operator_calls, target, &pass);
-        // What's wrong outside those branches is reported by the real check.
-        if errors.iter().any(|e| e.to_diagnostic().severity == Severity::Error) {
+        // Something outside those branches failed: a type only the kept
+        // branch decides, or an unrelated mistake. Go again with the bodies
+        // it failed in cut down to their conditions, so it can't stop the
+        // fold; the real check reports whatever is still wrong (#2766). An
+        // error where it failed before is one cutting doesn't remove.
+        let spans: Vec<Option<rask_ast::Span>> = errors
+            .iter()
+            .map(|e| e.to_diagnostic())
+            .filter(|d| d.severity == Severity::Error)
+            .map(|d| d.primary_span())
+            .collect();
+        if !spans.is_empty() {
+            let before = failed_at.len();
+            for at in spans.iter().flatten() {
+                if !failed_at.contains(at) {
+                    failed_at.push(*at);
+                }
+            }
+            // One with nowhere to point at can't be cut away.
+            if spans.iter().all(Option::is_some) && failed_at.len() > before {
+                continue;
+            }
             break;
         }
         let modules = builtin_modules(&first);
@@ -1400,7 +1427,7 @@ fn check_package_scoped(
 
     // --- Effects ---
     let call_targets = typed.call_targets();
-    let rask_effects::EffectReport { effects, warnings: effect_warnings, calls: effect_calls } =
+    let rask_effects::EffectReport { effects, warnings: effect_warnings, calls: effect_calls, pausing_calls } =
         rask_effects::infer_effects(&pkg_ctx.all_decls, &stdlib_decls, &call_targets, &typed.c_macro_bodies, &config.warn);
     for w in &effect_warnings {
         diags.push(effect_warning_to_diagnostic(w));
@@ -1441,6 +1468,7 @@ fn check_package_scoped(
             source_files: source_files.clone(),
             effects,
             effect_calls,
+            pausing_calls,
             effect_warnings,
             format_calls: desugared.format_calls.clone(),
             cfg: config.cfg.clone(),

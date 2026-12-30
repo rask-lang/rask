@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `mutate string` parameter handed on to another function keeps the write.
+// It is forwarded as the parameter's address, which the inliner didn't count
+// as forwarding, so it inlined the middle function onto a copy of the string
+// and the inner write landed on the copy (#2860).
+
+func set(mutate p: string) {
+    p = "y"
+}
+
+func forward(mutate p: string) {
+    set(mutate p)
+}
+
+func twice_removed(mutate p: string) {
+    forward(mutate p)
+}
+
+func via(f: |mutate string|, mutate p: string) {
+    f(mutate p)
+}
+
+test "a forwarded mutate string keeps the write" {
+    mut a = "x"
+    forward(mutate a)
+    assert a == "y"
+    mut b = "x"
+    twice_removed(mutate b)
+    assert b == "y"
+}
+
+test "a mutate string forwarded through a function value keeps the write" {
+    mut a = "x"
+    via(set, mutate a)
+    assert a == "y"
+    mut b = "x"
+    via(|mutate q: string| { q = "z" }, mutate b)
+    assert b == "z"
+}

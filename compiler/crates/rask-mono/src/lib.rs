@@ -1410,10 +1410,12 @@ mod tests {
     fn dummy_typed_program() -> TypedProgram {
         TypedProgram {
             moving_reads: std::collections::HashSet::new(),
+            taking_matches: std::collections::HashSet::new(),
             decl_symbols: HashMap::new(),
             moved_captures: std::collections::HashMap::new(),
             symbols: rask_resolve::SymbolTable::new(),
             mutate_self_fns: std::collections::HashSet::new(),
+            take_self_fns: std::collections::HashSet::new(),
             fn_sigs: HashMap::new(),
             const_types: HashMap::new(),
             extern_sigs: HashMap::new(),
@@ -1443,6 +1445,7 @@ mod tests {
             arm_widenings: std::collections::HashMap::new(),
             link_symbols: std::collections::HashMap::new(),
             gradual: Default::default(),
+            lock_withs: std::collections::HashSet::new(),
             waiting_for_a_call: std::collections::HashSet::new(),
             comptime_params: std::collections::HashSet::new(),
             entry: None,

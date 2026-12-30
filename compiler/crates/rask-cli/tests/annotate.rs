@@ -375,3 +375,85 @@ fn an_untyped_method_shows_its_copies() {
     assert_eq!(labels_on(&run.stdout, "func label("), "label: (i64) -> string, (string) -> string");
     assert_eq!(labels_on(&run.stdout, "func unused("), "unused: no callers");
 }
+
+/// A call that can pause while a `with` block holds a lock is review tier;
+/// a `Local` box takes no lock, and a closure written in the block runs
+/// whenever it is called, so neither counts. Other pauses are reading aids.
+#[test]
+fn a_pause_with_a_lock_held_is_labelled() {
+    let dir = scratch();
+    let src = "import sync.Shared\n\nstruct Cache {\n    hits: i32\n}\n\nfunc audit(k: i32) {\n    println(\"audit {k}\")\n}\n\nfunc bump(k: i32) -> i32 {\n    return k + 1\n}\n\nfunc main() {\n    let cache = Shared.new(Cache(hits: 0))\n    with cache.write() as c {\n        c.hits = bump(c.hits)\n        audit(c.hits)\n        let later = || audit(1)\n        later()\n    }\n    let mine = Shared.local(Cache(hits: 0))\n    with mine.write() as m {\n        audit(m.hits + 7)\n    }\n    audit(2)\n}\n";
+    std::fs::write(dir.join("p.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "p.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = &run.stdout;
+    assert_eq!(labels_on(out, "audit(c.hits)"), "⟨pauses⟩");
+    assert_eq!(labels_on(out, "c.hits = bump(c.hits)"), "", "a pure call doesn't pause");
+    assert_eq!(labels_on(out, "let later = || audit(1)"), "");
+    assert_eq!(labels_on(out, "audit(m.hits + 7)"), "", "a `Local` box holds no lock");
+    assert_eq!(labels_on(out, "audit(2)"), "");
+    let all = rask(&dir, &["annotate", "p.rk", "--all"]).stdout;
+    assert_eq!(labels_on(&all, "audit(2)"), "⟨pauses⟩");
+    assert_eq!(labels_on(&all, "audit(m.hits + 7)"), "⟨pauses⟩");
+    let doc: serde_json::Value = serde_json::from_str(&rask(&dir, &["annotate", "p.rk", "--json"]).stdout).unwrap();
+    let pauses: Vec<_> = doc["files"][0]["annotations"].as_array().unwrap().iter().filter(|a| a["kind"] == "pause").collect();
+    assert_eq!(pauses.len(), 1, "{pauses:?}");
+    assert_eq!(pauses[0]["tier"], "review");
+}
+
+/// A `match` that hands its scrutinee, or a payload binding, to a new owner
+/// takes it; one that only reads, or matches a fresh value, doesn't.
+#[test]
+fn a_match_that_takes_its_scrutinee_is_labelled() {
+    let dir = scratch();
+    let src = "struct Payload {\n    text: string\n}\n\nenum Msg {\n    Data(Payload)\n    Quiet\n}\n\nfunc consume(take p: Payload) -> i64 {\n    return 1\n}\n\nfunc show(p: Payload) {\n    println(p.text)\n}\n\nfunc look(msg: Msg) {\n    match msg {\n        Msg.Data(value) => show(value),\n        Msg.Quiet => {}\n    }\n}\n\nfunc keep(take msg: Msg) -> i64 {\n    match msg {\n        Msg.Data(value) => return consume(value),\n        Msg.Quiet => {}\n    }\n    return 0\n}\n\nfunc whole(take msg: Msg, mutate out: Vec<Msg>) {\n    match msg {\n        Msg.Quiet => {}\n        other => out.push(other),\n    }\n}\n\nfunc fresh() -> Msg {\n    return Msg.Quiet\n}\n\nextend Msg {\n    func force(take self) -> Payload {\n        match self {\n            Msg.Data(v) => return v,\n            Msg.Quiet => panic(\"quiet\"),\n        }\n    }\n}\n\nfunc main() {\n    look(Msg.Quiet)\n    println(\"{keep(Msg.Quiet)}\")\n    mut v: Vec<Msg> = []\n    whole(Msg.Quiet, mutate v)\n    match fresh() {\n        Msg.Data(value) => println(\"{consume(value)}\"),\n        _ => {}\n    }\n}\n";
+    std::fs::write(dir.join("m.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "m.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().filter(|l| l.contains("match ")).collect();
+    let labels: Vec<&str> = lines.iter().map(|l| l.split_once(" « ").map(|(_, r)| r).unwrap_or("")).collect();
+    assert_eq!(labels, ["", "[takes]", "[takes]", "[takes]", ""], "look, keep, whole, force, fresh:\n{}", run.stdout);
+    let doc: serde_json::Value = serde_json::from_str(&rask(&dir, &["annotate", "m.rk", "--json"]).stdout).unwrap();
+    let takes = doc["files"][0]["annotations"].as_array().unwrap().iter().find(|a| a["text"] == "[takes]").unwrap().clone();
+    assert_eq!(takes["kind"], "match_mode");
+    assert_eq!(takes["tier"], "review");
+}
+
+#[test]
+fn copies_of_an_untyped_function_keep_their_labels() {
+    // The copy that holds a lock is the second; the label still shows at
+    // review tier. The other copy's match takes its scrutinee.
+    let dir = scratch();
+    let src = "import sync.Shared\n\nstruct Cache {\n    hits: i32\n}\n\nstruct Payload {\n    text: string\n}\n\nenum Msg {\n    Data(Payload)\n    Quiet\n}\n\nfunc audit(k: i32) {\n    println(\"audit {k}\")\n}\n\nfunc consume(take p: Payload) -> i64 {\n    return 1\n}\n\nfunc both(s, k) {\n    with s.write() as c {\n        audit(k)\n    }\n}\n\nfunc untyped(take m) -> i64 {\n    match m {\n        Msg.Data(v) => return consume(v),\n        _ => {}\n    }\n    return 0\n}\n\nfunc main() {\n    both(Shared.local(Cache(hits: 0)), 1)\n    both(Shared.new(Cache(hits: 0)), 1)\n    println(\"{untyped(Msg.Quiet)}\")\n}\n";
+    std::fs::write(dir.join("u.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "u.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.lines().any(|l| l.contains("audit(k)") && l.contains("⟨pauses⟩")), "{}", run.stdout);
+    assert!(run.stdout.lines().any(|l| l.contains("match m {") && l.contains("[takes]")), "{}", run.stdout);
+}
+
+#[test]
+fn a_match_takes_through_a_closure_or_a_nested_match() {
+    let dir = scratch();
+    let src = "struct Payload {\n    items: Vec<i64>\n}\n\nenum Msg {\n    Data(Payload)\n    Quiet\n}\n\nfunc consume(take p: Payload) -> i64 {\n    return 1\n}\n\nfunc carried(take msg: Msg) -> func() -> usize {\n    match msg {\n        Msg.Data(v) => return || v.items.len(),\n        _ => {}\n    }\n    return || 0\n}\n\nfunc nested(take o: Msg?) -> i64 {\n    match o {\n        Msg as m => {\n            match m {\n                Msg.Data(v) => return consume(v),\n                _ => {}\n            }\n        }\n        none => {}\n    }\n    return 0\n}\n\nfunc main() {\n    let f = carried(Msg.Quiet)\n    println(\"{f()}\")\n    println(\"{nested(none)}\")\n}\n";
+    std::fs::write(dir.join("c.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "c.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let labels: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|l| l.contains("match "))
+        .map(|l| l.split_once(" « ").map(|(_, r)| r).unwrap_or(""))
+        .collect();
+    assert_eq!(labels, ["[takes]", "[takes]", "[takes]"], "carried, nested outer, nested inner:\n{}", run.stdout);
+}
+
+#[test]
+fn a_blocking_function_handed_on_under_a_lock_pauses() {
+    let dir = scratch();
+    let src = "import sync.Shared\n\nstruct Cache {\n    hits: i32\n}\n\nfunc audit(k: i32) {\n    println(\"audit {k}\")\n}\n\nfunc apply(f: func(i32), k: i32) {\n    f(k)\n}\n\nfunc main() {\n    let cache = Shared.new(Cache(hits: 0))\n    with cache.write() as c {\n        apply(audit, c.hits)\n    }\n}\n";
+    std::fs::write(dir.join("h.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "h.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.lines().any(|l| l.contains("apply(audit") && l.contains("⟨pauses⟩")), "{}", run.stdout);
+}
