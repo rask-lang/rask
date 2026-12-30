@@ -712,7 +712,33 @@ impl<'a> MirContext<'a> {
         false
     }
 
-    fn interfaces_method(&self, mut work: Vec<rask_ast::ty::TypeExpr>, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
+    fn interfaces_method(&self, work: Vec<rask_ast::ty::TypeExpr>, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
+        self.declaring_interface(work, method).map(|(name, sig, _)| (name, sig))
+    }
+
+    /// The type each parameter of `method` has as the interface named
+    /// `interface` declares it, for an argument passed through an `any`
+    /// box. `None` where the type names one of the declaring interface's own
+    /// type parameters: the box's type arguments aren't known here.
+    pub fn interface_param_tys(&self, interface: &str, method: &str) -> Vec<Option<rask_types::Type>> {
+        let written = rask_ast::ty::TypeExpr::named(interface);
+        let Some((_, sig, generics)) = self.declaring_interface(vec![written], method) else {
+            return Vec::new();
+        };
+        let is_param = |n: &str| generics.iter().any(|g| g.name == n);
+        sig.params
+            .iter()
+            .map(|(t, _)| (!t.mentions_type_param(&is_param)).then(|| t.clone()))
+            .collect()
+    }
+
+    /// `interfaces_method`, with the type parameters of the interface that
+    /// declares the method.
+    fn declaring_interface(
+        &self,
+        mut work: Vec<rask_ast::ty::TypeExpr>,
+        method: &str,
+    ) -> Option<(String, &'a rask_types::MethodSig, &'a [rask_types::InterfaceTypeParam])> {
         let defs: &'a rask_check::TypeTable = self.type_defs;
         let mut seen = std::collections::HashSet::new();
         while let Some(bound) = work.pop() {
@@ -720,11 +746,11 @@ impl<'a> MirContext<'a> {
             if !seen.insert(id) {
                 continue;
             }
-            let Some(rask_types::TypeDef::Interface { name, methods, super_interfaces, .. }) = defs.get(id) else {
+            let Some(rask_types::TypeDef::Interface { name, methods, super_interfaces, type_params, .. }) = defs.get(id) else {
                 continue;
             };
             if let Some(sig) = methods.iter().find(|m| m.name == method) {
-                return Some((name.clone(), sig));
+                return Some((name.clone(), sig, type_params.as_slice()));
             }
             work.extend(super_interfaces.iter().cloned());
         }

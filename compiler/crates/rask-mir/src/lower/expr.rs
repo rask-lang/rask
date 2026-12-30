@@ -13615,6 +13615,11 @@ impl<'a> MirLowerer<'a> {
                         .filter(|(_, (_, mode))| *mode == rask_ast::ty::ParamMode::Take)
                         .map(|(i, _)| i)
                         .collect();
+                    // The declared types, so an argument coerces as it does in
+                    // a direct call: `b.show(5)` for an `x: i64?` parameter
+                    // wraps the 5. Passed bare, the body read 5 as the address
+                    // of an optional and crashed.
+                    sig.param_tys = self.ctx.interface_param_tys(interface_name, method);
                     let mut arg_tys = Vec::with_capacity(args.len());
                     for arg in args {
                         let mode = match arg.mode {
