@@ -1742,6 +1742,24 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // captured and frees it (`v.remove(0)` dropped in the body) frees the
     // racks that element held, which may be any moved in before, or read
     // out of it (#2713).
+    // The closure values a statement may run: the one it calls, and any it
+    // hands to a call (`ThreadPool.spawn { .. }`, `run_it(f)`) or stores,
+    // which may run later. Copying, building or releasing one runs nothing.
+    let closures_run = |stmt: &MirStmt| -> Vec<LocalId> {
+        if matches!(
+            stmt.kind,
+            MirStmtKind::Assign { rvalue: MirRValue::Use(_), .. }
+                | MirStmtKind::ClosureCreate { .. }
+                | MirStmtKind::ClosureDrop { .. }
+                | MirStmtKind::Drop { .. }
+                | MirStmtKind::ScopeEnd { .. }
+                | MirStmtKind::RcInc { .. }
+                | MirStmtKind::RcDec { .. }
+        ) {
+            return Vec::new();
+        }
+        uses::stmt_uses(stmt).into_iter().filter(|c| frame.closure_fn.contains_key(c)).collect()
+    };
     let closure_emptied = |at: (usize, usize), closure: LocalId| -> Vec<(LocalId, LinkLoss)> {
         let Some((body, captures)) = frame.closure_fn.get(&closure) else { return Vec::new() };
         let Some(Kill::Captures { emptied, .. }) = program.link_kills.get(body) else { return Vec::new() };
@@ -1815,12 +1833,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         gone.extend(
             links
                 .iter()
-                .filter(|&&l| {
-                    known
-                        .inserted_into(l)
-                        .and_then(|r| frame.containers.get(&r))
-                        .is_some_and(|c| Region { root: known.root(c.root), ..*c }.overlaps(here))
-                })
+                .filter(|&&l| known.inserted_into(l).and_then(|r| read_at.get(&r)).is_some_and(|(c, _)| c.at.overlaps(here)))
                 .map(|&l| (l, LinkLoss::ElementFreed)),
         );
         // And what was moved into a container there (`p.racks.push(r)`
@@ -1834,9 +1847,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
 
     // The links a statement kills, after it has read its operands.
     let kills = |stmt: &MirStmt| -> Vec<(LocalId, LinkLoss)> {
-        if let MirStmtKind::ClosureCall { closure, .. } = &stmt.kind {
-            let Some((body, captures)) = frame.closure_fn.get(closure) else { return Vec::new() };
-            return match program.link_kills.get(body) {
+        let mut by_closures: Vec<(LocalId, LinkLoss)> = Vec::new();
+        for closure in closures_run(stmt) {
+            let Some((body, captures)) = frame.closure_fn.get(&closure) else { continue };
+            by_closures.extend(match program.link_kills.get(body) {
                 Some(Kill::Every) => every(LinkLoss::Revoked),
                 Some(Kill::Unnamed) => unnamed(),
                 Some(Kill::Captures { named, .. }) => captures
@@ -1845,7 +1859,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     .flat_map(|c| named_delete(c.local_id, None))
                     .collect(),
                 None => Vec::new(),
-            };
+            });
+        }
+        if matches!(stmt.kind, MirStmtKind::ClosureCall { .. }) {
+            return by_closures;
         }
         // `discard v` frees what a container still holds, judged as at
         // its scope end: a rack it may have handed back (`v.remove(0)`)
@@ -1882,7 +1899,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 .collect();
         }
         let racks = Racks { params: &program.rack_params, flow: &program.rack_flow, took: &program.take_kills, fresh: &program.fresh_links };
-        match deletes(stmt, &program.deleting, &racks, modes, &is_link, &rack, &holds_rack) {
+        let mut killed = match deletes(stmt, &program.deleting, &racks, modes, &is_link, &rack, &holds_rack) {
             // `take` moves the node out whole, racks and all, unless the
             // value it hands back is dropped on the spot.
             Some(Deletes::Named { victim, through }) => {
@@ -1909,7 +1926,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 .flat_map(|&(v, frees)| named_delete(v, None).into_iter().chain(if frees { inner_of(v) } else { Vec::new() }))
                 .collect(),
             None => Vec::new(),
-        }
+        };
+        killed.extend(by_closures);
+        killed
     };
 
     // A holder built here dies with the first of its links a statement kills.
@@ -2007,8 +2026,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             if let MirStmtKind::ReleaseSlot { addr, offset, ty } = &stmt.kind {
                 killed.extend(slot_freed((bi, si), *addr, *offset, ty));
             }
-            if let MirStmtKind::ClosureCall { closure, .. } = &stmt.kind {
-                killed.extend(closure_emptied((bi, si), *closure));
+            for closure in closures_run(stmt) {
+                killed.extend(closure_emptied((bi, si), closure));
             }
             // A taken-out element nothing reads is released right here.
             if let MirStmtKind::Call { dst: Some(d), func: f, .. } = &stmt.kind {
@@ -2663,6 +2682,13 @@ pub(super) fn closure_kills(
             }
             MirStmtKind::ReleaseSlot { addr, ty, .. } if !edges.rack_free(ty) => {
                 if let Some(at) = captured_at(*addr) {
+                    emptied.push((at.0, 0, u32::MAX));
+                }
+            }
+            // So does dropping a captured container's elements (`v.clear()`,
+            // `v.truncate(1)`), which frees the racks among them (#3032).
+            MirStmtKind::Call { func: f, args, .. } if f.effects().drops_elements => {
+                if let Some(at) = args.first().and_then(uses::operand_local).and_then(captured_at) {
                     emptied.push((at.0, 0, u32::MAX));
                 }
             }
