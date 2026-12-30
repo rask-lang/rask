@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `debug` written for one instance of a generic type (`extend Bx<i64>`)
+// is used wherever that instance sits: in an enum payload, in a rack node a
+// link points at. The playground used to look the method up only by its
+// bare name, so it missed it in those two places (#2974).
+
+import memory.Rack
+import memory.Link
+
+struct Bx<T> { v: T }
+
+extend Bx<i64> {
+    public func debug(self) -> string {
+        return "BXI{self.v}"
+    }
+}
+
+enum Holder { One(Bx<i64>), Two(Bx<string>) }
+
+struct Nd { b: Bx<i64>, next: Link<Nd>? }
+
+test "an enum payload uses its instance's own debug" {
+    let h = Holder.One(Bx<i64>(v: 2))
+    let h2 = Holder.Two(Bx<string>(v: "t"))
+    assert "{h:debug}" == "Holder.One(BXI2)"
+    assert "{h2:debug}" == "Holder.Two(Bx(v: \"t\"))"
+}
+
+test "a rack node behind a link uses its instance's own debug" {
+    mut r = Rack<Nd>.new()
+    let a = r.insert(Nd(b: Bx<i64>(v: 3), next: none))
+    let c = r.insert(Nd(b: Bx<i64>(v: 4), next: none))
+    a.next = c
+    assert "{a:debug}" == "Nd(b: BXI3, next: Nd(b: BXI4, next: none))"
+}

@@ -63,6 +63,87 @@ use crate::*;
         assert_eq!(typedefs, vec![("NP", CType::Pointer(Box::new(node.clone()))), ("N2", node)]);
     }
 
+    // #1751: a struct, union or enum defined in a declaration's type is a
+    // definition and a declaration. The declaration used to be dropped and
+    // the function came out nameless.
+    #[test]
+    fn a_type_defined_where_a_declaration_names_it() {
+        let r = parse(
+            "struct pair { int a; } mkpair(void);\n\
+             union num { int i; float f; } *nums(int n);\n\
+             enum color { RED, GREEN = 4 } pick(void);\n\
+             struct { long z; } anon(void);\n\
+             struct pt { int x; } origin;\n\
+             int after(void);\n",
+        );
+        let funcs: Vec<_> = r.decls.iter().filter_map(|i| match &i.decl {
+            CDecl::Function(f) => Some((f.name.as_str(), f.ret_ty.clone())),
+            _ => None,
+        }).collect();
+        assert_eq!(funcs, vec![
+            ("mkpair", CType::StructTag("pair".into())),
+            ("nums", CType::Pointer(Box::new(CType::UnionTag("num".into())))),
+            ("pick", CType::EnumTag("color".into())),
+            ("anon", CType::StructTag("anon_anon0".into())),
+            ("after", CType::Int),
+        ]);
+        let tags: Vec<_> = r.decls.iter().filter_map(|i| match &i.decl {
+            CDecl::Struct(s) | CDecl::Union(s) => Some((s.tag.clone().unwrap(), s.fields.len())),
+            CDecl::Enum(e) => Some((e.tag.clone().unwrap(), e.variants.len())),
+            _ => None,
+        }).collect();
+        assert_eq!(tags, vec![
+            ("pair".into(), 1), ("num".into(), 2), ("color".into(), 2), ("anon_anon0".into(), 1), ("pt".into(), 1),
+        ]);
+        let green = r.decls.iter().find_map(|i| match &i.decl {
+            CDecl::Enum(e) => e.variants.iter().find(|v| v.name == "GREEN").and_then(|v| v.value),
+            _ => None,
+        });
+        assert_eq!(green, Some(4));
+        assert!(r.decls.iter().any(|i| matches!(&i.decl, CDecl::Variable(v) if v.name == "origin")));
+    }
+
+    // A declaration the binding drops (a static variable, a declarator the
+    // parser can't read) still defines its type. `struct cfg` used to lose
+    // its fields here and come out opaque.
+    #[test]
+    fn a_dropped_declaration_keeps_the_type_it_defines() {
+        let r = parse(
+            "static struct cfg { int level; int flags; } cfg_defaults = { 1, 0 };\n\
+             struct s { int a; } (*cbs[4])(int);\n\
+             enum { LO, HI = 3 } level(void);\n\
+             int after(void);\n",
+        );
+        let records: Vec<_> = r.decls.iter().filter_map(|i| match &i.decl {
+            CDecl::Struct(s) => Some((s.tag.clone().unwrap(), s.fields.len())),
+            _ => None,
+        }).collect();
+        assert_eq!(records, vec![("cfg".into(), 2), ("s".into(), 1)]);
+        // A tagless enum has no type name in C: its constants come out, and
+        // the function returns an int.
+        let level = r.decls.iter().find_map(|i| match &i.decl {
+            CDecl::Function(f) if f.name == "level" => Some(f.ret_ty.clone()),
+            _ => None,
+        });
+        assert_eq!(level, Some(CType::Int));
+        assert!(r.decls.iter().any(|i| matches!(&i.decl, CDecl::Enum(e) if e.tag.is_none() && e.variants.len() == 2)));
+        assert!(r.decls.iter().any(|i| matches!(&i.decl, CDecl::Function(f) if f.name == "after")));
+    }
+
+    // The wrapper for a static inline function is C, and a struct with no
+    // tag has no name C can write there. That one function is skipped with
+    // its reason; it used to break the whole import with a cc error.
+    #[test]
+    fn an_inline_function_over_a_tagless_struct_is_skipped() {
+        let out = crate::translate::tests::bind(
+            "static inline struct { int x; } anonmk(int x) { return (struct { int x; }){0}; }\n\
+             struct pt { int x; };\n\
+             static inline struct pt ptmk(int x) { struct pt p = { x }; return p; }\n",
+        );
+        assert!(out.contains("// skipped `anonmk`: its wrapper would have to name"), "{}", out);
+        assert!(out.contains("func ptmk(x: c_int) -> Pt"), "{}", out);
+    }
+
     #[test]
     fn parse_struct_with_fields() {
         let r = parse("struct Point { int x; int y; };");

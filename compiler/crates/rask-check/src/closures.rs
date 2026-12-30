@@ -605,9 +605,9 @@ impl Escapes<'_, '_, '_> {
                 self.stmts(body, named);
             }
             StmtKind::Loop { body, .. } | StmtKind::Comptime(body) => self.stmts(body, named),
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 self.stmts(body, named);
-                if let Some((_, handler)) = else_handler {
+                if let Some((_, handler)) = catch_handler {
                     self.stmts(handler, named);
                 }
             }

@@ -144,7 +144,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
     let writes = |h: LocalId, part: super::Region| {
         frame.closure_fn.contains_key(&h) && footprint(h).0.iter().any(|x| x.root == part.root && x.overlaps(part))
     };
-    let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
+    let ty_of = |l: LocalId| func.local(l).map(|x| &x.ty);
     // A closure, or a struct, enum, tuple or optional with one inside.
     let holds_fn = |l: LocalId| ty_of(l).is_some_and(|t| program.edges.holds_fn(t));
     let named = |l: LocalId| func.locals.iter().chain(&func.params).any(|x| x.id == l && x.name.is_some());

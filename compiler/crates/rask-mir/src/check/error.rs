@@ -33,8 +33,9 @@ pub enum MoveReason {
     /// A `Link<T>` killed by a delete that named no node: `clear`, or a call
     /// to something declared `deleting`. Its node may well be alive, but which
     /// nodes went can't be known from here, so every local link into the rack
-    /// is dead (mem.parameters/PM9).
-    LinkRevoked,
+    /// is dead (mem.parameters/PM9). Set when the use is itself a second
+    /// delete, which `delete_all` replaces (mem.racks/RK25).
+    LinkRevoked(Option<crate::check::RevokedBy>),
     /// A `Link<T>` into a rack that moved to another task. The node lives
     /// on over there, but this side can't reach it any more.
     LinkRackLeft,
@@ -59,7 +60,7 @@ pub enum MoveReason {
 impl MoveReason {
     /// The value is a `Link<T>` that died without moving: E0328, not E0300.
     pub fn ends_link(&self) -> bool {
-        matches!(self, Self::LinkDeleted | Self::LinkRevoked | Self::LinkRackLeft | Self::LinkRackFreed | Self::LinkRackOutOfScope | Self::LinkElementFreed | Self::LinkOwnerDeleted)
+        matches!(self, Self::LinkDeleted | Self::LinkRevoked(_) | Self::LinkRackLeft | Self::LinkRackFreed | Self::LinkRackOutOfScope | Self::LinkElementFreed | Self::LinkOwnerDeleted)
     }
 }
 
@@ -754,6 +755,8 @@ pub enum OwnershipErrorKind {
         pointee: String,
         loss: PointerLoss,
         lost_at: Span,
+        /// A `[T]`'s pointer, not one the program took (type.arrays/AR5).
+        view: bool,
     },
 
     /// mem.unsafe/PT2: a pointer into this frame going somewhere that
@@ -761,6 +764,8 @@ pub enum OwnershipErrorKind {
     PointerEscapes {
         pointee: String,
         into: PointerSink,
+        /// A `[T]`'s pointer, not one the program took (type.arrays/AR4).
+        view: bool,
     },
 
     /// mem.unsafe/PT4: a write through a pointer into something a `with` or
@@ -775,6 +780,15 @@ pub enum OwnershipErrorKind {
     /// pointer to a variable that holds a live one.
     InitOverLive {
         pointee: String,
+    },
+
+    /// arrays/AR8: a call writes an array through a `mutate` argument while
+    /// another argument views it from inside a struct or tuple, or a closure
+    /// argument may change it.
+    ArgReadsWritten {
+        written: String,
+        reader: Option<String>,
+        closure: bool,
     },
 
     /// LP14: structural mutation during `for mutate`
@@ -1072,6 +1086,8 @@ pub enum PointerLoss {
     Replaced,
     /// Its block ended.
     OutOfScope,
+    /// Its elements were written under a `[T]` (type.arrays/AR5).
+    Written,
 }
 
 /// Where a pointer into this frame was going (mem.unsafe/PT2).
@@ -1084,6 +1100,8 @@ pub enum PointerSink {
     Place(String),
     /// Into a task, as this capture.
     Task(String),
+    /// To another task, through a channel.
+    Sent,
 }
 
 /// How a link escapes its rack's scope. Drives the E0379 copy.

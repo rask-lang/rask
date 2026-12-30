@@ -171,11 +171,16 @@ pub enum MirRValue {
     EnumTag {
         value: MirOperand,
     },
-    /// Load element from a fixed-size array: base_ptr + index * elem_size
+    /// An element of a run laid out back to back (a fixed array, a `[T]`'s
+    /// buffer, lane vector): base_ptr + index * elem_size.
     ArrayIndex {
         base: MirOperand,
         index: MirOperand,
         elem_size: u32,
+        /// The element lives in its slot (`MirType::stored_inline_in_array`),
+        /// so the answer is its address, not a load. Said here because the
+        /// base of a `[T]` read is a bare pointer that names no element type.
+        inline: bool,
     },
     /// The address of a function, as a bare C function pointer — for the
     /// runtime, which calls it with the C ABI. A closure is `ClosureCreate`.
@@ -476,6 +481,17 @@ impl FunctionRef {
         Self { shape: Some(shape), ..self }
     }
 
+    /// This call, overwriting argument `i`'s storage in place.
+    pub fn writing_into(self, i: u8) -> Self {
+        let shape = self.shape.unwrap_or_else(CallShape::no_receiver).writing_into(i);
+        Self { shape: Some(shape), ..self }
+    }
+
+    /// The argument whose storage this call overwrites in place, if any.
+    pub fn writes_into(&self) -> Option<usize> {
+        self.shape.and_then(|s| s.writes_into())
+    }
+
     /// Does this call write through the raw pointer it is handed first?
     pub fn writes_pointee(&self) -> bool {
         self.shape.is_some_and(|s| s.writes_pointee())
@@ -502,6 +518,11 @@ impl FunctionRef {
     /// Does this call put a node into a rack and hand back its link?
     pub fn places_node(&self) -> bool {
         self.effects().places_node
+    }
+
+    /// Does this call hand back a link to a node already in its receiver?
+    pub fn finds_node(&self) -> bool {
+        self.effects().finds_node
     }
 
     /// Does this call only look at its arguments' bytes?

@@ -2,6 +2,7 @@
 //! How the ownership checker's errors read to the user.
 
 use rask_ast::Span;
+use crate::check::RevokedBy;
 use rask_diagnostics::{Diagnostic, ToDiagnostic};
 
 /// Using a `Link<T>` after its node was, or may have been, deleted.
@@ -97,7 +98,7 @@ fn link_deleted_diagnostic(
             .with_fix("read what you need before the rack goes, or keep the rack alive until the last read")
             .with_why("a rack owns its nodes, so freeing it frees them all, and a link into it would point at freed memory [mem.racks/RK9]");
     }
-    let revoked = matches!(reason, MoveReason::LinkRevoked);
+    let revoked = matches!(reason, MoveReason::LinkRevoked(_));
     let headline = if maybe || revoked {
         format!("`{}` may name a deleted node — possible use after free", name)
     } else {
@@ -111,6 +112,34 @@ fn link_deleted_diagnostic(
         format!("`{}` points at freed memory from here on", name)
     };
     let d = Diagnostic::error(headline).with_code("E0328").with_primary(use_span, primary);
+    if let MoveReason::LinkRevoked(Some(RevokedBy::SecondDelete { first })) = reason {
+        return d
+            .with_secondary(deleted_at, format!("`{}` may name the same node as `{}`, so `{}` dies here", first, name, name))
+            .with_fix(format!("delete both with one call on that rack, `delete_all([{}, {}])`; a node named twice is deleted once", first, name))
+            .with_why("two links the body can't tell apart may name one node, and a second `delete` of it would free it twice [mem.racks/RK25]");
+    }
+    if let MoveReason::LinkRevoked(Some(RevokedBy::Rewritten { link, at, closure, deleted })) = reason {
+        let whose = if *deleted { format!("`{}`'s too", name) } else { "the deleted one too".to_string() };
+        let by = if *closure {
+            format!("this closure assigns `{}`, so after a call to it `{}` may name any node, {}", link, link, whose)
+        } else {
+            format!("this call may write `{}`, so after it `{}` may name any node, {}", link, link, whose)
+        };
+        let gone = if *deleted {
+            format!("this deletes whatever `{}` names now, so `{}` dies here", link, name)
+        } else {
+            format!("this deletes a node `{}` may name now, so `{}` dies here", name, name)
+        };
+        return d
+            .with_secondary(*at, by)
+            .with_secondary(deleted_at, gone)
+            .with_fix(if *deleted {
+                format!("read `{}` before the delete, or delete through a link no call or closure writes", name)
+            } else {
+                format!("read `{}` before the delete, or find its node again after it", name)
+            })
+            .with_why("a link written by a call or a closure no longer traces to the `insert` it came from, so the compiler can't tell it from the other links into that rack [mem.racks/RK5]");
+    }
     if revoked {
         return d
             .with_secondary(deleted_at, format!("this can delete the node `{}` names, so `{}` dies here", name, name))
@@ -1241,7 +1270,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         ),
                         format!("use `{}` before the line that consumes it, or not at all", name),
                     ),
-                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed | MoveReason::LinkRackOutOfScope | MoveReason::LinkElementFreed | MoveReason::LinkOwnerDeleted => (
+                    MoveReason::LinkDeleted | MoveReason::LinkRevoked(_) | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed | MoveReason::LinkRackOutOfScope | MoveReason::LinkElementFreed | MoveReason::LinkOwnerDeleted => (
                         // Unreachable — the guarded arms above handle them.
                         format!("`{}` names a deleted node", name),
                         "read the node before deleting it".to_string(),
@@ -2506,7 +2535,38 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 ))
             }
 
-            PointerDangles { name, pointee, loss, lost_at } => {
+            PointerDangles { name, pointee, loss, lost_at, view: true } => {
+                use crate::check::error::PointerLoss;
+                let (what, at) = match loss {
+                    // `resizes` also covers in-place reorders like `sort`,
+                    // so the headline says "changed", and the label names the call.
+                    PointerLoss::Resized { operation, via } => (
+                        "changed".to_string(),
+                        match via {
+                            Some(callee) => format!("`{}` can change `{}` here", callee, pointee),
+                            None => format!("this can {} `{}`", operation, pointee),
+                        },
+                    ),
+                    PointerLoss::Moved => ("was moved".to_string(), format!("`{}` moves here", pointee)),
+                    PointerLoss::Replaced => ("was replaced".to_string(), format!("`{}` is replaced here", pointee)),
+                    PointerLoss::OutOfScope => ("went out of scope".to_string(), format!("`{}` is freed at the end of this block", pointee)),
+                    PointerLoss::Written => ("was written".to_string(), format!("this writes the elements of `{}`", pointee)),
+                };
+                Diagnostic::error(format!("`{}` views part of `{}`, which {} before `{}` was done", name, pointee, what, name))
+                    .with_code("E1021")
+                    .with_primary(self.span, format!("`{}` is used here", name))
+                    .with_secondary(*lost_at, at)
+                    .with_fix(format!(
+                        "finish with `{}` before `{}` changes, or cut `{}` again afterwards",
+                        name, pointee, name
+                    ))
+                    .with_why(
+                        "a `[T]` is a window onto another array's elements and doesn't own them. The array \
+                         stays unchanged until the window's last use [type.arrays/AR5]",
+                    )
+            }
+
+            PointerDangles { name, pointee, loss, lost_at, view: false } => {
                 use crate::check::error::PointerLoss;
                 let (what, at, fix) = match loss {
                     PointerLoss::Resized { operation, via } => (
@@ -2527,6 +2587,8 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("`{}` is replaced here", pointee),
                         format!("use `{}` before `{}` is replaced, or take it again after the assignment", name, pointee),
                     ),
+                    // Only a `[T]` dies of a write; a raw pointer sees it.
+                    PointerLoss::Written => unreachable!("only a `[T]` is killed by a write"),
                     PointerLoss::OutOfScope => (
                         "went out of scope".to_string(),
                         format!("`{}` is freed at the end of this block", pointee),
@@ -2545,7 +2607,43 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     )
             }
 
-            PointerEscapes { pointee, into } => {
+            PointerEscapes { pointee, into, view: true } => {
+                use crate::check::error::PointerSink;
+                let (headline, fix) = match into {
+                    PointerSink::Return => (
+                        format!("this returns a `[T]` cut from `{}`, which is freed when the function returns", pointee),
+                        format!("return `{}` itself, or cut the `[T]` from a parameter", pointee),
+                    ),
+                    PointerSink::Place(place) => (
+                        format!("`{}` outlives `{}`, so it can't hold a `[T]` cut from it", place, pointee),
+                        format!("store `{}` itself", pointee),
+                    ),
+                    // A `[T]` parameter: what it views is the caller's.
+                    PointerSink::Task(capture) if capture == pointee => (
+                        format!("`{}` views the caller's array, which may be gone before the task runs", capture),
+                        "take the array itself (`take v: Vec<T>`) and cut the `[T]` inside the task".to_string(),
+                    ),
+                    PointerSink::Task(capture) => (
+                        format!("`{}` views part of `{}` and can't cross into a task", capture, pointee),
+                        format!("move `{}` into the task and cut the `[T]` there", pointee),
+                    ),
+                    PointerSink::Sent => (
+                        format!("this sends a `[T]` cut from `{}` to another task", pointee),
+                        format!("send the elements in a `Vec`, or `{}` itself", pointee),
+                    ),
+                };
+                Diagnostic::error(headline)
+                    .with_code("E1022")
+                    .with_primary(self.span, format!("views part of `{}`", pointee))
+                    .with_fix(fix)
+                    .with_why(
+                        "a `[T]` doesn't own its elements, so it can't outlive the array it was cut from, \
+                         and another task can't hold one. One cut from a parameter can be returned; the \
+                         caller still has the array [type.arrays/AR4]",
+                    )
+            }
+
+            PointerEscapes { pointee, into, view: false } => {
                 use crate::check::error::PointerSink;
                 let (headline, primary, fix) = match into {
                     PointerSink::Return => (
@@ -2562,6 +2660,11 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("`{}` points into `{}` and can't cross into a task", capture, pointee),
                         format!("the task may still run after `{}` is gone", pointee),
                         format!("move `{}` into the task instead, or share it through a `Shared`", pointee),
+                    ),
+                    PointerSink::Sent => (
+                        format!("this sends a pointer into `{}` to another task", pointee),
+                        format!("the receiving task may still run after `{}` is gone", pointee),
+                        format!("send `{}` itself, or share it through a `Shared`", pointee),
                     ),
                 };
                 Diagnostic::error(headline)
@@ -2600,6 +2703,36 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             .with_why(
                 "`init` is for memory that holds nothing yet. This pointer points at a variable, which \
                  always holds a value, so whatever that value owns would never be freed [mem.unsafe/PT8]",
+            ),
+
+            ArgReadsWritten { written, reader, closure: false } => {
+                let holder = reader.as_ref().map_or("another argument".to_string(), |r| format!("`{}`", r));
+                Diagnostic::error(format!(
+                    "this call writes `{}` through one argument while another reads it",
+                    written
+                ))
+                .with_code("E1036")
+                .with_primary(self.span, format!("{} holds a `[T]` into `{}`, which a `mutate` argument writes", holder, written))
+                .with_fix(
+                    "pass the `[T]` as its own argument, where it's checked against the `mutate` one when the call \
+                     runs, or copy out what you need before the call"
+                        .to_string(),
+                )
+                .with_why(
+                    "the callee would see the array change under a view it was told is read-only [arrays/AR8]",
+                )
+            }
+
+            ArgReadsWritten { written, closure: true, .. } => Diagnostic::error(format!(
+                "this call may run a closure that changes `{}` while another argument views it",
+                written
+            ))
+            .with_code("E1036")
+            .with_primary(self.span, format!("a closure passed here writes `{}`", written))
+            .with_fix(format!("change `{}` before or after the call, not in a closure handed to it", written))
+            .with_why(
+                "a `[T]` argument points into the array. If the closure grows it, the view points at freed \
+                 memory; if it writes it, a read-only view sees the change [arrays/AR5]",
             ),
 
             ForMutateStructuralMutation { collection, operation, via, loop_span, loop_form } => {

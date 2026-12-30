@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: moving an array element out and storing it back
+//
+// A field can be moved out and refilled (`s.b = id(s.b)`); an element
+// can't yet, because lowering doesn't put an element back. Accepting
+// `arr[1] = id(arr[1])` left `arr` counted as partly moved, so it was
+// never dropped and both its buffers leaked.
+func id(take v: Vec<i64>) -> Vec<i64> { return v }
+
+func same() {
+    mut arr = [Vec.from([1]), Vec.from([2])]
+    // ERROR: `id` takes `arr[1]`, which `arr` still holds [E0906]
+    arr[1] = id(arr[1])
+    println("{arr[1][0]}")
+}
+func main() {
+    same()
+}

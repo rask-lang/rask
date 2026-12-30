@@ -271,6 +271,18 @@ pub enum LinkReader {
     Holder { name: String },
 }
 
+/// Why a delete that named one link revoked another, when it can be said.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RevokedBy {
+    /// Two deletes into one rack: the first, naming `first`, revoked the
+    /// link the second names.
+    SecondDelete { first: String },
+    /// `link` was lent to a call that may write it, or captured by a
+    /// closure that assigns it, at `at`: it may name any node. `deleted`
+    /// when it is the link deleted through; otherwise it is the one read.
+    Rewritten { link: String, at: Span, closure: bool, deleted: bool },
+}
+
 /// What ended a local link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LinkLoss {
@@ -490,10 +502,16 @@ pub enum Finding {
         at: Span,
     },
     /// A raw pointer used after what it points into changed (E0929).
-    PointerDangles { name: String, pointee: String, loss: PointerLoss, lost_at: Span, at: Span },
+    /// `view`: the pointer is a `[T]`'s (type.arrays/AR5).
+    PointerDangles { name: String, pointee: String, loss: PointerLoss, lost_at: Span, view: bool, at: Span },
+    /// A call writes `written` through a `mutate` `[T]` argument while
+    /// another argument reads it: a `[T]` held in a value, or one a closure
+    /// argument changes under (E0870).
+    ArgReadsWritten { written: String, reader: Option<String>, closure: bool, at: Span },
     /// A raw pointer into this frame leaving for somewhere that outlives
     /// it (E0930).
-    PointerEscapes { pointee: String, into: PointerSink, at: Span },
+    /// `view`: the pointer is a `[T]`'s (type.arrays/AR4).
+    PointerEscapes { pointee: String, into: PointerSink, view: bool, at: Span },
     /// A write through a raw pointer into a place a block holds (E0931).
     PointerWriteUnderView { pointee: String, holder_span: Span, in_loop: bool, at: Span },
     /// `p.init(v)` with an owning `T` through a pointer made by `&x`: `x`
@@ -510,7 +528,16 @@ pub enum Finding {
     /// A link read at `used` after a delete at `deleted_at` freed, or may
     /// have freed, its node (`maybe` when only some paths delete it).
     /// `reader`: what read the node at `used` without naming `name`.
-    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, how: LinkLoss, reader: Option<LinkReader> },
+    LinkDeleted {
+        name: String,
+        used: Span,
+        deleted_at: Span,
+        maybe: bool,
+        how: LinkLoss,
+        reader: Option<LinkReader>,
+        /// Why a delete of another link revoked this one.
+        why: Option<RevokedBy>,
+    },
     /// A node written through `link` with no write granted: the rack it
     /// lives in is only readable here (`rack`), or the link arrived as a
     /// view with no writable rack beside it.
@@ -557,6 +584,8 @@ pub enum PointerLoss {
     /// An assignment replaced it, freeing what it held.
     Replaced,
     OutOfScope,
+    /// Its elements were written under a `[T]` (type.arrays/AR5).
+    Written,
 }
 
 /// Where a raw pointer into this frame was going (mem.unsafe/PT2).
@@ -567,6 +596,8 @@ pub enum PointerSink {
     Place(String),
     /// A task, as this capture.
     Task(String),
+    /// Another task, through a channel.
+    Sent,
 }
 
 /// What keeps a container entry in place while a delete could remove it.
@@ -1309,7 +1340,7 @@ impl Frame<'_> {
     /// number or a string can't, so reading one out of a resource hands
     /// nothing on.
     fn can_hold_linear(&self, l: LocalId) -> bool {
-        self.func.locals.iter().find(|x| x.id == l).is_some_and(|x| {
+        self.func.locals.get(l).is_some_and(|x| {
             !matches!(
                 x.ty,
                 MirType::Bool
@@ -2015,7 +2046,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
         }
     }
     let own = |l: LocalId| inside.contains(&l) && !outside.contains(&l) && !func.params.iter().any(|p| p.id == l);
-    let name = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default();
+    let name = |l: LocalId| func.locals.get(l).and_then(|x| x.name.clone()).unwrap_or_default();
     let within = |outer: &[u32], inner: &[u32]| inner.starts_with(outer);
     let overlap = |a: &Place, b: &Place| a.0 == b.0 && (within(&a.1, &b.1) || within(&b.1, &a.1));
     // A part as written, for messages: `p.a`, not `p`, or the name a
@@ -2023,7 +2054,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
     let mut shown: HashMap<&Place, String> =
         func.moving_parts.iter().filter_map(|(l, text)| path_of.get(l).map(|p| (p, text.clone()))).collect();
     for l in &moving_parts {
-        if let (Some(p), Some(n)) = (path_of.get(l), func.locals.iter().find(|x| x.id == *l).and_then(|x| x.name.clone())) {
+        if let (Some(p), Some(n)) = (path_of.get(l), func.locals.get(*l).and_then(|x| x.name.clone())) {
             shown.entry(p).or_insert(n);
         }
     }
@@ -2158,7 +2189,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
 
 /// What the check finds wrong in one function.
 pub fn check(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> Vec<Finding> {
-    let name = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default();
+    let name = |l: LocalId| func.locals.get(l).and_then(|x| x.name.clone()).unwrap_or_default();
     let carried: Vec<Finding> = func
         .borrowed_captures
         .iter()
@@ -2213,7 +2244,7 @@ fn owned_field_drops(func: &MirFunction) -> Vec<Finding> {
     if func.hand_drops.is_empty() {
         return Vec::new();
     }
-    let named = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone());
+    let named = |l: LocalId| func.locals.get(l).and_then(|x| x.name.clone());
     let def = |l: LocalId| {
         func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
             MirStmtKind::Assign { dst, rvalue } if *dst == l => Some(rvalue),
@@ -2994,6 +3025,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::SharedGraphWrite { at, .. }
         | Finding::StagedFnHoldsLink { at }
         | Finding::PointerDangles { at, .. }
+        | Finding::ArgReadsWritten { at, .. }
         | Finding::PointerEscapes { at, .. }
         | Finding::PointerWriteUnderView { at, .. }
         | Finding::InitOverLive { at, .. }
@@ -3088,7 +3120,7 @@ pub(crate) fn by_pointer(func: &MirFunction, l: LocalId) -> bool {
 /// of `p`. An aggregate's slot is its first field too, so that take is of
 /// the whole only when it comes back as `p`'s own type.
 pub(crate) fn takes_all_of(func: &MirFunction, p: LocalId, dst: Option<LocalId>) -> bool {
-    let ty = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
+    let ty = |l: LocalId| func.local(l).map(|x| &x.ty);
     by_pointer(func, p) || dst.is_some_and(|d| ty(d) == ty(p))
 }
 
