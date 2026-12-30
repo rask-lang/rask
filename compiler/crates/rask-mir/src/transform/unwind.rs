@@ -420,7 +420,7 @@ fn unwind_glue(func: &MirFunction, ctx: &mut crate::transform::pass::PassContext
         lends_from: None,
         params,
         ret_ty: MirType::Void,
-        locals,
+        locals: locals.into(),
         blocks,
         entry_block: check(0),
         is_extern_c: false,

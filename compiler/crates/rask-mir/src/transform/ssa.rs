@@ -941,7 +941,7 @@ mod tests {
             lends_from: None,
             params: vec![],
             ret_ty: MirType::I32,
-            locals,
+            locals: locals.into(),
             blocks,
             entry_block: block(0),
             is_extern_c: false,
@@ -1179,7 +1179,7 @@ mod tests {
             lends_from: None,
             params: vec![MirLocal { id: local(0), name: Some("p0".into()), ty: MirType::I32, is_param: true }],
             ret_ty: MirType::I32,
-            locals: vec![],
+            locals: vec![].into(),
             blocks: vec![
                 MirBlock { id: block(0), statements: vec![], terminator: term_branch(1, 2) },
                 MirBlock { id: block(1), statements: vec![assign_const(0, 1)], terminator: term_goto(3) },
