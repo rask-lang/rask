@@ -2419,7 +2419,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 };
                 Diagnostic::error(format!("the closure stored in `{name}` outlives `{local}`, which it points at"))
                     .with_code("E0862")
-                    .with_primary(self.span, format!("`{name}` is shared, so any handle to it can call the closure after `{local}` is gone; {whose}"))
+                    .with_primary(self.span, format!("this stores it in a `Shared` box, and any handle to the box can call it after `{local}` is gone; {whose}"))
                     .with_fix(fix)
                     .with_why("a closure that stays in its frame points at what it captured instead of carrying it, and a clone of it points there too. A `Shared` box outlives the block that writes it, so what's stored there can't point into a frame (CV2, SL5)")
             }

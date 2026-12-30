@@ -371,6 +371,9 @@ pub struct FunctionRef {
     /// What the program wrote for a runtime call lowering made from a
     /// method (`replace` for `rask_ptr_replace`), for messages.
     pub written: Option<&'static str>,
+    /// The result is the address of a sync box's payload, which every handle
+    /// to the box reaches. A box verb that loads a value out (`get`) is not.
+    pub payload: bool,
 }
 
 impl FunctionRef {
@@ -386,6 +389,7 @@ impl FunctionRef {
             body_effects: rask_ast::decl::DeclaredEffects::NONE,
             abi: Default::default(),
             written: None,
+            payload: false,
         }
     }
 
@@ -691,7 +695,7 @@ impl Mint {
             MintWhat::Borrowing => FunctionRef::borrowing(self.name),
         };
         // A payload's address points into the box, which keeps owning it.
-        let f = if self.payload { f.viewing() } else { f };
+        let f = if self.payload { FunctionRef { payload: true, ..f.viewing() } } else { f };
         f.with_abi(self.abi)
     }
 }

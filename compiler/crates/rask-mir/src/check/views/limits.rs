@@ -203,7 +203,8 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
     };
     // `(container, value)` for each kept argument a call may store in each
     // container it was lent.
-    let call_stores = |callee: &crate::FunctionRef, args: &[MirOperand]| -> Vec<(LocalId, LocalId)> {
+    // (variable stored into, the place named at the call, value kept)
+    let call_stores = |callee: &crate::FunctionRef, args: &[MirOperand]| -> Vec<(LocalId, LocalId, LocalId)> {
         let local = |a: &MirOperand| match a {
             MirOperand::Local(a) => Some(*a),
             _ => None,
@@ -217,7 +218,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 args.iter()
                     .enumerate()
                     .filter(move |(j, _)| *j != t && keeps_arg(modes, callee, *j))
-                    .filter_map(move |(_, a)| local(a).map(|a| (to, a)))
+                    .filter_map(move |(_, a)| local(a).map(|a| (to, recv, a)))
             })
             .collect()
     };
@@ -430,7 +431,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 }
                 // `v.push(n)`: the receiver keeps what it was handed.
                 if link.is_none() {
-                    for (to, a) in call_stores(callee, args) {
+                    for (to, _, a) in call_stores(callee, args) {
                         let kept = of(limits, a);
                         if !kept.is_empty() {
                             limits.entry(to).or_default().extend(kept);
@@ -486,9 +487,9 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         }
         inner != outer
     };
-    // What reaches a handle's payload (a `Shared` box's, say): a view a
-    // call hands back into it, a `with` binding over that, and what's read
-    // or reached through those. Every copy of the handle reaches what's
+    // What reaches a sync box's payload: the payload address a box call
+    // hands back, a `with` binding over that, and what's read or reached
+    // through those. A value loaded out (`get`) is the frame's own. Every copy of the handle reaches what's
     // stored there, past this frame however the handle came in.
     let handle = |l: LocalId| matches!(ty_of(l), Some(MirType::Container(crate::ContainerKind::Handle(_))));
     let boxed: BTreeSet<LocalId> = {
@@ -497,13 +498,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             let before = set.len();
             for s in func.blocks.iter().flat_map(|b| &b.statements) {
                 let into = match &s.kind {
-                    MirStmtKind::Call { dst: Some(d), func: f, args }
-                        if crate::own_names::viewed_argument(f, args)
-                            .and_then(crate::analysis::uses::operand_local)
-                            .is_some_and(handle) =>
-                    {
-                        Some(*d)
-                    }
+                    MirStmtKind::Call { dst: Some(d), func: f, .. } if f.payload => Some(*d),
                     MirStmtKind::BindPlace { dst, addr } if set.contains(addr) => Some(*dst),
                     MirStmtKind::Assign {
                         dst,
@@ -623,21 +618,23 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 }
                 found.push(Finding::PointedAtChanged { changed: frame.name_of(changed).unwrap_or_default(), holder, in_body, at: stmt.span });
             }
-            let stored: Vec<(LocalId, LocalId)> = match &stmt.kind {
-                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => vec![(*dst, *v)],
-                MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => vec![(frame.place(*addr).root, *v)],
+            // (variable stored into, the place named, value)
+            let stored: Vec<(LocalId, LocalId, LocalId)> = match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => vec![(*dst, *dst, *v)],
+                MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => vec![(frame.place(*addr).root, *addr, *v)],
                 // `v.push(g)` stores `g` in `v` as much as `v[0] = g` does.
-                MirStmtKind::Call { dst, func: callee, args } if dst.and_then(ty_of).and_then(can_hold).is_none() => {
+                MirStmtKind::Call { func: callee, args, .. } => {
                     call_stores(callee, args)
                 }
                 _ => Vec::new(),
             };
-            for (target, value) in stored {
+            for (target, through, value) in stored {
                 let outer = captured.contains(&target);
                 let lent = lent_out(target);
-                // Through a handle's payload, the target may be named as the
-                // handle itself.
-                let in_box = boxed.contains(&target) || handle(target);
+                // The target is the variable the place roots in, so a box
+                // reached through a field (`app.s`) shows only in the place
+                // named at the store.
+                let in_box = boxed.contains(&target) || boxed.contains(&through) || handle(target);
                 if named(target) || outer || in_box {
                     for (limit, link, via, _) in of(&state.limits, value) {
                         // A `mutate` parameter is the caller's variable, and a
