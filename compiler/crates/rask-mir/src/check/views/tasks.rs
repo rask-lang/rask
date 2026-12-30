@@ -597,11 +597,8 @@ fn loaner(func: &MirFunction, l: LocalId) -> Option<Loaner> {
             _ => None,
         };
     }
-    func.holds.iter().find_map(|h| match &h.binding {
-        Some((b, _)) if *b == l => Some(match h.form {
-            crate::HoldForm::With => Loaner::With(h.collection.clone()),
-            _ => Loaner::Loop(h.collection.clone()),
-        }),
-        _ => None,
+    func.holds.iter().find(|h| h.bindings.iter().any(|(b, _)| *b == l)).map(|h| match h.form {
+        crate::HoldForm::With => Loaner::With(h.collection.clone()),
+        _ => Loaner::Loop(h.collection.clone()),
     })
 }

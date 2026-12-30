@@ -2553,7 +2553,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             ),
 
             ForMutateStructuralMutation { collection, operation, via, loop_span, loop_form } => {
+                // A plain `for` refuses any write to what it walks; the
+                // others refuse only a resize, reorder or replacement.
+                let writes = operation == "write into";
                 let (headline, primary) = match via {
+                    Some(callee) if writes => (
+                        format!("`{}` writes into `{}`, which a `{}` is iterating", callee, collection, loop_form),
+                        format!("`{}` writes into `{}` through this argument", callee, collection),
+                    ),
                     Some(callee) => (
                         format!("`{}` can resize or reorder `{}`, which a `{}` is iterating", callee, collection, loop_form),
                         format!("`{}` can grow, shrink or reorder `{}` through this argument", callee, collection),
@@ -2563,12 +2570,23 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("{} not allowed while `{}` is iterated", operation, collection),
                     ),
                 };
+                let (help, why) = if writes {
+                    (
+                        "walk it by index (`for i in 0..xs.len()`), or collect the changes and apply them after the loop",
+                        "a `for` loop reads each item where it sits, so the collection is read-only while it runs: a write to it can free or change the item being read [ctrl.loops/LP8]",
+                    )
+                } else {
+                    (
+                        "collect changes and apply them after the loop",
+                        "structural mutations (insert, remove, push, clear, and reordering with sort, swap or reverse) invalidate the iterator — elements may shift, be reallocated or change places",
+                    )
+                };
                 Diagnostic::error(headline)
                 .with_code("E0814")
                 .with_primary(self.span, primary)
                 .with_secondary(*loop_span, format!("`{}` is being iterated here", collection))
-                .with_help("collect changes and apply them after the loop")
-                .with_why("structural mutations (insert, remove, push, clear, and reordering with sort, swap or reverse) invalidate the iterator — elements may shift, be reallocated or change places")
+                .with_help(help)
+                .with_why(why)
             }
 
             ForMutateTakeItem { item, collection, loop_span } => {

@@ -1603,17 +1603,25 @@ impl<'a> Frame<'a> {
                     }
                 }
             }
-            // A `take self` method through a box keeps the box (#2858).
-            MirStmtKind::InterfaceCall { interface_object, method_name, takes_receiver: true, .. } => {
-                if let Some(v) = self.view_op(&MirOperand::Local(*interface_object)) {
-                    out.push((v, Owner::TakeArg(method_name.clone())));
-                }
-            }
             // `drop(c.v)` frees what `c` still holds, as a `take` argument
             // would keep it.
             MirStmtKind::Drop { local } if self.func.frees.iter().any(|(at, _)| *at == stmt.span) => {
                 if let Some(v) = self.view_op(&MirOperand::Local(*local)) {
                     out.push((v, Owner::TakeArg("drop".to_string())));
+                }
+            }
+            // A method called through a box keeps the box if it takes
+            // `self` (#2858), and each argument of a `take` parameter.
+            MirStmtKind::InterfaceCall { interface_object, method_name, args, taken, takes_receiver, .. } => {
+                if *takes_receiver {
+                    if let Some(v) = self.view_op(&MirOperand::Local(*interface_object)) {
+                        out.push((v, Owner::TakeArg(method_name.clone())));
+                    }
+                }
+                for (a, _) in args.iter().zip(taken).filter(|(_, t)| **t) {
+                    if let Some(v) = self.view_op(a) {
+                        out.push((v, Owner::TakeArg(method_name.clone())));
+                    }
                 }
             }
             MirStmtKind::ClosureCall { closure, args, modes, .. } => {
@@ -2007,9 +2015,16 @@ fn handed_on(frame: &Frame, stmt: &MirStmt, modes: &Modes) -> Vec<(LocalId, Owne
                 }
             }
         }
-        MirStmtKind::InterfaceCall { interface_object, method_name, takes_receiver: true, .. } => {
-            if let Some(l) = plain(&MirOperand::Local(*interface_object)) {
-                out.push((l, Owner::TakeArg(method_name.clone())));
+        MirStmtKind::InterfaceCall { interface_object, method_name, args, taken, takes_receiver, .. } => {
+            if *takes_receiver {
+                if let Some(l) = plain(&MirOperand::Local(*interface_object)) {
+                    out.push((l, Owner::TakeArg(method_name.clone())));
+                }
+            }
+            for (a, _) in args.iter().zip(taken).filter(|(_, t)| **t) {
+                if let Some(l) = plain(a) {
+                    out.push((l, Owner::TakeArg(method_name.clone())));
+                }
             }
         }
         MirStmtKind::ClosureCall { closure, args, modes: ms, .. } => {
@@ -2118,6 +2133,11 @@ fn taker(frame: &Frame, modes: &Modes, t: LocalId) -> Option<Owner> {
         }
         MirStmtKind::Call { func, args, .. } if args.iter().any(|a| uses::operand_local(a) == Some(t)) => {
             Some(Owner::TakeArg(modes.written(func)))
+        }
+        MirStmtKind::InterfaceCall { method_name, args, taken, .. }
+            if args.iter().zip(taken).any(|(a, k)| *k && uses::operand_local(a) == Some(t)) =>
+        {
+            Some(Owner::TakeArg(method_name.clone()))
         }
         _ => None,
     })
@@ -2781,6 +2801,14 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
             (None, Some((off, len))) => frame.written(hold.source, off, len),
             (None, None) => frame.region(hold.source).unwrap_or(Region::new(hold.source, 0, u32::MAX)),
         };
+        // A plain `for` may not write what it walks (ctrl.loops/LP8). A walk
+        // over links is a walk over handles: writing a node through one
+        // writes the rack, not the list of links (mem.racks/RK12).
+        let read_only = hold.form == crate::HoldForm::For
+            && !func.loop_items.iter().any(|li| {
+                li.at == hold.at && link_like(frame.ty_of(li.local))
+            });
+        let mut reported = HashSet::new();
         let report = |operation, via, at| Finding::HeldChanged {
             collection: hold.collection.clone(),
             form: hold.form,
@@ -2791,7 +2819,9 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
         };
         for &(b, i) in &hold.body {
             let Some(stmt) = index.get(&b).and_then(|&bi| func.blocks[bi].statements.get(i)) else { continue };
-            if let (Some((item, name)), MirStmtKind::Call { func: callee, args, .. }) = (&hold.binding, &stmt.kind) {
+            let bound = if matches!(stmt.kind, MirStmtKind::Call { .. }) { hold.bindings.as_slice() } else { &[] };
+            for (item, name) in bound {
+                let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind else { break };
                 let root = frame.place(*item).root;
                 // Handed on whole, or moved out of where it sits
                 // (`consume(row)` takes the element out of its slot).
@@ -2820,6 +2850,7 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                         held_at: hold.at,
                         at: stmt.span,
                     });
+                    break;
                 }
             }
             // The walked collection handed on whole (`keep.push(rows)`): the
@@ -2840,6 +2871,13 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                     continue;
                 }
             }
+            // One source statement lowers to several (`arr[0] = v` releases
+            // the old element, then stores): one mistake, one error.
+            let key = (stmt.span.start, stmt.span.end);
+            if reported.contains(&key) {
+                continue;
+            }
+            let before = found.len();
             if let Some((_, word, via)) = frame.resizes(stmt, replaces).into_iter().find(|(r, ..)| r.overlaps(held)) {
                 found.push(report(word, via.map(|v| v.name(modes)), stmt.span));
             } else if frame.writes(stmt, replaces).iter().any(|w| w.overlaps(held)) {
@@ -2848,10 +2886,52 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                     _ => None,
                 };
                 found.push(report("replace", via, stmt.span));
+            } else if read_only && value_loop_writes(frame, replaces, modes, stmt).iter().any(|w| w.overlaps(held)) {
+                // A value loop lends each item where it sits, so any write
+                // to the collection may free or change the item it reads.
+                let via = match &stmt.kind {
+                    MirStmtKind::Call { func, .. } if func.shape.is_none() => Some(modes.written(func)),
+                    _ => None,
+                };
+                found.push(report("write into", via, stmt.span));
+            }
+            if found.len() > before {
+                reported.insert(key);
             }
         }
     }
     found
+}
+
+/// A `Link<T>` or `Link<T>?`.
+fn link_like(ty: Option<&MirType>) -> bool {
+    match ty {
+        Some(MirType::Link(_)) => true,
+        Some(MirType::Option(inner)) => matches!(inner.as_ref(), MirType::Link(_)),
+        _ => false,
+    }
+}
+
+/// Everything one statement writes in place, for a plain `for` that may
+/// write nothing it walks (ctrl.loops/LP8): what `changes` sees (stores,
+/// element writes, resizes, `mutate` loans, each lifted from an element to
+/// its container), stores through an address into the walked storage
+/// (`arr[0].x = 7`, `rows[0].n = 5`), and a callee's writes into the
+/// elements of what it's handed.
+///
+/// An element read out of a container stands for the whole container: which
+/// element it is isn't known, so walking `g[0]` while writing `g[1]` is
+/// refused along with `g[0][0] = …`, which frees the item being read.
+fn value_loop_writes(frame: &Frame, replaces: &Replaces, modes: &Modes, stmt: &MirStmt) -> Vec<Region> {
+    let mut out = frame.changes(stmt, replaces, modes);
+    out.extend(frame.element_stores(stmt));
+    if let MirStmtKind::Store { addr, offset, store_size, .. } = &stmt.kind {
+        out.push(frame.pointee(*addr, *offset, *store_size));
+    }
+    let lift = |r: Region| frame.containers.get(&r.root).copied().unwrap_or(r);
+    out.extend(frame.through_call(replaces, stmt).filter(|(_, w, _)| *w != Wrote::Bytes).map(|(r, ..)| lift(r)));
+    out.extend(frame.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Bytes).filter_map(|(r, ..)| frame.containers.get(&r.root).copied()));
+    out
 }
 
 /// A box view's holder given away or written over while the view's block

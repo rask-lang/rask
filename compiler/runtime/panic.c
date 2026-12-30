@@ -33,9 +33,27 @@ struct RaskPanicCtx {
     RaskUnwindRec *floor;    // the unwind stack's head when it was installed
     void          *access_floor; // the held-access stack's head, likewise
     int            located;  // the message starts with `file:line: `
+    RaskCallSite   site;     // the call site when it was installed
 };
 
 static __thread struct RaskPanicCtx panic_ctx;
+
+// ─── Thread-local source location for runtime panics ──────
+// Codegen calls rask_set_panic_location() before any runtime function
+// that can panic. rask_panic() checks these and includes file:line:col.
+
+static __thread const char *panic_loc_file;
+static __thread int32_t     panic_loc_line;
+static __thread int32_t     panic_loc_col;
+
+// The user's call into the stdlib body now running (#2880). A body written
+// in Rask has no source line of its own to report, so its panics name this
+// call. Codegen brackets each call from located code into such a body with
+// rask_call_site_enter/leave; the caller's stack keeps the outer site, so a
+// callback that calls the stdlib again puts it back on return. A panic skips
+// the leaves of the frames it ends, so each handler records the site it was
+// installed under and puts it back when a panic lands there.
+static __thread RaskCallSite call_site;
 
 RaskPanicCtx *rask_panic_install(void) {
     panic_ctx.active  = 0;
@@ -66,6 +84,7 @@ static __thread RaskUnwindRec *tl_unwind = NULL;
 void rask_panic_activate(void) {
     panic_ctx.active = 1;
     panic_ctx.floor  = tl_unwind;
+    panic_ctx.site   = call_site;
 }
 
 // ─── FFI boundary (ctrl.panic/A1) ──────────────────────────
@@ -113,6 +132,12 @@ static void ffi_boundary_abort(const char *msg) {
 static void catch_landed(void) {
     rask_stack_limit_restore();
     rask_release_unwound();
+    // The frames the panic ended never ran their rask_call_site_leave, and a
+    // location one of them stored names a line that is gone.
+    call_site = panic_ctx.site;
+    panic_loc_file = NULL;
+    panic_loc_line = 0;
+    panic_loc_col  = 0;
 }
 
 // Retrieve the panic message after longjmp. Transfers ownership to caller.
@@ -254,6 +279,7 @@ static void unwind_to(RaskUnwindRec *floor, int frames) {
             panic_ctx.message = NULL;
             panic_ctx.floor   = resume;
             panic_ctx.access_floor = tl_held_access;
+            panic_ctx.site    = call_site;
             rec->run(rec);
         } else {
             catch_landed();
@@ -380,13 +406,6 @@ static void print_backtrace(void) {
 #endif
 }
 
-// ─── Thread-local source location for runtime panics ──────
-// Codegen calls rask_set_panic_location() before any runtime function
-// that can panic. rask_panic() checks these and includes file:line:col.
-
-static __thread const char *panic_loc_file;
-static __thread int32_t     panic_loc_line;
-static __thread int32_t     panic_loc_col;
 
 // Whether this thread, or the fiber on it, is running a panic's unwind.
 int rask_panic_unwinding(void) {
@@ -427,6 +446,7 @@ typedef struct TaskTls {
     const char         *loc_file;
     int32_t             loc_line;
     int32_t             loc_col;
+    RaskCallSite        site;
     void               *staged;
 } TaskTls;
 
@@ -455,6 +475,7 @@ void rask_task_tls_swap(void *blob) {
     SWAP(panic_loc_file, t->loc_file);
     SWAP(panic_loc_line, t->loc_line);
     SWAP(panic_loc_col, t->loc_col);
+    SWAP(call_site, t->site);
     t->staged = rask_staged_stack_swap(t->staged);
     rask_thread_tls_swap((char *)blob + thread_part_at());
     rask_random_tls_swap((char *)blob + random_part_at());
@@ -467,6 +488,37 @@ void rask_set_panic_location(const char *file, int32_t line, int32_t col) {
     panic_loc_file = file;
     panic_loc_line = line;
     panic_loc_col  = col;
+}
+
+void rask_call_site_enter(RaskCallSite *save, const char *file, int32_t line, int32_t col) {
+    *save = call_site;
+    call_site.file = file;
+    call_site.line = line;
+    call_site.col  = col;
+    // A location stored before the call names an earlier line. Cleared, a
+    // runtime panic inside the body that stores none falls to the site.
+    rask_set_panic_location(NULL, 0, 0);
+}
+
+void rask_call_site_leave(const RaskCallSite *save) {
+    call_site = *save;
+    // Likewise one stored inside the body or a callback it ran: the next
+    // panic of the caller's that stores none would name that line.
+    rask_set_panic_location(NULL, 0, 0);
+}
+
+// Where a panic with no location of its own is reported: the user's call
+// into the stdlib body it came from, if any. Read once; the panic ends the
+// frames that entered it.
+static int take_call_site(const char **file, int32_t *line, int32_t *col) {
+    if (!call_site.file || call_site.line <= 0) return 0;
+    *file = call_site.file;
+    *line = call_site.line;
+    *col  = call_site.col;
+    call_site.file = NULL;
+    call_site.line = 0;
+    call_site.col  = 0;
+    return 1;
 }
 
 // ─── Panic entry points ────────────────────────────────────
@@ -526,6 +578,11 @@ _Noreturn void rask_panic_owned(char *msg) {
         panic_loc_col  = 0;
         rask_panic_at_owned(f, l, c, msg);
     }
+    {
+        const char *f;
+        int32_t l, c;
+        if (take_call_site(&f, &l, &c)) rask_panic_at_owned(f, l, c, msg);
+    }
 
     // A1: inside an exported symbol there are C frames between here and any
     // handler, so there is nothing to unwind to. Abort before the ensures run —
@@ -578,6 +635,14 @@ _Noreturn void rask_panic_at_owned(const char *file, int32_t line, int32_t col,
     // call. The line is the useful half either way, and ER15's `origin`
     // strings are already file:line (#748).
     (void)col;
+    // No file: a stdlib body, whose source has none to name. The user's call
+    // into it is the line to report (#2880).
+    if (!file) {
+        take_call_site(&file, &line, &col);
+    }
+    panic_loc_file = NULL;
+    panic_loc_line = 0;
+    panic_loc_col  = 0;
     char *buf = msg;
     // No file when the back end had no source to name (a package build, #1568).
     if (file) {
@@ -654,6 +719,7 @@ RaskCaughtPanic *rask_panic_catch(void (*fn)(void *, void *), void *a, void *b) 
         panic_ctx.message = NULL;
         panic_ctx.floor   = tl_unwind;
         panic_ctx.access_floor = tl_held_access;
+        panic_ctx.site    = call_site;
         fn(a, b);
     } else {
         catch_landed();
