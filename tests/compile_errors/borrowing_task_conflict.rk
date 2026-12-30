@@ -168,6 +168,17 @@ func main() {
     let h18 = ThreadPool.spawn(requires_pool: false) { run_it(lit) }
     lit = || { println("b") }
     h18.join()!
+    // The other way round: the task replaces what the frame calls.
+    mut known = || { println("c") }
+    // ERROR: the frame calls `known` while the task replaces it [E0960]
+    let h19 = ThreadPool.spawn(requires_pool: false) { known = || { println("d") } }
+    known()
+    h19.join()!
+    let gone = Vec.from([1, 2])
+    // ERROR: `discard` frees `gone` while the task reads it (#2955) [E0960]
+    let h20 = ThreadPool.spawn(requires_pool: false) { gone.len() }
+    discard gone
+    println("{h20.join()!}")
 
     let tick = || { count += 1 }
     // ERROR: one closure that writes `count`, run twice at once [E0964]

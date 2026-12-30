@@ -40,6 +40,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                         .collect::<Vec<_>>(),
                 )
                 .collect();
+            // `discard v` frees `v` in place: as much a write as giving it away.
+            if let MirStmtKind::Drop { local } = &stmt.kind {
+                writes.push(frame.written(*local, 0, u32::MAX));
+            }
             let mut reads = frame.reads(stmt, &program.reads, &program.bodies);
             if let MirStmtKind::Call { dst, func: callee, args } = &stmt.kind {
                 // Handing a value on ends it for the task as much as a write.
