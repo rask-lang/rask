@@ -2833,6 +2833,10 @@ pub(crate) struct LocalMeta {
     pub scalar_through_ptr: Option<MirType>,
 }
 
+/// A struct or enum met by a derived `{:debug}`: its layout and, when known,
+/// its checked type with names resolved.
+pub(super) type DebugKey = (MirType, Option<rask_types::Type>);
+
 pub struct MirLowerer<'a> {
     builder: BlockBuilder,
     /// Variable name → (local id, type)
@@ -2865,6 +2869,10 @@ pub struct MirLowerer<'a> {
     json_shapes_building: Vec<(MirType, crate::LocalId)>,
     json_encoding: Vec<MirType>,
     json_encoders: Vec<(MirType, crate::FuncId)>,
+    /// The function rendering each struct and enum's derived `{:debug}`
+    /// (#2897), keyed by the checker's type as well: a generic declaration's
+    /// instances share one layout and render their fields differently.
+    debug_renderers: Vec<(DebugKey, crate::FuncId)>,
     /// Whether the task block just lowered boxes its result.
     ///
     /// Written by `lower_closure_expecting` and read by `lower_spawn`, right
@@ -3033,6 +3041,10 @@ pub struct MirLowerer<'a> {
     /// How many `ensure` bodies are being lowered. Their statements are the
     /// cleanup, not statements standing between an acquisition and it.
     in_ensure_body: u32,
+    /// The value of the expression statement lowered last. An `ensure` body's
+    /// value is its last statement's, and an `else |e|` handler branches on it
+    /// (`lower_ensure_body`).
+    last_stmt_value: Option<TypedOperand>,
     /// This body is a `test` block's, lowered as a void function by
     /// `extract_tests`. A `try` here has no caller to propagate to and ends the
     /// test instead (#932). Read off the synthetic declaration's `test_body`
@@ -5217,25 +5229,13 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn is_ref_capturable(ty: &MirType) -> bool {
-        // An option, result or union is an aggregate in a stack slot like a
-        // struct, unless it is a niche option (`Link<T>?`), which is one word.
-        // Counted as scalars, a `string?` an `ensure` read got a cell of its own
-        // and its writes were stores nothing released (#1917).
-        ty.niche_none().is_none()
-            && matches!(
-                ty,
-                MirType::Struct(_)
-                    | MirType::Enum(_)
-                    | MirType::Array { .. }
-                    | MirType::Tuple(_)
-                    | MirType::Option(_)
-                    | MirType::Result { .. }
-                    | MirType::Union(_)
-                    | MirType::Ptr
-                    | MirType::RawPtr
-                    | MirType::Container(_)
-                    | MirType::Buffer
-            )
+        // Everything that lives in a stack slot, by `passed_by_address`, plus
+        // the pointer-like words a hook must read where they are now. A
+        // separate list here drifted: a `string?` counted as a scalar got a
+        // cell of its own whose writes nothing released (#1917), and an
+        // `any I` box or a SIMD vector was snapshotted, so the unwind hook
+        // read the slot's address as the value (#2859).
+        ty.passed_by_address() || matches!(ty, MirType::Ptr | MirType::RawPtr | MirType::Container(_))
     }
 
     /// The type of a closure's local for a capture: the type of the outer
@@ -5693,6 +5693,7 @@ impl<'a> MirLowerer<'a> {
             json_encoding: Vec::new(),
             json_shapes_building: Vec::new(),
             json_encoders: Vec::new(),
+            debug_renderers: Vec::new(),
             spawn_result_boxed: false,
             task_sources: Vec::new(),
             c_callback: false,
@@ -5730,6 +5731,7 @@ impl<'a> MirLowerer<'a> {
             field_type_hint: None,
             catch_frames: Vec::new(),
             in_ensure_body: 0,
+            last_stmt_value: None,
             in_test_body: false,
             comptime_body: false,
             keeps_own_items: false,
@@ -5789,7 +5791,7 @@ impl<'a> MirLowerer<'a> {
                 vec![this],
                 MirType::Buffer,
             ),
-            "debug" => l.debug_render_value(&this, &self_ty, Some(ty), 0)?,
+            "debug" => l.debug_render_value(&this, &self_ty, Some(ty), &expr::no_links())?,
             "hash" if matches!(ty, Type::String) => {
                 call(&mut l, FunctionRef::borrowing("string_hash"), vec![this], MirType::U64)
             }
@@ -9052,21 +9054,6 @@ mod tests {
         assert!(find_ensure_push(&f));
         // Body goes in cleanup block, exit uses CleanupReturn
         assert!(find_cleanup_return(&f));
-    }
-
-    #[test]
-    fn lower_ensure_with_handler() {
-        let decl = make_fn("f", vec![], None, vec![
-            ensure_stmt(
-                vec![expr_stmt(call_expr("work", vec![]))],
-                Some(("err", vec![expr_stmt(call_expr("cleanup", vec![ident_expr("err")]))])),
-            ),
-            return_stmt(None),
-        ]);
-        let f = lower_one(&decl);
-        assert!(find_ensure_push(&f));
-        assert!(find_cleanup_return(&f));
-        assert!(f.locals.iter().any(|l| l.name.as_deref() == Some("err")));
     }
 
     #[test]

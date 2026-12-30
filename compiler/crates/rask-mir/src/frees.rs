@@ -1281,8 +1281,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 stmt.kind,
                 MirStmtKind::Call { .. } | MirStmtKind::ClosureCall { .. } | MirStmtKind::InterfaceCall { .. }
             ) {
-                let mut written: Vec<LocalId> =
-                    ref_of.iter().filter(|(r, _)| uses::stmt_reads(stmt, **r)).map(|(_, s)| *s).collect();
+                // Looked up per name the call reads, not scanned per reference
+                // the function holds: a long function has thousands (#2934).
+                let mut read = uses::stmt_uses(stmt);
+                read.sort_by_key(|l| l.0);
+                read.dedup();
+                let mut written: Vec<LocalId> = read.iter().filter_map(|r| ref_of.get(r).copied()).collect();
                 written.sort_by_key(|l| l.0);
                 written.dedup();
                 for slot in written.into_iter().filter(|s| frame.tracked(s)) {
@@ -1295,10 +1299,10 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 // is what holds the value afterwards. Without this, a closure
                 // the body moved out was counted still held by the name the
                 // variable was first given, and released under it.
-                let mut lent_cells: Vec<LocalId> = reaches
+                let mut lent_cells: Vec<LocalId> = read
                     .iter()
-                    .filter(|(c, _)| uses::stmt_reads(stmt, **c))
-                    .flat_map(|(_, cs)| cs.iter().copied())
+                    .filter_map(|c| reaches.get(c))
+                    .flat_map(|cs| cs.iter().copied())
                     .filter(|c| cells.contains(c) && frame.kind(c) == Some(Kind::Moves) && !frame.by_address(c))
                     .collect();
                 lent_cells.sort_by_key(|l| l.0);
@@ -1621,8 +1625,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 kills.push(vec![cell]);
                 continue;
             }
-            let mut read: Vec<LocalId> = names.iter().copied().filter(|n| uses::stmt_reads(stmt, *n)).collect();
-            for c in reaches.keys().filter(|c| uses::stmt_reads(stmt, **c)) {
+            let mut read = uses::stmt_uses(stmt);
+            read.sort_by_key(|l| l.0);
+            read.dedup();
+            let used = read.clone();
+            read.retain(|n| names.contains(n));
+            for c in reaches.keys().filter(|c| used.binary_search_by_key(&c.0, |l| l.0).is_ok()) {
                 read.extend(reaches[c].iter().filter(|s| !read.contains(s)).copied().collect::<Vec<_>>());
             }
             reads.push(read);
