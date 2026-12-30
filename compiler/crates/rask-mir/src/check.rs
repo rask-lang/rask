@@ -269,6 +269,9 @@ pub enum LinkReader {
     /// field or vector element it was stored in, or what a call the link
     /// went into handed back.
     Holder { name: String },
+    /// A call handed the link together with a closure that may delete its
+    /// node: the callee may run the closure, then read the link.
+    Callee { name: String },
 }
 
 /// Why a delete that named one link revoked another, when it can be said.
