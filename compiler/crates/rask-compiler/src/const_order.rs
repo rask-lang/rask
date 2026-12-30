@@ -11,9 +11,9 @@
 use std::collections::{HashMap, HashSet};
 
 use rask_mir::lower::{MirContext, CONST_SLOT_PREFIX};
-use rask_mir::{FuncId, MirFunction, MirStmtKind};
+use rask_mir::{FuncId, MirFunction, MirRValue, MirStmtKind, MirType};
 
-use crate::emit::{referred_to, BackEnd};
+use crate::emit::BackEnd;
 
 /// Consts whose initializers read each other, as the chain of reads: the
 /// first key is read, through the rest, by the last's initializer, which is
@@ -52,9 +52,10 @@ pub fn add_const_init_all(
 
     // What each function reads and calls, once.
     let index: HashMap<FuncId, usize> = functions.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+    let bodies = interface_bodies(functions, input);
     let calls: Vec<Vec<usize>> = functions
         .iter()
-        .map(|f| referred_to(f, input).into_iter().filter_map(|id| index.get(&id).copied()).collect())
+        .map(|f| may_run(f, &bodies).into_iter().filter_map(|id| index.get(&id).copied()).collect())
         .collect();
     let reads: Vec<Vec<&str>> = functions.iter().map(|f| slots_read(f, &key_of)).collect();
 
@@ -129,6 +130,60 @@ fn visit<'k>(
     path.pop();
     done.insert(key);
     order.push(key);
+}
+
+/// Each interface method's bodies, by (interface, method): the slots of
+/// every vtable the program boxes into for that interface.
+fn interface_bodies<'f>(functions: &'f [MirFunction], input: &BackEnd) -> HashMap<(&'f str, String), Vec<FuncId>> {
+    let vtables: HashMap<&str, &rask_mono::VTable> =
+        input.mono.vtables.values().map(|vt| (vt.name.as_str(), vt)).collect();
+    let mut out: HashMap<(&str, String), Vec<FuncId>> = HashMap::new();
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+    for stmt in functions.iter().flat_map(|f| &f.blocks).flat_map(|b| &b.statements) {
+        let (MirStmtKind::InterfaceBox { interface_name, vtable_name, .. }
+        | MirStmtKind::InterfaceLend { interface_name, vtable_name, .. }) = &stmt.kind
+        else {
+            continue;
+        };
+        if !seen.insert((interface_name, vtable_name)) {
+            continue;
+        }
+        let Some(vt) = vtables.get(vtable_name.as_str()) else { continue };
+        for slot in &vt.slots {
+            if let Some(func) = slot.func {
+                out.entry((interface_name.as_str(), slot.method.clone())).or_default().push(func);
+            }
+        }
+    }
+    out
+}
+
+/// What running `f` may run: what it calls, takes the address of, or
+/// builds a closure or ensure hook from, and for a call through an
+/// interface object, that method's body in every type boxed as it.
+/// Boxing a value runs none of its methods: counting every vtable slot
+/// there made a const of `any Plugin` values whose `peers` method reads
+/// the const a cycle, though nothing calls `peers` while it is built.
+fn may_run(f: &MirFunction, bodies: &HashMap<(&str, String), Vec<FuncId>>) -> Vec<FuncId> {
+    let mut out = Vec::new();
+    for stmt in f.blocks.iter().flat_map(|b| &b.statements) {
+        match &stmt.kind {
+            MirStmtKind::Call { func, .. } => out.extend(func.func_id()),
+            MirStmtKind::Assign { rvalue: MirRValue::FuncAddr(callee), .. } => out.extend(callee.func()),
+            MirStmtKind::ClosureCreate { func, .. } => out.push(*func),
+            MirStmtKind::EnsureHookRegister { thunk, .. } => out.push(*thunk),
+            MirStmtKind::InterfaceCall { interface_object, method_name, .. } => {
+                let interface = f.locals.iter().find(|l| l.id == *interface_object).map(|l| &l.ty);
+                if let Some(MirType::InterfaceObject { interface_name }) = interface {
+                    if let Some(found) = bodies.get(&(interface_name.as_str(), method_name.clone())) {
+                        out.extend(found.iter().copied());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The consts with a thunk whose slot `f` reads.

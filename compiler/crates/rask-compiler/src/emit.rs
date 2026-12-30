@@ -94,7 +94,12 @@ pub struct Lowered {
 /// Lower to MIR and run the pass pipeline.
 pub fn lower(input: &BackEnd, entry: &Entry) -> Result<Lowered, Vec<String>> {
     lower_then(input, entry, false, |ctx, functions, consts| {
-        run_passes(input, entry, ctx, functions, consts.ordered()?)
+        // Comptime runs before the ownership verdict, which reports a cycle
+        // as E1037 at the consts themselves. Refusing here instead turned it
+        // into "can't compute this at compile time" at whichever `comptime`
+        // came first, and E1037 never showed.
+        let order = if matches!(entry, Entry::Comptime) { consts.order } else { consts.ordered()? };
+        run_passes(input, entry, ctx, functions, order)
     })
 }
 
@@ -163,7 +168,10 @@ fn lower_then<R>(
 
     // A runner that replaces `main` doesn't get the init thunks `main` would
     // have carried, so they're lowered on their own and the runner calls them.
-    if entry.replaces_main() {
+    // A program with no `main` (a file of tests, checked by `rask check`)
+    // gets them the same way, so the ownership check still sees what each
+    // const reads.
+    if entry.replaces_main() || input.mono.entry.is_none() {
         match rask_mir::lower::MirLowerer::lower_const_init_thunks(&all_mono_decls, &ctx) {
             Ok(thunks) => functions.extend(thunks),
             Err(e) => errors.push(format!("MIR lowering const initializers: {}", e)),
@@ -485,7 +493,7 @@ pub fn reached_text(lowered: &Lowered, reached: &BTreeMap<String, Option<&MirFun
 
 /// The program functions `f` names: calls, addresses taken, closures and
 /// ensure hooks built, and the vtable methods of interface objects it boxes.
-pub(crate) fn referred_to(f: &MirFunction, input: &BackEnd) -> Vec<FuncId> {
+fn referred_to(f: &MirFunction, input: &BackEnd) -> Vec<FuncId> {
     use rask_mir::{MirRValue, MirStmtKind};
     let mut out = Vec::new();
     let mut vtables_by_name: Option<HashMap<&str, &rask_mono::VTable>> = None;
