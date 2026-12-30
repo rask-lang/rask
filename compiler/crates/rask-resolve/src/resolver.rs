@@ -175,7 +175,9 @@ pub struct Resolver {
     reported_missing_imports: HashSet<String>,
     lazy_imports: HashMap<String, Vec<String>>,
     /// Maps struct/enum base names to their type params (for extend blocks)
-    type_param_map: HashMap<String, Vec<TypeParam>>,
+    /// Each struct's and enum's type parameters, by its symbol, for the
+    /// `extend` blocks written on it.
+    type_param_map: HashMap<SymbolId, Vec<TypeParam>>,
     /// Each `extend` block's type parameters, by the block's declaration id
     /// (`header_params`).
     extend_header_params: HashMap<NodeId, Vec<String>>,
@@ -1813,7 +1815,7 @@ impl Resolver {
 
         // Store type params for extend block resolution
         if !struct_decl.type_params.is_empty() {
-            self.type_param_map.insert(base, struct_decl.type_params.clone());
+            self.type_param_map.insert(sym_id, struct_decl.type_params.clone());
         }
 
         let mut field_syms = Vec::new();
@@ -1894,7 +1896,7 @@ impl Resolver {
 
         // Store type params for extend block resolution
         if !enum_decl.type_params.is_empty() {
-            self.type_param_map.insert(base, enum_decl.type_params.clone());
+            self.type_param_map.insert(sym_id, enum_decl.type_params.clone());
         }
 
         let mut variant_syms = Vec::new();
@@ -2834,16 +2836,12 @@ impl Resolver {
 
     fn resolve_impl(&mut self, id: NodeId, impl_decl: &ImplDecl) {
         // Look up type params from the target type's declaration
-        let base = impl_decl.target_ty.name().unwrap_or_default();
         // The declaration's parameters under the names the header gives them:
         // in `extend Buf<M>`, `Buf<comptime N: usize>`'s length is `M`, and
         // `extend Buf<3>` names none.
         let args = impl_decl.target_ty.args();
         let outer_params: Vec<_> = self
-            .type_param_map
-            .get(&base)
-            .cloned()
-            .unwrap_or_default()
+            .extended_type_params(impl_decl)
             .into_iter()
             .enumerate()
             .filter_map(|(pos, mut tp)| {
@@ -3221,13 +3219,25 @@ impl Resolver {
     /// position is that parameter, whatever else it could name. A header with
     /// no arguments (`extend Wrapper`) keeps the declaration's names. Each
     /// `where` bound names one too.
+    /// The type parameters of the declaration an `extend` block's header
+    /// names, found the way the header's name is read where it is written.
+    /// By name, a program's `struct Shared` with no parameters read the
+    /// stdlib `Shared<T, S>`'s, and its `extend Shared { func clone }` was
+    /// filed for a `Shared<T, S>` the struct isn't.
+    fn extended_type_params(&self, i: &ImplDecl) -> Vec<TypeParam> {
+        let sym = match &i.target_ty {
+            TypeExpr::Named { path, .. } => match path.as_slice() {
+                [name] => self.scopes.lookup(name),
+                [module, name] => self.module_type(module, name),
+                _ => None,
+            },
+            _ => None,
+        };
+        sym.and_then(|s| self.type_param_map.get(&s)).cloned().unwrap_or_default()
+    }
+
     fn header_params(&self, i: &ImplDecl) -> Vec<String> {
-        let base = i.target_ty.name().unwrap_or_default();
-        let declared: Vec<String> = self
-            .type_param_map
-            .get(&base)
-            .map(|ps| ps.iter().map(|p| p.name.clone()).collect())
-            .unwrap_or_default();
+        let declared: Vec<String> = self.extended_type_params(i).into_iter().map(|p| p.name).collect();
         let args = i.target_ty.args();
         let mut out: Vec<String> = if args.is_empty() { declared.clone() } else { Vec::new() };
         let mut add = |name: &str| {

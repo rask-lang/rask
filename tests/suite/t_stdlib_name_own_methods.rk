@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program type that reuses a stdlib type's name keeps its own methods and
+// fields.
+//
+// A struct's own methods and fields are read before the struct is in the
+// table. `-> Shared` in a method written inside `struct Shared` found the
+// stdlib's `Shared`, and was never read again, so `Shared.new(40).v` said
+// "no field v". An `extend Shared` block took the stdlib `Shared<T, S>`'s
+// type parameters, which filed `clone` for a type the struct isn't: the
+// call copied fields instead of running it.
+
+struct Holder {
+    d: Duration
+}
+
+struct Duration {
+    n: i64
+}
+
+struct Shared {
+    v: i64
+
+    func new(v: i64) -> Shared {
+        return Shared(v: v + 1000)
+    }
+}
+
+struct Atomic {
+    v: i64
+}
+
+extend Atomic {
+    func clone(self) -> Atomic {
+        return Atomic(v: self.v + 1)
+    }
+}
+
+extend Shared {
+    func clone(self) -> Shared {
+        return Shared(v: self.v + 1)
+    }
+}
+
+test "a method written in the body returns the program's type" {
+    let p = Shared.new(40)
+    assert p.v == 1040
+    let q: Shared = Shared.new(1)
+    assert q.v == 1001
+}
+
+test "a field above the type's declaration names the program's type" {
+    let h = Holder(d: Duration(n: 7))
+    assert h.d.n == 7
+}
+
+test "a clone written in an extend block runs" {
+    let a = Atomic(v: 1)
+    assert a.clone().v == 2
+    let s = Shared(v: 1)
+    assert s.clone().v == 2
+}
