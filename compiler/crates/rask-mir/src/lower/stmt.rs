@@ -1575,16 +1575,10 @@ impl<'a> MirLowerer<'a> {
                         // `grid[0][1] = 9`) is stored into at its own address.
                         // Reading it gives a copy, and the store landed in the
                         // copy, so `Blocks.push` in digest lost every byte.
-                        //
-                        // Through a box (`hb[0] = v`), the container is
-                        // the payload, as for `(*hb)[0] = v` (mem.heap/HP5).
-                        let addressed = if self.indexes_fixed_array(object) { self.place_addr(object)? } else { None };
+                        let addressed = if self.is_fixed_array(object) { self.place_addr(object)? } else { None };
                         let (obj_op, obj_ty) = match addressed {
-                            Some((op, ty)) => self.peel_heap_value(op, ty),
-                            None => {
-                                let (op, ty) = self.lower_expr(object)?;
-                                self.peel_heap_value(op, ty)
-                            }
+                            Some(found) => found,
+                            None => self.lower_expr(object)?,
                         };
                         let idx_op = self.lower_index_of(object, index)?;
 
@@ -1683,7 +1677,7 @@ impl<'a> MirLowerer<'a> {
                             // a map took the key's address as the index, and
                             // `m["a"] = 1` panicked with `index is
                             // 140728023345216 but length is 8`.
-                            if self.indexed_type_of(object).and_then(|t| self.ctx.lang_of(&t)) == Some(rask_types::LangItem::Map) {
+                            if self.is_map_expr(object) {
                                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                     dst: None,
                                     func: crate::runtime_ops::map_set(),
@@ -2637,10 +2631,9 @@ impl<'a> MirLowerer<'a> {
     /// Lower the index of `object[index]`: a position for a Vec, array or
     /// string (narrowed by `lower_position`), anything else (a Map key) as is.
     pub(crate) fn lower_index_of(&mut self, object: &Expr, index: &Expr) -> Result<MirOperand, LoweringError> {
-        let seen = self.indexed_type_of(object);
-        let by_position = self.indexes_fixed_array(object)
-            || seen.as_ref().and_then(|t| self.ctx.lang_of(t)) == Some(rask_types::LangItem::Vec)
-            || seen.as_ref().and_then(|t| super::MirContext::type_prefix(t, self.ctx.type_names)).is_some_and(|p| p.trim() == "string");
+        let by_position = self.is_fixed_array(object)
+            || self.lang_of_expr(object) == Some(rask_types::LangItem::Vec)
+            || self.type_base_of(object).as_deref() == Some("string");
         if by_position {
             self.lower_position(index)
         } else {

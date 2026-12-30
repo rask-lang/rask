@@ -1155,11 +1155,16 @@ impl<'a> MirContext<'a> {
     /// parameter order and as this instance reads them: `reflect.fields<T>()`
     /// in an instance at `T = Point` gives `[Point]`.
     pub fn call_types(&self, call: NodeId) -> Vec<Type> {
+        self.call_bindings(call).into_iter().map(|b| b.ty).collect()
+    }
+
+    /// The same, each with the callee's parameter it binds.
+    pub fn call_bindings(&self, call: NodeId) -> Vec<rask_types::TypeBinding> {
         let bindings = match &self.node_types.instance {
             Some((inst, _)) => inst.call_type_args(call),
             None => self.typed.and_then(|t| t.call_type_args.get(&call).cloned()),
         };
-        bindings.unwrap_or_default().into_iter().map(|b| b.ty).collect()
+        bindings.unwrap_or_default()
     }
 
     /// What a call written as `f(…)` runs, at this instance: a function by
@@ -3282,19 +3287,6 @@ impl<'a> MirLowerer<'a> {
     /// The lang item `expr`'s checked type is an instance of.
     pub(crate) fn lang_of_expr(&self, expr: &Expr) -> Option<rask_types::LangItem> {
         self.ctx.lang_of(&self.checked_type_of(expr)?)
-    }
-
-    /// The container `object[i]` indexes: `object`'s checked type with
-    /// every `Heap` taken off. `hb[0]` on a `Heap<[T; 2]>` indexes the
-    /// array in the block (mem.heap/HP5).
-    pub(crate) fn indexed_type_of(&self, object: &Expr) -> Option<Type> {
-        self.checked_type_of(object).map(|t| t.peel_heap().clone())
-    }
-
-    /// Whether `object[i]` indexes a fixed array or lane vector, seen
-    /// through any box (`indexed_type_of`).
-    pub(crate) fn indexes_fixed_array(&self, object: &Expr) -> bool {
-        matches!(self.indexed_type_of(object), Some(Type::Array { .. } | Type::SimdVector { .. }))
     }
 
     pub(crate) fn type_base_of(&self, expr: &Expr) -> Option<String> {

@@ -1633,9 +1633,11 @@ impl<'a> Frame<'a> {
                     MirOperand::Constant(MirConst::Int(i)) => u32::try_from(*i).ok().and_then(|i| i.checked_mul(*elem_size)),
                     _ => None,
                 };
+                // Through a `Heap` the elements are in its block, where a
+                // read of `hb[i]` placed them (#3143).
                 out.push(match at {
-                    Some(at) => self.written(*base, at, *elem_size),
-                    None => self.written(*base, 0, u32::MAX),
+                    Some(at) => self.pointee(*base, at, *elem_size),
+                    None => self.pointee(*base, 0, u32::MAX),
                 });
             }
             _ => {}

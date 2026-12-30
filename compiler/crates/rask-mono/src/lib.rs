@@ -1473,6 +1473,7 @@ mod tests {
             copied_clones: std::collections::HashSet::new(),
             copied_reads: std::collections::HashSet::new(),
             sequence_coercions: std::collections::HashMap::new(),
+            heap_index_derefs: std::collections::HashMap::new(),
             reads_as: Default::default(),
             filed_methods: Default::default(),
             wrapper_fns: Vec::new(),

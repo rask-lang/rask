@@ -1567,12 +1567,28 @@ impl<'a> MirLowerer<'a> {
         if func.name().is_some() && !self.holds_a_value(func) {
             return None;
         }
-        self.fn_type_sig(func.id)
+        self.fn_type_sig(func.id, None)
     }
 
     /// The signature the checker's function type at `node` spells out.
-    fn fn_type_sig(&self, node: rask_ast::NodeId) -> Option<super::FuncSig> {
-        let rask_types::Type::Fn { params, ret } = &*self.ctx.lookup_raw_type(node)? else {
+    ///
+    /// For a generic function named at a call, that type is the declaration's,
+    /// in the callee's own parameters; `call` puts in what the call binds them
+    /// to. Read as written, `inner<comptime M>` called from `fwd<comptime N>`
+    /// left `[i64; M]` with no length, and lowering panicked (#3026).
+    fn fn_type_sig(&self, node: rask_ast::NodeId, call: Option<rask_ast::NodeId>) -> Option<super::FuncSig> {
+        let found = self.ctx.lookup_raw_type(node)?;
+        let applied;
+        let ty = match call.map(|c| self.ctx.call_bindings(c)).filter(|b| !b.is_empty()) {
+            Some(bindings) => {
+                let map: std::collections::HashMap<String, rask_types::Type> =
+                    bindings.into_iter().map(|b| (b.param, b.ty)).collect();
+                applied = rask_check::substitute_type(&found, &map);
+                &applied
+            }
+            None => &*found,
+        };
+        let rask_types::Type::Fn { params, ret } = ty else {
             return None;
         };
         let mut scalar_mutate_params = Vec::with_capacity(params.len());
@@ -3670,7 +3686,7 @@ impl<'a> MirLowerer<'a> {
             let stand_in_sig: Option<super::FuncSig> = (self.ctx.stand_in
                 && func.name().is_some() && !self.holds_a_value(func)
                 && self.callee_sig(expr.id).is_none())
-            .then(|| self.fn_type_sig(func.id))
+            .then(|| self.fn_type_sig(func.id, Some(expr.id)))
             .flatten();
             // The builtin `drop` has no call target and no checked type, but
             // it is declared `drop(take ptr: Heap)`: `drop(*hh)` moves the
@@ -4847,6 +4863,13 @@ impl<'a> MirLowerer<'a> {
                 let (root, text) = self.held_place_text(object)?;
                 Some((root, format!("{text}{}", index_text(place))))
             }
+            // What a box holds is its holder's, and `hb[0]` reaches it
+            // through `*hb`: the element is `hb`'s (#3143).
+            ExprKind::Unary { op: UnaryOp::Deref, operand }
+                if self.ctx.lookup_raw_type(operand.id).is_some_and(|t| t.heap_payload().is_some()) =>
+            {
+                self.held_place_text(operand)
+            }
             _ => None,
         }
     }
@@ -5310,8 +5333,6 @@ impl<'a> MirLowerer<'a> {
                 return self.lower_view_index(object, index, &elem);
             }
             let (obj_op, obj_ty) = self.lower_expr(object)?;
-            // `hb[i]` on a `Heap<…>` indexes the payload (mem.heap/HP5).
-            let (obj_op, obj_ty) = self.peel_heap_value(obj_op, obj_ty);
             let idx_op = self.lower_index_of(object, index)?;
 
             // Fixed-size arrays and lane vectors (type.simd/LA1): direct
@@ -5338,16 +5359,15 @@ impl<'a> MirLowerer<'a> {
 
             // Vec/Map/etc: dispatch through runtime
             let result_ty = self.index_result_ty(expr, object);
-            let seen = self.indexed_type_of(object);
-            let type_prefix = seen.as_ref().and_then(|t| super::MirContext::type_prefix(t, self.ctx.type_names)).map(|p| p.trim().to_string());
-            let lang = seen.as_ref().and_then(|t| self.ctx.lang_of(t));
+            let type_prefix = self.type_base_of(object);
+            let lang = self.lang_of_expr(object);
 
             let func = match type_prefix.as_deref() {
                 _ if lang == Some(rask_types::LangItem::Map) => crate::runtime_ops::map_index(),
                 _ if lang == Some(rask_types::LangItem::Vec) => crate::runtime_ops::vec_index(),
                 // One byte read out of the text; nothing is kept.
                 Some("string") => FunctionRef::borrowing("rask_string_index"),
-                Some(_) => match seen.as_ref().and_then(|t| self.ctx.method_on(t, "index")) {
+                Some(_) => match self.checked_type_of(object).and_then(|t| self.ctx.method_on(&t, "index")) {
                     Some(callee) => self.ctx.call_ref(callee),
                     None => {
                         return Err(LoweringError::InvalidConstruct(

@@ -1687,6 +1687,7 @@ impl TypeChecker {
     #[inline(never)]
     fn infer_index_expr(&mut self, expr: &Expr) -> Type {
         let ExprKind::Index { object, index } = &expr.kind else { unreachable!("dispatched on this variant") };
+        self.index_objects.push((expr.id, object.id));
         let ty = {
             let raw_obj_ty = self.infer_expr(object);
             let idx_ty = self.infer_expr(index);
@@ -3940,6 +3941,28 @@ impl TypeChecker {
             "char" => Type::Char,
             _ => return None,
         })
+    }
+
+    /// The index expressions whose container sits in a box, with the
+    /// derefs each object gets, innermost first (`TypedProgram::
+    /// heap_index_derefs`). Each deref's type, the box's payload, goes
+    /// into `node_types`.
+    pub(super) fn heap_index_derefs(&mut self, node_types: &mut std::collections::HashMap<NodeId, Type>) -> std::collections::HashMap<NodeId, Vec<NodeId>> {
+        let mut out = std::collections::HashMap::new();
+        for (index, object) in std::mem::take(&mut self.index_objects) {
+            let Some(mut ty) = node_types.get(&object).cloned() else { continue };
+            let mut derefs = Vec::new();
+            while let Some(payload) = ty.heap_payload().cloned() {
+                let id = self.derived_id();
+                node_types.insert(id, payload.clone());
+                derefs.push(id);
+                ty = payload;
+            }
+            if !derefs.is_empty() {
+                out.insert(index, derefs);
+            }
+        }
+        out
     }
 
     pub(super) fn index_result_type(&self, obj_ty: &Type) -> Option<Type> {
