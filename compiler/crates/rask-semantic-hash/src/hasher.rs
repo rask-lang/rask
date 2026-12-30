@@ -163,6 +163,10 @@ impl Hasher {
                 self.feed_tag(13);
                 self.feed_type(inner);
             }
+            TypeExpr::ArrayView(elem) => {
+                self.feed_tag(19);
+                self.feed_type(elem);
+            }
         }
     }
 

@@ -145,18 +145,15 @@ func collision_system(deleting state: GameState) {
             continue
         }
 
-        // A shot is spent on the enemy it hits. Workaround (#2730): deleting
-        // `other` then `enemy` is refused, since the checker can't tell them
-        // apart, so both go through a vector the rack keeps up to date.
+        // A shot is spent on the enemy it hits, and the enemy may die too.
+        // `other` and `enemy` might name one node as far as the checker
+        // knows, so both go in one `delete_all`.
         enemy.health.current -= 25
-        mut gone: Vec<Link<Entity>> = Vec.new()
-        gone.push(other)
         if enemy.health.current <= 0 {
-            gone.push(enemy)
             state.score += 100
-        }
-        for g in gone {
-            state.entities.delete(g)
+            state.entities.delete_all([other, enemy])
+        } else {
+            state.entities.delete(other)
         }
     }
 }

@@ -22,7 +22,7 @@ struct hex { }
 
 extend hex {
     /// Two digits per byte, lowercase unless `upper`.
-    public func encode(data: Vec<u8>, upper: bool = false) -> string {
+    public func encode(data: [u8], upper: bool = false) -> string {
         let digits = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" }
         mut out = StringBuilder.with_capacity(data.len() * 2)
         for b in data {

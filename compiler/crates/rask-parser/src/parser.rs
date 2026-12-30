@@ -1604,22 +1604,18 @@ impl Parser {
             let lbracket_span = self.current().span;
             self.advance();
 
-            // `[]T` used to mean a borrowed run of elements. There is no slice
-            // type: a run of elements is a `Vec<T>`, part of one is a sequence
-            // over it, and only a string slices to another string.
+            // `[]T` is Go's spelling; Rask writes the element type inside.
             if self.check(&TokenKind::RBracket) {
-                let rbracket_span = self.current().span;
                 self.advance();
                 let elem_ty = self.parse_type_name()?;
                 let end = self.tokens[self.pos - 1].span.end;
-                let _ = rbracket_span;
                 return Err(ParseError {
                     span: Span::with_file(lbracket_span.start, end, lbracket_span.file_id),
                     message: format!("`[]{}` is not a type", elem_ty),
-                    hint: Some(format!("write `Vec<{}>`", elem_ty)),
+                    hint: Some(format!("write `[{}]`", elem_ty)),
                     why: Some(
-                        "there is no slice type — a run of elements is a `Vec<T>`, and part of \
-                         one is `v.skip(a).take(n)`"
+                        "an array whose length is known at run time is `[T]`, the element type \
+                         inside the brackets (type.arrays/AR1)"
                             .to_string(),
                     ),
                 });
@@ -1637,6 +1633,11 @@ impl Parser {
             }
 
             let elem_ty = self.parse_type_name()?;
+            // `[T]`: a run of elements with its length known at run time
+            // (type.arrays/AR1).
+            if self.match_token(&TokenKind::RBracket) {
+                return Ok(TypeExpr::ArrayView(Box::new(elem_ty)));
+            }
             self.expect(&TokenKind::Semi)?;
             let size = match self.current_kind().clone() {
                 TokenKind::Int(n, _) => {

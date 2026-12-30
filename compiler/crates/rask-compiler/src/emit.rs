@@ -1298,7 +1298,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::PointedAtGiven { given, freed, holder, at } => (K::PointedAtGiven { given, freed, holder }, at),
                 Finding::PointedAtChanged { changed, holder, in_body, at } => (K::PointedAtChanged { changed, holder, in_body }, at),
-                Finding::OutlivesLimit { value, limit, into, caller, link, carried, at } => {
+                Finding::OutlivesLimit { value, limit, limiter, into, caller, task, link, carried, at } => {
                     let kind = if link {
                         K::LinkOutlivesRack {
                             link: value.unwrap_or_else(|| limit.clone()),
@@ -1314,10 +1314,12 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             name: into.clone().or(value).unwrap_or_else(|| "<closure>".to_string()),
                             points_at: Some(limit),
                             via: match (&into, caller) {
+                                _ if task => rask_mir::check::error::ClosureEscape::Task,
                                 (None, _) => rask_mir::check::error::ClosureEscape::Return,
                                 (Some(_), true) => rask_mir::check::error::ClosureEscape::Caller,
                                 (Some(_), false) => rask_mir::check::error::ClosureEscape::Block,
                             },
+                            limiter,
                         }
                     };
                     (kind, at)
@@ -1435,7 +1437,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::SharedGraphWrite { what, freed, at } => (K::SharedGraphWrite { what, freed }, at),
                 Finding::StagedFnHoldsLink { at } => (K::StagedFnHoldsLink, at),
-                Finding::PointerDangles { name, pointee, loss, lost_at, at } => {
+                Finding::PointerDangles { name, pointee, loss, lost_at, view, at } => {
                     use rask_mir::check::PointerLoss as L;
                     let loss = match loss {
                         L::Resized { operation, via } => {
@@ -1444,23 +1446,25 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         L::Moved => rask_mir::check::error::PointerLoss::Moved,
                         L::Replaced => rask_mir::check::error::PointerLoss::Replaced,
                         L::OutOfScope => rask_mir::check::error::PointerLoss::OutOfScope,
+                        L::Written => rask_mir::check::error::PointerLoss::Written,
                     };
-                    (K::PointerDangles { name, pointee, loss, lost_at }, at)
+                    (K::PointerDangles { name, pointee, loss, lost_at, view }, at)
                 }
-                Finding::PointerEscapes { pointee, into, at } => {
+                Finding::PointerEscapes { pointee, into, view, at } => {
                     use rask_mir::check::PointerSink as S;
                     let into = match into {
                         S::Return => rask_mir::check::error::PointerSink::Return,
                         S::Place(p) => rask_mir::check::error::PointerSink::Place(p),
                         S::Task(t) => rask_mir::check::error::PointerSink::Task(t),
+                        S::Sent => rask_mir::check::error::PointerSink::Sent,
                     };
-                    (K::PointerEscapes { pointee, into }, at)
+                    (K::PointerEscapes { pointee, into, view }, at)
                 }
-                Finding::LinkDeleted { name, used, deleted_at, maybe, how, reader } => {
+                Finding::LinkDeleted { name, used, deleted_at, maybe, how, reader, why } => {
                     use rask_mir::check::{error::MoveReason, LinkLoss};
                     let reason = match how {
                         LinkLoss::Deleted => MoveReason::LinkDeleted,
-                        LinkLoss::Revoked => MoveReason::LinkRevoked,
+                        LinkLoss::Revoked => MoveReason::LinkRevoked(why),
                         LinkLoss::RackLeft => MoveReason::LinkRackLeft,
                         LinkLoss::RackFreed => MoveReason::LinkRackFreed,
                         LinkLoss::RackOutOfScope => MoveReason::LinkRackOutOfScope,
@@ -1519,6 +1523,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::PointerWriteUnderView { pointee, holder_span, in_loop }, at)
                 }
                 Finding::InitOverLive { pointee, at } => (K::InitOverLive { pointee }, at),
+                Finding::ArgReadsWritten { written, reader, closure, at } => {
+                    (K::ArgReadsWritten { written, reader, closure }, at)
+                }
                 Finding::ArgsAtOnce { what, at } => (K::ParallelArgsConflict { what, other_span: at }, at),
                 Finding::TaskWriteLost { name, at, spawn_at } => (K::TaskWriteLost { name, spawn_span: spawn_at }, at),
                 Finding::TaskCarriesLoan { name, at, lender, .. } => (K::TaskCapturesBorrow { name, lender }, at),
@@ -1635,7 +1642,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
             // element, and saying so again for the `clone` inside it adds
             // nothing.
             let mut copy_reported = false;
-            blame_instance(j, &mut path, &findings, &functions, &made_inside, &calls, &mut |chain, blamed, inst| {
+            blame_instance(j, &mut path, false, &findings, &functions, &made_inside, &calls, &mut |chain, blamed, inst| {
                 use rask_mir::check::Finding;
                 use rask_mir::check::error::OwnershipErrorKind as K;
                 let kind = match blamed {
@@ -1787,6 +1794,7 @@ fn moved_by_instance(finding: &rask_mir::check::Finding) -> bool {
 fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
     j: usize,
     path: &mut Vec<usize>,
+    losses_named: bool,
     findings: &'f [Vec<rask_mir::check::Finding>],
     functions: &'f [rask_mir::MirFunction],
     made_inside: &HashMap<usize, Vec<usize>>,
@@ -1808,8 +1816,10 @@ fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
             report(chain(path), Blamed::Finding(f), inst);
         }
     }
-    for loss in &inst.element_losses {
-        report(chain(path), Blamed::Element(loss), inst);
+    if !losses_named {
+        for loss in &inst.element_losses {
+            report(chain(path), Blamed::Element(loss), inst);
+        }
     }
     for take in &inst.plain_takes {
         report(chain(path), Blamed::Take(take), inst);
@@ -1820,12 +1830,15 @@ fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
     for c in &inst.handle_copies {
         report(chain(path), Blamed::Copy(c), inst);
     }
-    for (k, _) in calls(j) {
+    // A call this body already loses elements at is that one mistake: the
+    // losses inside the callee (`delete_all`'s own `delete`) say it again.
+    for (k, at) in calls(j) {
         if path.contains(&k) {
             continue;
         }
+        let named = losses_named || inst.element_losses.iter().any(|l| l.at == at);
         path.push(k);
-        blame_instance(k, path, findings, functions, made_inside, calls, report);
+        blame_instance(k, path, named, findings, functions, made_inside, calls, report);
         path.pop();
     }
 }
