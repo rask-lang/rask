@@ -72,7 +72,8 @@ fn literal_calls(typed: &TypedProgram) -> HashMap<rask_ast::NodeId, rask_comptim
         .literal_conversions
         .iter()
         .filter_map(|(&node, conv)| {
-            let owner = typed.types.get(conv.ty)?.name().to_string();
+            typed.types.get(conv.ty)?;
+            let owner = typed.types.type_name(conv.ty);
             let arg = match conv.value {
                 rask_check::LiteralValue::Int(n) => ComptimeValue::I64(n),
                 rask_check::LiteralValue::Float(x) => ComptimeValue::F64(x),
@@ -200,7 +201,7 @@ impl Fold<'_, '_> {
     /// literal's node like any other compile-time value.
     fn fold_literal(&mut self, node: rask_ast::NodeId, conv: &rask_check::LiteralConversion) {
         let rask_check::LiteralConversion { ty, value, method, span } = conv;
-        let Some(owner) = self.typed.types.get(*ty).map(|d| d.name().to_string()) else { return };
+        let Some(owner) = self.typed.types.get(*ty).map(|_| self.typed.types.type_name(*ty)) else { return };
         self.interp.reset_branch_count();
         self.interp.set_quota(DEFAULT_BRANCH_QUOTA);
         let Some(built) = self.interp.eval_literal_call(node) else { return };
