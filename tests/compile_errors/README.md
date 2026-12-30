@@ -225,6 +225,7 @@ go down.
 | [argument_changed_later.rk](argument_changed_later.rk) | A later argument changing a place an earlier argument already lent to the call (E0869, #1534). Arguments are lent in the order written, so the two backends used to disagree about which value the earlier argument saw |
 | [error_mismatch.rk](error_mismatch.rk) | Incompatible error types with `try` |
 | [try_shape_rule.rk](try_shape_rule.rk) | Bare `try` whose other branch doesn't fit the return (ER47, E0399/E0400) — an absence in a `T or E` function, an error in a `T?` function (#598) |
+| [error_return_beside_none.rk](error_return_beside_none.rk) | `return Bad(n: n)` in a function with no `->` that also returns `none`, which makes it `T?`: a mismatch (E0308), not a complaint about a `try` that isn't there |
 | [error_interface_variants.rk](error_interface_variants.rk) | Picking a variant off `Error` (E0863, #1095) — it's the interface every error implements, not an enum, so `Error.NotFound` names nothing. Both a plausible spelling and an invented one, since neither used to be caught |
 | [error_side_needs_message.rk](error_side_needs_message.rk) | An error side with no `message()`: `T or string` on a generic function as well as `i64 or string` (ER4, E0344, #1767) |
 | [ambiguous_error_wrap.rk](ambiguous_error_wrap.rk) | Two variants of the error enum wrap the same error (ER31a, E0359) — `try` asks which instead of picking |

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: an error value returned from a function that `none` makes `T?`
+// Rejects: `return Bad(n: n)` in a function with no `->` that also returns `none`
+//
+// With no `->`, a `return none` makes the function `T?`, and a `T?` has no
+// error side to hold `Bad` (ER47). The return is a plain mismatch. It used
+// to say a `try` would propagate an error, pointing at a line with no `try`.
+
+struct Bad { n: i64 }
+extend Bad { func message(self) -> string { return "bad {self.n}" } }
+
+func f(n: i64) {
+    // ERROR: an error value can't be returned as `i64?` [E0308]
+    if n < 0 { return Bad(n: n) }
+    if n == 0 { return none }
+    return n
+}
+
+func main() {
+    println(f(3) ?? -1)
+}

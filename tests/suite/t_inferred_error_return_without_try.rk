@@ -6,6 +6,13 @@
 // `return Bad(n: n)` was a mismatch, or the other way round (#2912). The
 // returns are now held until the body is checked, so their order doesn't
 // matter.
+//
+// It takes a success beside the error: another value, a bare `return`, or
+// the end of the body (`void or E`). A function whose returns are all one
+// error type returns it bare. Every enum has `message()` (ER6), so
+// `return Color.Red` counts as an error, and an error helper such as
+// `not_found(k)` builds one for its callers. Made a union, nothing filled
+// their success side and every caller broke.
 
 struct Bad { n: i64 }
 extend Bad { func message(self) -> string { return "bad {self.n}" } }
@@ -43,6 +50,32 @@ func countdown(n: i64) {
 func fact(n: i64) {
     if n <= 1 { return 1 }
     return n * fact(n - 1)
+}
+
+enum Color { Red, Green }
+
+func pick(b: bool) {
+    if b { return Color.Red }
+    return Color.Green
+}
+
+func not_found(k: string) {
+    return Bad(n: k.len().to<i64>()!)
+}
+
+func lookup(k: string) -> i64 or Bad {
+    if k == "a" { return 1 }
+    return not_found(k)
+}
+
+func validate(n: i64) {
+    if n < 0 { return Bad(n: n) }
+    println("ok {n}")
+}
+
+func validate_bare(n: i64) {
+    if n < 0 { return Bad(n: n) }
+    return
 }
 
 func maybe(n: i64) {
@@ -83,4 +116,32 @@ test "no error returned stays a plain value" {
 test "none and a value stay an optional" {
     assert (maybe(4) ?? -1) == 4
     assert (maybe(-4) ?? -1) == -1
+}
+
+test "returns that are all one enum keep the enum" {
+    assert pick(true) == Color.Red
+    assert pick(false) == Color.Green
+}
+
+test "a helper that builds an error returns it bare" {
+    let e = not_found("zz")
+    assert e.n == 2
+    assert (lookup("a") catch e => -1) == 1
+    assert (lookup("abc") catch e => -e.n) == -3
+    mut errs: Vec<Bad> = Vec.new()
+    errs.push(not_found("z"))
+    assert errs[0].n == 1
+}
+
+test "an error beside the end of the body is void or E" {
+    try validate(3)
+    let r = validate(-3)
+    if r is Bad as e {
+        assert e.n == -3
+    } else {
+        assert false, "expected Bad"
+    }
+    try validate_bare(3)
+    let r2 = validate_bare(-1)
+    assert r2 is Bad
 }

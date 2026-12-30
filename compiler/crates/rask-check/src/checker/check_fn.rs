@@ -394,18 +394,41 @@ impl TypeChecker {
         }
 
         // GC7: with the whole return open, the returns were held back. An
-        // error-typed one (`return Bad(n: n)`, not `none`, which makes a
-        // `T?` below) makes the function `T or E`: the success side from the
-        // other returns, the error side collected like a `try`'s. Then each
-        // return is coerced as it would have been, in order (#2912).
+        // error-typed one (`return Bad(n: n)`) beside a success makes the
+        // function `T or E`: the success side from the other returns, the
+        // error side collected like a `try`'s. Then each return is coerced
+        // as it would have been, in order (#2912).
+        //
+        // A success is a return of anything else, a bare `return`, or the
+        // end of the body (`void or E`). `none` is neither: it makes a `T?`
+        // below. A recursive `return f(n - 1)` is the function's own open
+        // type and says nothing. With no success at all the function returns
+        // the error type bare: every enum has `message()` (ER6), so
+        // `return Color.Red` is error-typed, and `func not_found(k) { return
+        // NotFound(key: k) }` builds an error for its callers to use. Made a
+        // union, their success side was never filled and every caller broke.
+        let mut error_return_spans = Vec::new();
         if let Some(held) = self.held_returns.take() {
             let ret = self.current_return_type.clone().expect("set above");
-            let returns_an_error = held.iter().any(|(ty, _, _)| {
-                let ty = self.resolve_named(&self.ctx.apply(ty));
-                ty != Type::None && self.is_error_typed(&ty)
-            });
-            if returns_an_error && matches!(self.ctx.apply(&ret), Type::Var(_)) {
-                let shape = Type::Result { ok: Box::new(self.ctx.fresh_var()), err: Box::new(self.ctx.fresh_var()) };
+            let own = self.ctx.apply(&ret);
+            let mut returns_an_error = false;
+            let mut returns_a_success = false;
+            for (ty, _, span) in &held {
+                let ty = self.ctx.apply(ty);
+                if ty == own || ty == Type::None {
+                    continue;
+                }
+                if self.is_error_typed(&self.resolve_named(&ty)) {
+                    returns_an_error = true;
+                    error_return_spans.push(*span);
+                } else {
+                    returns_a_success = true;
+                }
+            }
+            let falls_off = !self.has_explicit_return(&f.body);
+            if returns_an_error && (returns_a_success || falls_off) && matches!(own, Type::Var(_)) {
+                let ok = if returns_a_success { self.ctx.fresh_var() } else { Type::Unit };
+                let shape = Type::Result { ok: Box::new(ok), err: Box::new(self.ctx.fresh_var()) };
                 let _ = self.unify(&shape, &ret, f.span);
             }
             for (ty, node, span) in held {
@@ -474,7 +497,16 @@ impl TypeChecker {
                     };
                     let return_ty = Type::option(ok.clone());
                     for (ty, span) in failures {
-                        if whole_return_at(span) {
+                        // `return Bad(n: n)` beside a `none`: no `try` to
+                        // blame, just a value the `T?` can't hold.
+                        if error_return_spans.contains(&span) {
+                            self.errors.push(TypeError::Mismatch {
+                                expected: return_ty.clone(),
+                                found: self.ctx.apply(&ty),
+                                span,
+                                convert: Default::default(),
+                            });
+                        } else if whole_return_at(span) {
                             self.errors.push(TypeError::Mismatch {
                                 expected: return_ty.clone(),
                                 found: Type::Result { ok: Box::new(ok.clone()), err: Box::new(self.ctx.apply(&ty)) },
