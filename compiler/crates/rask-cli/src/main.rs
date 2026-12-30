@@ -235,7 +235,7 @@ pub(crate) fn run_check(
 pub(crate) fn check_with_sources(
     path: &str,
 ) -> (rask_compiler::PipelineOutput<rask_compiler::CheckResult>, Vec<(std::path::PathBuf, String)>) {
-    let config = compiler_config(rask_compiler::CfgConfig::from_host("debug", vec![]));
+    let config = compiler_config(rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]));
     let output = rask_compiler::check_file(path, &config);
 
     let source_files: Vec<(std::path::PathBuf, String)> = if !output.source_files.is_empty() {
@@ -420,7 +420,6 @@ fn main() {
                 help::print_run_help();
                 return;
             }
-            let release = cmd_args.contains(&"--release");
             let verbose = cmd_args.contains(&"--verbose") || cmd_args.contains(&"-v");
             let link_libs = extract_repeated_flag(&cmd_args, "--link-lib");
             let link_objs = extract_repeated_flag(&cmd_args, "--link-obj");
@@ -439,18 +438,16 @@ fn main() {
             if interp {
                 let mut program_args: Vec<String> = vec![file.to_string()];
                 program_args.extend(prog_args.iter().map(|s| s.to_string()));
-                commands::codegen::cmd_run_interp(file, program_args, format);
-            } else if Path::new(file).is_dir() {
-                let profile = if release {
-                    "release".to_string()
-                } else if let Some(p) = extract_flag_value(&cmd_args, "--profile") {
-                    p
+                let profile = if Path::new(file).is_dir() {
+                    commands::build::resolve_profile(Path::new(file), &requested_profile(&cmd_args))
                 } else {
-                    "debug".to_string()
+                    single_file_profile(&cmd_args)
                 };
+                commands::codegen::cmd_run_interp(file, program_args, format, &profile);
+            } else if Path::new(file).is_dir() {
                 let target = extract_flag_value(&cmd_args, "--target");
                 let opts = commands::build::BuildOptions {
-                    profile,
+                    profile: requested_profile(&cmd_args),
                     verbose,
                     target,
                     no_cache: false,
@@ -461,7 +458,7 @@ fn main() {
                 commands::run::cmd_run_project(file, run_args, opts);
             } else {
                 let native_args: Vec<String> = prog_args.iter().map(|s| s.to_string()).collect();
-                commands::run::cmd_run_native(file, native_args, format, &link_opts, release);
+                commands::run::cmd_run_native(file, native_args, format, &link_opts, &single_file_profile(&cmd_args));
             }
         }
         "compile" => {
@@ -474,7 +471,7 @@ fn main() {
                 eprintln!("{}: {} {} {}", "Usage".yellow(), output::command("rask"), output::command("compile"), output::arg("<file.rk>"));
                 process::exit(1);
             }
-            let release = cmd_args.contains(&"--release");
+            let profile = single_file_profile(&cmd_args);
             let output_path = extract_flag_value(&cmd_args, "-o");
             let target = extract_flag_value(&cmd_args, "--target");
             let link_libs = extract_repeated_flag(&cmd_args, "--link-lib");
@@ -490,9 +487,9 @@ fn main() {
                 }
             };
             if dump_mir {
-                commands::codegen::cmd_dump_mir(file, format, release, target.as_deref());
+                commands::codegen::cmd_dump_mir(file, format, &profile, target.as_deref());
             } else {
-                commands::codegen::cmd_compile(file, output_path.as_deref(), format, false, &link_opts, release, target.as_deref());
+                commands::codegen::cmd_compile(file, output_path.as_deref(), format, false, &link_opts, &profile, target.as_deref());
             }
         }
         "test" => {
@@ -766,15 +763,8 @@ fn main() {
                 help::print_build_help();
                 return;
             }
-            let release = cmd_args.contains(&"--release");
             let verbose = cmd_args.contains(&"--verbose") || cmd_args.contains(&"-v");
-            let profile = if release {
-                "release".to_string()
-            } else if let Some(p) = extract_flag_value(&cmd_args, "--profile") {
-                p
-            } else {
-                "debug".to_string()
-            };
+            let profile = requested_profile(&cmd_args);
             let target = extract_flag_value(&cmd_args, "--target");
             let no_cache = cmd_args.contains(&"--no-cache");
             let force = cmd_args.contains(&"--force");
@@ -1153,6 +1143,35 @@ fn extract_filter(args: &[&str]) -> Option<String> {
     } else {
         None
     }
+}
+
+/// The profile `--release` or `--profile <name>` asks for; `debug` without
+/// either.
+fn requested_profile(args: &[&str]) -> String {
+    let named = extract_flag_value(args, "--profile");
+    match (args.contains(&"--release"), named) {
+        (true, Some(name)) if name != "release" => {
+            eprintln!("{}: `--release` and `--profile {}` ask for different profiles; pass one", output::error_label(), name);
+            process::exit(1);
+        }
+        (true, _) => "release".to_string(),
+        (false, Some(name)) => name,
+        (false, None) => "debug".to_string(),
+    }
+}
+
+/// The profile for a single file. A file has no manifest to declare one, so
+/// only the built-ins exist (`struct.build/PR4`).
+fn single_file_profile(args: &[&str]) -> rask_ast::Profile {
+    let name = requested_profile(args);
+    rask_ast::Profile::resolve(&name, &[]).unwrap_or_else(|_| {
+        eprintln!(
+            "{}: no profile `{}` for a single file; a file has only `debug` and `release`",
+            output::error_label(), name
+        );
+        eprintln!("{}: a profile from `[profiles]` needs the package: pass its directory", "hint".cyan());
+        process::exit(1);
+    })
 }
 
 fn extract_flag_value(args: &[&str], flag: &str) -> Option<String> {

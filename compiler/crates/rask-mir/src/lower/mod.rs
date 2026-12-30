@@ -2130,19 +2130,11 @@ impl<'a> MirContext<'a> {
             }
             return MirType::Container(kind);
         }
-        // A handle that frees itself, by its declaration's release.
+        // A handle that frees itself: by its declaration's release, or, for a
+        // `Shared` box, its strategy's. It is what an aggregate or a container
+        // holding one gives back when it goes (#1859).
         match ty {
-            Type::Named(id) | Type::Generic { base: id, .. } => self
-                .handle_releases
-                .get(id)
-                .and_then(|r| crate::ContainerKind::handle(r))
-                .map_or(mir, MirType::Container),
-            // A channel end or a `Shared` box has no declaration to find by
-            // id: the checker spells it. Its release is still declared (the
-            // end's `@handle(release: …)`, the box's strategy), and it is
-            // what an aggregate or a container holding one gives back when
-            // it goes (#1859).
-            Type::UnresolvedGeneric { .. } | Type::UnresolvedNamed(_) => {
+            Type::Named(_) | Type::Generic { .. } | Type::UnresolvedGeneric { .. } | Type::UnresolvedNamed(_) => {
                 rask_mono::drop_names::container_free_for(ty, self.type_names, &self.handle_releases)
                     .and_then(crate::ContainerKind::handle)
                     .map_or(mir, MirType::Container)
@@ -3482,7 +3474,8 @@ impl<'a> MirLowerer<'a> {
         // holds what its `Map` holds, and `self.counters.read().get(k)` asks
         // exactly that.
         if let Some((name, args)) = self.generic_head(ty) {
-            if matches!(name.as_str(), "Shared" | "Heap") {
+            let shared = matches!(ty, Type::Generic { base, .. } if self.ctx.handle_releases.is_shared(*base));
+            if shared || name == "Heap" {
                 let rask_types::GenericArg::Type(inner) = args.first()? else { return None };
                 return self.collection_elem_type(inner);
             }
@@ -8151,7 +8144,7 @@ impl std::fmt::Display for LoweringError {
                      machine word, and would silently corrupt an f64, a string or \
                      a struct.\n         \
                      A type annotation on the binding usually settles it \
-                     (`const xs: Vec<i64> = …`).\n         \
+                     (`let xs: Vec<i64> = …`).\n         \
                      Gave up in: {where_}"
                 )
             }

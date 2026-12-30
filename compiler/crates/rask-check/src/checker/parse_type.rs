@@ -261,15 +261,23 @@ fn resolve_named_expr(
 
     if !args.is_empty() {
         if let Some(expanded) = types.alias_at(&name, args) {
-            if let Some(alias) = types.aliases().get(&name) {
+            if let Some(alias) = types.alias(&name) {
                 types.note_written(at, WrittenType::Alias(alias.symbol));
             }
             return resolve_type_expr(&expanded, types);
         }
+        // `import sync.Shared as Sh`, then `Sh<i64>`: an import alias renames
+        // the declaration, so the arguments are the declaration's.
+        if let Some(TypeExpr::Declared { id, name: decl, args: none }) = types.alias(&name).map(|a| &a.target) {
+            if none.is_empty() && types.alias(&name).is_some_and(|a| a.params.is_empty()) {
+                let renamed = TypeExpr::Declared { id: *id, name: decl.clone(), args: args.to_vec() };
+                return resolve_type_expr(&renamed, types);
+            }
+        }
         // `Ints<string>` on a non-generic alias, or a miscount on a generic
         // one: the arguments went nowhere and the alias's own target stood
         // (#1726).
-        if let Some(alias) = types.aliases().get(&name) {
+        if let Some(alias) = types.alias(&name) {
             return Err(TypeError::TypeArgCount {
                 name,
                 params: alias.params.clone(),
@@ -310,7 +318,7 @@ fn resolve_named_expr(
     // where the name is the interface: a program's own `struct Error` is
     // that struct. After the type-parameter check on purpose: a `<Error>`
     // parameter is still the parameter.
-    let alias = types.aliases().get(&name).map(|a| a.symbol);
+    let alias = types.alias(&name).map(|a| a.symbol);
     if let Some(symbol) = alias {
         types.note_written(at, WrittenType::Alias(symbol));
     }
@@ -391,9 +399,10 @@ fn resolve_generic(
         // while `Shared<T>` carried no strategy, unify had nothing to compare
         // and a `Local` box flowed into a `Readers` annotation unchallenged —
         // then deadlocked at the first access (#960).
-        "Shared" if args.len() == 1 => {
+        _ if args.len() == 1 && names_shared(name, pinned, types) => {
+            let readers = types.stdlib_type("Readers").expect("stdlib/sync.rk declares `Readers`");
             let mut args = args;
-            args.push(GenericArg::Type(Box::new(Type::UnresolvedNamed("Readers".to_string()))));
+            args.push(GenericArg::Type(Box::new(Type::Named(readers))));
             Ok(generic_named(name, pinned, args, types))
         }
         // type.simd/T1: `Lanes<T, N>`, compiler-provided like `Heap`.
@@ -457,14 +466,15 @@ fn lanes(args: Vec<GenericArg>, types: &TypeTable) -> Result<Type, TypeError> {
 /// an interface (GT2 counts those, in bounds and headers), a name nothing
 /// declares.
 ///
-/// `Heap` and `Shared` are compiler-provided and have no declaration to read.
-/// `Shared`'s strategy is a defaulted parameter (conc.sync/SH2), the one
-/// type-side default there is.
+/// `Heap` is compiler-provided and has no declaration to read. `Shared`'s
+/// strategy is a defaulted parameter (conc.sync/SH2), the one type-side
+/// default there is.
 fn declared_params(name: &str, pinned: Option<TypeId>, types: &TypeTable) -> Option<(Vec<String>, usize)> {
-    match name {
-        "Heap" => return Some((vec!["T".to_string()], 1)),
-        "Shared" => return Some((vec!["T".to_string(), "S".to_string()], 1)),
-        _ => {}
+    if name == "Heap" {
+        return Some((vec!["T".to_string()], 1));
+    }
+    if names_shared(name, pinned, types) {
+        return Some((vec!["T".to_string(), "S".to_string()], 1));
     }
     let id = match pinned {
         Some(id) => id,
@@ -478,6 +488,12 @@ fn declared_params(name: &str, pinned: Option<TypeId>, types: &TypeTable) -> Opt
         }
         _ => None,
     }
+}
+
+/// Does this spelling name the stdlib's `Shared`? By the declaration it
+/// reaches: a program's own `struct Shared` takes no strategy (#2640).
+fn names_shared(name: &str, pinned: Option<TypeId>, types: &TypeTable) -> bool {
+    pinned.or_else(|| types.get_type_id(name)).is_some_and(|id| types.is_shared_id(id))
 }
 
 fn generic_named(name: &str, pinned: Option<TypeId>, args: Vec<GenericArg>, types: &TypeTable) -> Type {

@@ -662,8 +662,10 @@ fn add_claims_package(
 ) -> Option<ClaimsPackage> {
     let mut prepared = prepared;
     let root_id = prepared.root_id;
+    let claims_dir = prepared.registry.get(root_id).map(|p| p.root_dir.clone()).unwrap_or_default();
     let claims_id = match prepared.registry.add_source_package(
         &format!("{root_name}_claims"),
+        claims_dir,
         claim_sources
             .iter()
             .cloned()
@@ -700,7 +702,7 @@ fn add_claims_package(
         }
     }
     let all_decls: Vec<Decl> = prepared.registry.get(claims_id)?.all_decls().cloned().collect();
-    let cfg = rask_compiler::CfgConfig::from_host("debug", prepared.resolved_feature_names.clone());
+    let cfg = rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), prepared.resolved_feature_names.clone());
     Some(ClaimsPackage {
         ctx: rask_compiler::PackageContext { registry: prepared.registry, root_id: claims_id, project: root_id, all_decls },
         config: crate::compiler_config(cfg).with_claims(),
@@ -904,7 +906,7 @@ fn link_claims(
         entry,
         lowered,
         None,
-        rask_compiler::emit::BuildMode::Debug,
+        &rask_ast::Profile::debug(),
         &obj_path,
     );
     if !emitted.succeeded() {
@@ -924,7 +926,7 @@ fn link_claims(
         search_paths: link.search_paths.clone(),
         keeps_binary: false,
     };
-    let linked = super::link::link_executable_with(&obj_path, &bin_str, &link_opts, false, None);
+    let linked = super::link::link_executable_with(&obj_path, &bin_str, &link_opts, &rask_ast::Profile::debug(), None);
     let _ = std::fs::remove_file(&obj_path);
     if let Err(e) = linked {
         eprintln!("{}: link claims: {}", output::error_label(), e);

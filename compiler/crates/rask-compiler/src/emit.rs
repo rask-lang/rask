@@ -10,13 +10,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rask_ast::decl::{Decl, DeclKind};
-use rask_ast::Span;
+use rask_ast::{Profile, Span};
 use rask_diagnostics::{Diagnostic, Severity};
 use rask_mir::{FuncId, Folded, MirFunction, MirType};
 use rask_mono::MonoProgram;
 use rask_check::TypedProgram;
 
-pub use rask_codegen::BuildMode;
 
 /// Everything the back half reads. Nothing in it is changed.
 pub struct BackEnd<'a> {
@@ -309,11 +308,11 @@ pub fn emit(
     input: &BackEnd,
     entry: &Entry,
     target: Option<&str>,
-    build_mode: BuildMode,
+    profile: &Profile,
     obj_path: &str,
 ) -> Emitted {
     match lower(input, entry) {
-        Ok(lowered) => emit_lowered(input, entry, lowered, target, build_mode, obj_path),
+        Ok(lowered) => emit_lowered(input, entry, lowered, target, profile, obj_path),
         Err(errors) => Emitted { diagnostics: Vec::new(), errors },
     }
 }
@@ -324,12 +323,12 @@ pub fn emit_lowered(
     entry: &Entry,
     lowered: Lowered,
     target: Option<&str>,
-    build_mode: BuildMode,
+    profile: &Profile,
     obj_path: &str,
 ) -> Emitted {
     let mut diagnostics = Vec::new();
     let sink = Sink::Object { target, obj_path };
-    let errors = match emit_inner(input, entry, lowered, build_mode, sink, &mut diagnostics) {
+    let errors = match emit_inner(input, entry, lowered, profile, sink, &mut diagnostics) {
         Ok(()) => Vec::new(),
         Err(errors) => errors,
     };
@@ -512,7 +511,7 @@ pub struct Interp {
 pub fn emit_interp(
     input: &BackEnd,
     entry: &Entry,
-    build_mode: BuildMode,
+    profile: &Profile,
 ) -> (Option<Interp>, Emitted) {
     let lowered = match lower(input, entry) {
         Ok(lowered) => lowered,
@@ -520,7 +519,7 @@ pub fn emit_interp(
     };
     let mut diagnostics = Vec::new();
     let mut program = None;
-    let errors = match emit_inner(input, entry, lowered, build_mode, Sink::Interp(&mut program), &mut diagnostics) {
+    let errors = match emit_inner(input, entry, lowered, profile, Sink::Interp(&mut program), &mut diagnostics) {
         Ok(()) => Vec::new(),
         Err(errors) => errors,
     };
@@ -531,7 +530,7 @@ fn emit_inner(
     input: &BackEnd,
     entry: &Entry,
     lowered: Lowered,
-    build_mode: BuildMode,
+    profile: &Profile,
     sink: Sink,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), Vec<String>> {
@@ -546,9 +545,9 @@ fn emit_inner(
     }
 
     let mut codegen = match &sink {
-        Sink::Object { target: Some(t), .. } => rask_codegen::CodeGenerator::new_with_target(t, build_mode),
-        Sink::Object { target: None, .. } => rask_codegen::CodeGenerator::new(build_mode),
-        Sink::Interp(_) => rask_codegen::CodeGenerator::new_for_interp(build_mode),
+        Sink::Object { target: Some(t), .. } => rask_codegen::CodeGenerator::new_with_target(t, profile.clone()),
+        Sink::Object { target: None, .. } => rask_codegen::CodeGenerator::new(profile.clone()),
+        Sink::Interp(_) => rask_codegen::CodeGenerator::new_for_interp(profile.clone()),
     }
     .map_err(|e| vec![format!("codegen init: {}", e)])?;
     let fail = |e: rask_codegen::CodegenError| vec![e.to_string()];
@@ -1459,7 +1458,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::TaskBoundBoxed { interface, ty: var.ty, why }, at)
                 }
-                Finding::LinearBoxed { interface, ty, at } => (K::LinearBoxed { interface, ty }, at),
+                Finding::LinearBoxed { interface, ty, consumer, at } => (K::LinearBoxed { interface, ty, consumer }, at),
                 Finding::NodeWriteNeedsWritableRack { link, rack, lent_as, of_closure, at } => (K::NodeWriteNeedsWritableRack { link, rack, of_closure, lent_as }, at),
                 Finding::HeldNodeDeleted { collection, link, holder_span, in_loop, at } => {
                     (K::HeldNodeDeleted { collection, link, holder_span, in_loop }, at)

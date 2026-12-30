@@ -334,6 +334,27 @@ impl<'a> MirLowerer<'a> {
         self.signature(callee).map(|s| s.ret_ty.clone())
     }
 
+    /// The type of a call's result: the declared return, else what
+    /// `call_ret_ty` finds.
+    ///
+    /// A rack's node type is a type argument, and a signature written
+    /// `-> Rack<T>` can't name it, so the declared return says "a rack" without
+    /// saying of what. The checker's type for the call has `T` filled in.
+    /// Taken from the signature, `mut r = Rack.new<Node>()` made `r` a rack of
+    /// unknown nodes: `for n in r` had no element type (#2871), and a
+    /// `r.clear()` killed every link in the function, ones into other racks
+    /// included, since it couldn't say which rack's nodes went.
+    fn call_result_ty(&self, callee: &crate::Callee, node: rask_ast::NodeId) -> MirType {
+        let ty = self.sig_ret_ty(callee).unwrap_or_else(|| self.call_ret_ty(callee, node));
+        if ty != MirType::Container(crate::types::ContainerKind::Rack(None)) {
+            return ty;
+        }
+        match self.ctx.lookup_node_type(node) {
+            Some(checked @ MirType::Container(crate::types::ContainerKind::Rack(Some(_)))) => checked,
+            _ => ty,
+        }
+    }
+
     /// The return type of a call once the declared signatures have had their
     /// say — the stdlib's stub metadata, then the checker's own type for the
     /// call expression.
@@ -1048,13 +1069,17 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<(MirOperand, MirType), LoweringError> {
         let (vtable_name, concrete_type) = self.interface_vtable(concrete_mir_ty, concrete, boxed)?;
         let interface_name = boxed.interface.as_str();
-        // The box releases what it holds without calling anything on it, so
-        // a value that has to be consumed can't go in (type.interfaces/TR19).
-        // A lent box releases nothing.
-        if let Some(t) = concrete.filter(|t| owns_value && self.ctx.type_defs.is_linear_value(t)) {
+        // A plain box releases what it holds without calling anything on it,
+        // so a value that has to be consumed can't go in (type.interfaces/TR19).
+        // A lent box releases nothing, and the box of a `@resource` interface
+        // is consumed itself, by a `take self` method (TR20).
+        let consumed_box = self.ctx.type_defs.interface_of_symbol(interface_name)
+            .is_some_and(|id| self.ctx.type_defs.interface_is_resource(id));
+        if let Some(t) = concrete.filter(|t| owns_value && !consumed_box && self.ctx.type_defs.is_linear_value(t)) {
             let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
             let ty = self.ctx.type_defs.display_type_names(t).to_string();
-            self.builder.note_refused_box(interface, crate::BoxRefused::Linear(ty));
+            let consumer = self.ctx.interface_take_self.get(interface_name).and_then(|m| m.iter().min().cloned());
+            self.builder.note_refused_box(interface, crate::BoxRefused::Linear { ty, consumer });
         }
         let concrete_size = (rask_layout::size_of(concrete_mir_ty, self.ctx.target()) as i64) as u32;
         let concrete_align = rask_layout::align_of(concrete_mir_ty, self.ctx.target());
@@ -7715,7 +7740,7 @@ impl<'a> MirLowerer<'a> {
             let aliased = self
                 .ctx
                 .type_defs
-                .alias_target_name(name);
+                .alias_target_name_at(name, object.span);
             let name = match &aliased {
                 _ if declared || self.locals.contains_key(name) => name,
                 Some(target) => target.as_str(),
@@ -8027,9 +8052,7 @@ impl<'a> MirLowerer<'a> {
                                 }
                             };
 
-                            let ret_ty = self
-                                .sig_ret_ty(&callee)
-                                .unwrap_or_else(|| self.call_ret_ty(&callee, expr.id));
+                            let ret_ty = self.call_result_ty(&callee, expr.id);
                             // The runtime's constructor hands back the channel
                             // itself in one word; the pair is built from it below.
                             let channel_pair = matches!(callee.native(), Some("Channel_buffered" | "Channel_unbuffered"));
@@ -8446,7 +8469,7 @@ impl<'a> MirLowerer<'a> {
             // typed `h.join()` as an `i64` and the `!` after it segfaulted.
             None => {
                 let callee = callee_of(&qualified_name);
-                self.sig_ret_ty(&callee).unwrap_or_else(|| self.call_ret_ty(&callee, expr.id))
+                self.call_result_ty(&callee, expr.id)
             }
         };
 

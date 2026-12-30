@@ -503,7 +503,12 @@ pub(super) fn refused_boxes(frame: &Frame) -> Vec<Finding> {
         .iter()
         .map(|b| match &b.why {
             crate::BoxRefused::TaskBound(var) => Finding::TaskBoundBoxed { interface: b.interface.clone(), var: var.clone(), at: b.at },
-            crate::BoxRefused::Linear(ty) => Finding::LinearBoxed { interface: b.interface.clone(), ty: ty.clone(), at: b.at },
+            crate::BoxRefused::Linear { ty, consumer } => Finding::LinearBoxed {
+                interface: b.interface.clone(),
+                ty: ty.clone(),
+                consumer: consumer.clone(),
+                at: b.at,
+            },
         })
         .collect()
 }

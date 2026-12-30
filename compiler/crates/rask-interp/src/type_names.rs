@@ -32,7 +32,9 @@ pub fn name_types_apart(decls: &mut [Decl], typed: &TypedProgram) {
     let types = &typed.types;
     rename_types(decls, &types.shadowing_symbols(), typed);
     rewrite_decls(decls, &mut ModuleTypePatterns(types));
-    rewrite_decls(decls, &mut Aliases(types));
+    for decl in decls.iter_mut() {
+        rewrite_decl(decl, &mut Aliases(types, decl.span));
+    }
     rewrite_decls(decls, &mut AnySymbols(types));
 }
 
@@ -139,11 +141,12 @@ impl Rewrite for ModuleTypePatterns<'_> {
     }
 }
 
-struct Aliases<'a>(&'a TypeTable);
+/// A declaration's types, read in the package of the file it sits in.
+struct Aliases<'a>(&'a TypeTable, rask_ast::Span);
 
 impl Rewrite for Aliases<'_> {
     fn ty(&mut self, t: &mut TypeExpr) {
-        *t = self.0.expand_aliases(t);
+        *t = self.0.expand_aliases_at(t, self.1);
     }
 }
 

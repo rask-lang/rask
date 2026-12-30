@@ -3145,6 +3145,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("a duck interface matches by shape, so an external type could start or stop satisfying it without either author changing a line they'd notice — a break semver can't describe. Duck interfaces stay package-internal (DT1)")
             }
 
+            ResourceInterfaceWithoutTake { name, span } => {
+                Diagnostic::error(format!("`@resource interface {name}` has no `take self` method a box can call"))
+                    .with_code("E1025")
+                    .with_primary(*span, format!("an `any {name}` has to be consumed, and nothing here consumes it"))
+                    .with_fix(format!("declare the method that ends a value's life, e.g. `func close(take self) -> void or IoError`, or drop `@resource` if `any {name}` needn't be consumed"))
+                    .with_why("the box of a `@resource` interface is linear: it's consumed by calling one of the interface's `take self` methods through it. With none, every box would be an error the moment it was made. A method that mentions `Self` or has type parameters of its own can't be called through a box, so it doesn't count [type.interfaces/TR20]")
+            }
+
             // The fix used to name `string.concat(a, b)`, which has never
             // existed — following the message got you a second error, "no
             // method `concat` found for type `string`" (#900). Interpolation is
@@ -4181,8 +4189,8 @@ impl ToDiagnostic for crate::TypeError {
                 Diagnostic::error(format!("entry point `{}` {}", name, problem))
                     .with_code("E0942")
                     .with_primary(*span, "the program starts here")
-                    .with_help("an entry point is `func main()`, `func main() -> void or Error`, or `func main(args: Args)`")
-                    .with_why("the runtime calls the entry point with nothing but the command line, and does nothing with a value it returns other than an error [struct.targets]")
+                    .with_fix("take no parameters and read the command line with `os.args()`; return nothing or `void or Error`")
+                    .with_why("the runtime calls the entry point with nothing, and does nothing with a value it returns other than report an error [struct.targets/AR1]")
             }
             TupleArity { names, tuple, span } => {
                 // Element types may still be open; the count is what matters.
