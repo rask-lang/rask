@@ -5,7 +5,9 @@
 // function, checked once, so the first call's type for `x` stuck to every
 // later call (#2970); and inside a copy, `T` stayed a parameter of its own
 // rather than the receiver's argument, so `-> T` and `v: T` didn't meet the
-// concrete type (#2778).
+// concrete type (#2778). A generic caller's own `T` is a different `T` from
+// the block's: inside the copy it gets a fresh name. A bare `extend Bag` on a
+// struct whose `T` is implied by its fields is written for that `T` too.
 
 struct Box2<T> {
     items: Vec<T>
@@ -55,4 +57,37 @@ test "an untyped parameter meets the receiver's T" {
 
     let t: Box2<string> = Box2(items: Vec.new())
     assert t.first_or("none") == "none"
+}
+
+func label<T: Displayable>(t: T) -> string {
+    let s: Box2<string> = Box2(items: Vec.new())
+    return s.show("hi", t)
+}
+
+func tagged<T: Displayable>(t: T) -> string {
+    let s: Box2<i64> = Box2(items: Vec.new())
+    return s.show(3, t)
+}
+
+test "a generic caller's T is not the block's T" {
+    assert label(5) == "hi:5"
+    assert label(2.5) == "hi:2.5"
+    assert tagged("s") == "3:s"
+    assert tagged(true) == "3:true"
+}
+
+struct Bag {
+    items: Vec<T>
+}
+
+extend Bag {
+    func show(self, v: T, x) -> string {
+        return "{v}:{x}"
+    }
+}
+
+test "a bare extend on an implied T gets a copy per call" {
+    let b: Bag<string> = Bag(items: Vec.new())
+    assert b.show("a", 1) == "a:1"
+    assert b.show("b", "x") == "b:x"
 }

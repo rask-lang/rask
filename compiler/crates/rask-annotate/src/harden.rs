@@ -352,9 +352,14 @@ fn ways(split: bool, cx: &Context, substitute: &HashSet<usize>, optional: &mut u
     }
 
     // A written return type stays as written, `-> T` in a generic block
-    // included, though the copy's says `-> i64`.
-    let shown_ret = match &f.ret_ty {
-        Some(written) if !sig.infers_errors => format!(" -> {}", written.source()),
+    // included, though the copy's says `-> i64`. An `or _` shows the error
+    // the edit above fills in for its `_`, which ends the written type.
+    let shown_ret = match (&f.ret_ty, &ret) {
+        (Some(written), Type::Result { err, .. }) if sig.infers_errors => match written.source().strip_suffix('_') {
+            Some(head) => format!(" -> {head}{}", show(err, typed)),
+            None => ret_text.clone(),
+        },
+        (Some(written), _) if !sig.infers_errors => format!(" -> {}", written.source()),
         _ => ret_text.clone(),
     };
 

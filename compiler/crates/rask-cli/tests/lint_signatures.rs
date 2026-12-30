@@ -363,6 +363,39 @@ func main() {
 }
 
 #[test]
+fn a_method_inferring_its_error_keeps_the_written_ok_type() {
+    let dir = scratch();
+    let path = file(&dir, "a.rk", r#"enum Bad {
+    Oops
+}
+
+struct Stack<T> {
+    items: Vec<T>
+}
+
+extend Stack<T> {
+    func pick(self, i, take x) -> T or _ {
+        if i > 5 {
+            return Bad.Oops
+        }
+        return x
+    }
+}
+
+func main() {
+    let t = Stack<i64>(items: Vec.new())
+    let a = t.pick(1, 4) catch e => -1
+    println("{a}")
+}
+"#);
+    let r = rask(&dir, &["lint", "a.rk", "--rule", RULE, "--fix"]);
+    assert_eq!(r.code, 0, "{}", r.out);
+    assert!(r.out.contains("func pick(self, i: i64, take x: T) -> T or Bad"), "the written `T` is shown as written:\n{}", r.out);
+    assert!(read(&path).contains("func pick(self, i: i64, take x: T) -> T or Bad {"), "{}", read(&path));
+    assert_eq!(rask(&dir, &["check", "a.rk"]).code, 0);
+}
+
+#[test]
 fn fix_with_json_keeps_stdout_to_the_report() {
     let dir = scratch();
     file(&dir, "a.rk", "func greet(name) {\n    println(\"hi {name}\")\n}\n\nfunc main() {\n    greet(\"ada\")\n}\n");
