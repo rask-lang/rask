@@ -400,7 +400,7 @@ fn runtime_objects(
 
         let status = cmd
             .status()
-            .map_err(|e| format!("failed to run {}: {}", config.cc, e))?;
+            .map_err(|e| cc_failed(&config.cc, &e))?;
         if !status.success() {
             let _ = std::fs::remove_file(&tmp);
             return Err(format!("compiling runtime source {} failed", src));
@@ -488,7 +488,7 @@ pub fn link_executable_with(
 
     let out = cmd
         .output()
-        .map_err(|e| format!("failed to run {}: {}", config.cc, e))?;
+        .map_err(|e| cc_failed(&config.cc, &e))?;
 
     // A Mach-O link doesn't copy DWARF into the executable the way ELF does.
     // ld64 writes a debug map instead — one stab per object file, naming where
@@ -551,7 +551,7 @@ pub fn shared_companions(sources: &[String], lib: &Path) -> Result<(), String> {
         .arg(lib)
         .args(&srcs)
         .output()
-        .map_err(|e| format!("failed to run {}: {}", config.cc, e));
+        .map_err(|e| cc_failed(&config.cc, &e));
     for src in &srcs {
         let _ = std::fs::remove_file(src);
     }
@@ -560,6 +560,20 @@ pub fn shared_companions(sources: &[String], lib: &Path) -> Result<(), String> {
         return Err(format!("compiling the C beside the program failed:\n{}", String::from_utf8_lossy(&out.stderr)));
     }
     Ok(())
+}
+
+/// Why the C compiler couldn't be started. A missing one is the common case on
+/// a fresh machine, so it says what to install and that run and test can skip it.
+fn cc_failed(cc: &str, e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        format!(
+            "no C compiler: `{}` isn't on PATH. Native builds link with one; install gcc or clang. \
+             `rask run` and `rask test` can skip it with --interp.",
+            cc
+        )
+    } else {
+        format!("failed to run {}: {}", cc, e)
+    }
 }
 
 /// Compile the object's C companions (`rask_compiler::emit::companion_sources`)
@@ -576,7 +590,7 @@ fn companions(obj_path: &str, config: &TargetConfig, profile: &Profile) -> Resul
             .arg("-o")
             .arg(&obj)
             .output()
-            .map_err(|e| format!("failed to run {}: {}", config.cc, e))?;
+            .map_err(|e| cc_failed(&config.cc, &e))?;
         if !out.status.success() {
             return Err(format!(
                 "compiling the C beside the program ({}) failed:\n{}",

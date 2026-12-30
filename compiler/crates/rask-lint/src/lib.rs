@@ -8,7 +8,7 @@ pub mod style;
 pub mod types;
 mod util;
 
-pub use rules::{rule_enabled, SEMANTIC_RULES};
+pub use rules::rule_enabled;
 pub use types::{LintDiagnostic, LintOpts, LintReport, Severity};
 
 /// Parse source and run lint rules.
@@ -16,9 +16,9 @@ pub fn lint(source: &str, file: &str, opts: LintOpts) -> LintReport {
     lint_with(source, file, opts, Vec::new())
 }
 
-/// `lint`, plus the findings of rules that need the checked program
-/// (`SEMANTIC_RULES`), which the caller worked out. They go through the
-/// same `--rule`/`--exclude` filter and `@allow` as the rest.
+/// `lint`, plus the findings of rules that need the checked program (those
+/// `check_of` gives no syntax check for), which the caller worked out. They go
+/// through the same `--rule`/`--exclude` filter and `@allow` as the rest.
 pub fn lint_with(source: &str, file: &str, opts: LintOpts, semantic: Vec<LintDiagnostic>) -> LintReport {
     let mut lexer = rask_lexer::Lexer::new(source);
     let lex_result = lexer.tokenize();
@@ -230,20 +230,6 @@ func main() {}
     }
 
     // ─── `@allow` ───────────────────────────────────────────
-
-    /// The two lists are in different crates and can only be kept together by
-    /// something that fails when they part. A rule with no name here can't be
-    /// suppressed; a name with no rule suppresses nothing and would be accepted
-    /// by the checker anyway — the exact silence #1085 is about.
-    #[test]
-    fn every_rule_id_is_an_allow_name() {
-        let mut registry = crate::rules::rule_ids();
-        registry.extend(crate::SEMANTIC_RULES);
-        let mut names: Vec<&str> = rask_ast::allow_names::LINT_RULES.to_vec();
-        registry.sort_unstable();
-        names.sort_unstable();
-        assert_eq!(registry, names, "rules.rs and rask_ast::allow_names disagree");
-    }
 
     #[test]
     fn allow_suppresses_any_rule() {

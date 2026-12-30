@@ -20,7 +20,7 @@ use rask_compiler::CheckResult;
 
 use crate::{collect_rk_files, output, Format};
 
-const RULE: &str = "idiom/inferred-signature";
+const RULE: &str = rask_ast::allow_names::LintRule::IdiomInferredSignature.id();
 
 pub struct LintArgs {
     pub path: String,
@@ -267,7 +267,7 @@ fn findings(
                 (format!("`{}` relies on an inferred signature ({shown})", h.sig.name), fix)
             }
         };
-        out.push((path, rask_lint::LintDiagnostic::at(RULE, rask_lint::Severity::Warning, message, fix, &source, at)));
+        out.push((path, rask_lint::LintDiagnostic::at(rask_ast::allow_names::LintRule::IdiomInferredSignature, rask_lint::Severity::Warning, message, fix, &source, at)));
     }
     out
 }

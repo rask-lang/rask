@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // `Pair<string> implements Marker` doesn't make `Pair<i64>` a `Marker`, and
 // `Wrap<i64> implements Shout` doesn't let a `Wrap<string>` through a
-// `Shout` bound to run its own `shout` (#2545).
+// `Shout` bound to run its own `shout` (#2545). An empty
+// `Box1<string> implements Shout {}` over an `extend Box1<T>` method doesn't
+// make `Box1<i64>` a `Shout` either (#2591).
 
 interface Marker {}
 
@@ -64,6 +66,18 @@ extend Two<A, A> {
 
 Two<A, A> implements Shout {}
 
+struct Box1<T> {
+    v: T
+}
+
+extend Box1<T> {
+    public func shout(self) -> string {
+        return "any box"
+    }
+}
+
+Box1<string> implements Shout {}
+
 struct Tag<T> {
     n: i64
 }
@@ -96,6 +110,8 @@ func main() {
     println(marked(Pair(a: 5i64)))  // ERROR E0333
     println(loud(Wrap(v: "abc")))  // ERROR E0333
     let s: any Shout = Wrap(v: "x")  // ERROR E0333
+    let bx: any Shout = Box1(v: 5i64)  // ERROR E0333
+    let by: any Shout = Box1(v: "s")
     let w = Wrap(v: "y")
     let s2 = w as any Shout  // ERROR E0333
     let s3 = Wrap(v: 4i64) as any Shout
