@@ -9,62 +9,32 @@
 //! its declaration. What is here checks what the merge has to: imports that
 //! clash with a package's own names (IM8), type parameters named like a type
 //! in scope (PC4), and stdlib globs.
-//!
-//! A translated C header is no package, so the resolver has no scope to keep
-//! its names apart in: `c_import` renames what one declares (`Point_c`), and
-//! [`qualify_references`] and [`unqualify_diagnostics`] point references at
-//! those names and write them back in messages.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use rask_ast::ty::TypeExpr;
-use rask_ast::{NodeId, Span};
-
+use rask_ast::NodeId;
 use rask_ast::decl::{Decl, DeclKind};
-use rask_ast::expr::{Expr, ExprKind, Pattern, PatternKind};
-use rask_ast::rewrite::{self, Rewrite};
-
-/// `Point` in the header imported as `c` → `Point_c`.
-///
-/// The origin goes on the end so the name keeps its own first letter: half
-/// the compiler tells a type from a value by capitalization (type.gradual/PC3),
-/// so `c_Point` would read as a value.
-pub fn qualified(pkg: &str, name: &str) -> String {
-    format!("{}_{}", name, pkg)
-}
-
-/// Point references to a translated header's names at what `c_import`
-/// renamed them to.
-///
-/// `c.Point` in a type and `c.labs(x)` in an expression name the header's
-/// alias first, so the rewrite is by pair, `(alias, name)`, rather than by
-/// name. `exports` is each alias against the header's original-to-renamed map.
-pub fn qualify_references(decls: &mut [Decl], exports: &HashMap<String, HashMap<String, String>>) {
-    if exports.is_empty() {
-        return;
-    }
-    rewrite::rewrite_decls(decls, &mut ReferenceQualifier { exports });
-}
 
 /// What an import path names, from one package: `ImportIndex`'s answer, the
-/// resolver's too, as a key in `exports`.
+/// resolver's too, as a key in `names`.
 pub struct ImportScope<'a> {
-    pub exports: &'a HashMap<String, HashMap<String, String>>,
+    /// Per package, every name it declares.
+    pub names: &'a HashMap<String, HashSet<String>>,
     pub index: &'a rask_resolve::ImportIndex,
     /// The importing package.
     pub importer: Option<rask_resolve::PackageId>,
     /// Per package, the names it keeps to itself, which `import pa.*`
     /// leaves out.
-    pub private: &'a HashMap<String, std::collections::HashSet<String>>,
+    pub private: &'a HashMap<String, HashSet<String>>,
 }
 
 impl ImportScope<'_> {
-    /// The package an import path names, as its key in `exports`, and how
+    /// The package an import path names, as its key in `names`, and how
     /// many of the path's segments that takes.
     pub fn package(&self, path: &[String]) -> Option<(String, usize)> {
         let (id, n) = self.index.package(path, self.importer)?;
         let key = self.index.key(id)?;
-        self.exports.contains_key(key).then(|| (key.to_string(), n))
+        self.names.contains_key(key).then(|| (key.to_string(), n))
     }
 }
 
@@ -72,7 +42,7 @@ impl ImportScope<'_> {
 pub struct Imported {
     /// The name the importing package writes.
     pub local: String,
-    /// The package's key in `exports`.
+    /// The package's key in `names`.
     pub package: String,
     /// What the package calls it.
     pub original: String,
@@ -93,7 +63,6 @@ pub fn unqualified_imports(
     decls: &[Decl],
     scope: &ImportScope,
 ) -> (Vec<Imported>, Vec<ShadowedImport>) {
-    let exports = scope.exports;
     let mut out = Vec::new();
     let mut clashes = Vec::new();
     let declared: HashMap<String, rask_ast::Span> = decls
@@ -109,18 +78,18 @@ pub fn unqualified_imports(
             continue;
         }
         let pkg = &pkg;
-        let map = &exports[pkg];
+        let names = &scope.names[pkg];
         // `import pkg.*` brings in everything the package exports; the
         // grouped form `import pkg.{A, B}` parses into one declaration per
         // name, so the path's tail is the whole list either way.
         let wanted: Vec<String> = if import.is_glob {
             let private = scope.private.get(pkg);
-            map.keys().filter(|n| !private.is_some_and(|p| p.contains(*n))).cloned().collect()
+            names.iter().filter(|n| !private.is_some_and(|p| p.contains(*n))).cloned().collect()
         } else {
             import.path[len..].to_vec()
         };
         for name in wanted {
-            if !map.contains_key(&name) {
+            if !names.contains(&name) {
                 continue;
             }
             let local = match (&import.alias, import.is_glob) {
@@ -162,9 +131,9 @@ pub fn expand_stdlib_globs(decls: &mut Vec<Decl>) {
     if !decls.iter().any(|d| matches!(&d.kind, DeclKind::Import(i) if i.is_glob && is_stdlib_glob(&i.path))) {
         return;
     }
-    let declared: std::collections::HashSet<String> =
+    let declared: HashSet<String> =
         decls.iter().filter_map(|d| d.name().map(str::to_string)).collect();
-    let mut offered: std::collections::HashSet<(u16, String, String)> = std::collections::HashSet::new();
+    let mut offered: HashSet<(u16, String, String)> = HashSet::new();
     let mut written = Vec::new();
     for d in decls.iter() {
         let DeclKind::Import(i) = &d.kind else { continue };
@@ -225,202 +194,9 @@ pub struct ShadowedImport {
     pub declared_at: rask_ast::Span,
 }
 
-struct ReferenceQualifier<'a> {
-    exports: &'a HashMap<String, HashMap<String, String>>,
-}
-
-impl<'a> ReferenceQualifier<'a> {
-    /// The merged name `pkg.name` stands for. `None` for a name that kept
-    /// its own: the resolver reaches that one through the package itself.
-    fn resolve(&self, pkg: &str, name: &str) -> Option<&'a String> {
-        self.exports.get(pkg)?.get(name).filter(|q| *q != name)
-    }
-}
-
-impl Rewrite for ReferenceQualifier<'_> {
-    fn ty(&mut self, t: &mut TypeExpr) {
-        // `libpkg.Cat`, anywhere inside a written type.
-        *t = t.substitute_paths(&|path| match path {
-            [pkg, name] => self.resolve(pkg, name).map(|q| vec![q.clone()]),
-            _ => None,
-        });
-    }
-
-    fn expr(&mut self, e: &mut Expr) {
-        // `libpkg.twice(3)` parses as a method call on the package name, and
-        // `libpkg.LIMIT` as a field of it. Neither is a receiver: the package
-        // is a namespace, so the whole thing is one name. Rewriting it here
-        // rather than leaving it to resolve is what lets everything after —
-        // dispatch prefixes, codegen symbols — see a plain call.
-        //
-        // The call keeps its node id and the callee takes the package name's:
-        // sharing the call's id gave the callee the call's result type, so a
-        // const holding a function (`libpkg.PICK()`) was an `i64` to call.
-        let replacement = match &e.kind {
-            ExprKind::MethodCall { object, method, type_args, args, .. } => {
-                match package_binding(object) {
-                    Some(pkg) => self.resolve(pkg, method).map(|q| ExprKind::Call {
-                        func: Box::new(callee_like(object.id, e.span, q, type_args.as_deref())),
-                        args: args.clone(),
-                    }),
-                    None => None,
-                }
-            }
-            ExprKind::Field { object, field, .. } => match package_binding(object) {
-                Some(pkg) => self.resolve(pkg, field).map(|q| ExprKind::Ident(q.clone())),
-                None => None,
-            },
-            _ => None,
-        };
-        if let Some(kind) = replacement {
-            e.kind = kind;
-        }
-        // `libpkg.Cat { … }`.
-        if let ExprKind::StructLit { name, .. } = &mut e.kind {
-            if let Some((pkg, member)) = name.split_once('.') {
-                if let Some(q) = self.resolve(pkg, member) {
-                    *name = q.clone();
-                }
-            }
-        }
-    }
-
-    fn pattern(&mut self, p: &mut Pattern) {
-        let name = match &mut p.kind {
-            PatternKind::Constructor { name, .. } | PatternKind::Struct { name, .. } => name,
-            // A fieldless `libpkg.Colour.Red` parses as an identifier pattern.
-            PatternKind::Ident(name) if name.contains('.') => name,
-            PatternKind::Wildcard
-            | PatternKind::Ident(_)
-            | PatternKind::Literal(_)
-            | PatternKind::Tuple(_)
-            | PatternKind::Or(_)
-            | PatternKind::Range { .. }
-            | PatternKind::TypePat { .. } => return,
-        };
-        // `libpkg.Colour.Red` is package, enum, variant; `libpkg.MAX` is a
-        // constant (type.enums/PM9) and `libpkg.Cat` a type.
-        let parts: Vec<&str> = name.split('.').collect();
-        match parts.as_slice() {
-            [pkg, member, variant] => {
-                if let Some(q) = self.resolve(pkg, member) {
-                    *name = format!("{}.{}", q, variant);
-                }
-            }
-            [pkg, member] => {
-                if let Some(q) = self.resolve(pkg, member) {
-                    *name = q.clone();
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The package a qualified access names, when the receiver is just a name.
-fn package_binding(object: &Expr) -> Option<&str> {
-    match &object.kind {
-        ExprKind::Ident(n) => Some(n.as_str()),
-        _ => None,
-    }
-}
-
-/// The callee of a rewritten call: the name, with the type arguments the
-/// qualified call was written with (`helpers.plain<i64>(5)` is `plain<i64>(5)`),
-/// spanning what was written so a diagnostic still points at it.
-fn callee_like(id: NodeId, span: Span, name: &str, type_args: Option<&[TypeExpr]>) -> Expr {
-    let kind = match type_args {
-        Some(type_args) => ExprKind::GenericName { name: name.to_string(), type_args: type_args.to_vec(), name_span: rask_ast::Span::new(0, 0) },
-        None => ExprKind::Ident(name.to_string()),
-    };
-    Expr { id, span, kind }
-}
-
-/// Write a translated header's names back the way the program spells them,
-/// in every diagnostic.
-///
-/// `Point_c` is the compiler's name for the type; `c.Point` is the program's.
-/// A message naming the first names a type nobody wrote, so this runs over
-/// every diagnostic rather than at the few places that build a message from a
-/// type name.
-pub fn unqualify_diagnostics(
-    diags: &mut [rask_diagnostics::Diagnostic],
-    exports: &HashMap<String, HashMap<String, String>>,
-) {
-    // Each entry is (compiler name, how the program spells it, the bare name).
-    let mut back: Vec<(String, String, String)> = Vec::new();
-    for (pkg, map) in exports {
-        for (original, q) in map {
-            // A C function keeps its name (a link symbol is global), so it
-            // has nothing to write back, and `rename` in a message stays
-            // the word.
-            if original == q {
-                continue;
-            }
-            back.push((q.clone(), format!("{}.{}", pkg, original), original.clone()));
-        }
-    }
-    if back.is_empty() {
-        return;
-    }
-    // Longest first: `Cat_libpkg` and a `Cat_libpkg_extra` in the same package
-    // both start the same way, and replacing the shorter one first would leave
-    // `libpkg.Cat_extra`.
-    back.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-
-    let rewrite = |s: &mut String| {
-        for (q, spelled, bare) in &back {
-            if !s.contains(q.as_str()) {
-                continue;
-            }
-            // Where the name sits inside a longer identifier, the compiler
-            // built that identifier from it — a duplicate conformance suggests
-            // `type MyDoc = …` and an opted-out encoding suggests
-            // `struct DocWire { … }`, which are `MyDoc_interfacepkg` and
-            // `Doc_interfacepkgWire` at this point. A dotted path can't go in the
-            // middle of an identifier, so those get the bare name; anywhere
-            // else gets the spelling the program uses.
-            let ident_char = |c: char| c.is_alphanumeric() || c == '_';
-            let mut out = String::with_capacity(s.len());
-            let mut rest = s.as_str();
-            while let Some(at) = rest.find(q.as_str()) {
-                let before = rest[..at].chars().next_back().is_some_and(ident_char);
-                let after = rest[at + q.len()..].chars().next().is_some_and(ident_char);
-                out.push_str(&rest[..at]);
-                out.push_str(if before || after { bare } else { spelled });
-                rest = &rest[at + q.len()..];
-            }
-            out.push_str(rest);
-            *s = out;
-        }
-    };
-    for d in diags {
-        rewrite(&mut d.message);
-        for label in &mut d.labels {
-            if let Some(m) = &mut label.message {
-                rewrite(m);
-            }
-        }
-        for note in &mut d.notes {
-            rewrite(note);
-        }
-        if let Some(h) = &mut d.help {
-            rewrite(&mut h.message);
-            if let Some(s) = &mut h.suggestion {
-                rewrite(&mut s.replacement);
-            }
-        }
-        if let Some(f) = &mut d.fix {
-            rewrite(f);
-        }
-        if let Some(w) = &mut d.why {
-            rewrite(w);
-        }
-    }
-}
 
 /// The types a package's own declarations name, as written.
-pub fn declared_type_names(decls: &[Decl]) -> std::collections::HashSet<String> {
+pub fn declared_type_names(decls: &[Decl]) -> HashSet<String> {
     decls
         .iter()
         .filter(|d| {
@@ -440,7 +216,7 @@ pub fn declared_type_names(decls: &[Decl]) -> std::collections::HashSet<String> 
 /// A stdlib type isn't in `types`: the parameter wins over those (#915).
 pub fn type_params_named_like_types(
     decls: &[Decl],
-    types: &std::collections::HashSet<String>,
+    types: &HashSet<String>,
 ) -> Vec<rask_diagnostics::Diagnostic> {
     use rask_ast::decl::{FnDecl, TypeParam};
     let mut out = Vec::new();

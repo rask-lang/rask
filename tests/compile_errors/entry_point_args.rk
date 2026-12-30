@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: `main` taking the command line as `Args`
+//
+// An old spec promised `func main(args: Args)`. Nothing ever passed the
+// command line in, so it crashed natively. The command line is `os.args()`.
+import cli.Args
+
+// ERROR: a parameter nothing supplies [E0942]
+func main(args: Args) {
+    println("{args.program()}")
+}

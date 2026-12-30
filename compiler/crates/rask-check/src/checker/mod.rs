@@ -189,10 +189,6 @@ pub struct TypeChecker {
     pub(super) ctx: InferenceContext,
     /// Types assigned to nodes.
     pub(super) node_types: HashMap<NodeId, Type>,
-    /// The `import c` aliases (`c`, or `mylib` under `as mylib`). Every name
-    /// the header has was rewritten to its declaration before resolve, so a
-    /// dotted type still under one names nothing.
-    pub(super) c_namespaces: std::collections::HashSet<String>,
     /// Bindings of the `comptime for` loops enclosing the code being checked.
     /// `has<A>()`, `get<A>()` and `is<T>()` on a reflect item are answered
     /// while the loop unrolls, so only these may ask them.
@@ -525,7 +521,7 @@ pub struct TypeChecker {
     /// CB3: externs whose callback takes a closure through a context pointer.
     pub(super) c_contexts: HashMap<String, type_defs::CContext>,
     /// PP4: each extern that stands for a C function-like macro, by symbol.
-    pub(super) c_macros: HashMap<String, type_defs::CMacroDef>,
+    pub(super) c_macros: HashMap<NodeId, type_defs::CMacroDef>,
     /// PP4: each macro call, as typed.
     pub(super) c_macro_calls: HashMap<NodeId, rask_c_parse::cexpr::MacroCall>,
     /// PP4: C spellings of C structs whose Rask name differs (`@c_name`), by
@@ -888,7 +884,6 @@ impl TypeChecker {
             ctx: InferenceContext::new(),
             node_types: HashMap::new(),
             node_origins: HashMap::new(),
-            c_namespaces: std::collections::HashSet::new(),
             comptime_for_bindings: Vec::new(),
             pending_reflect_items: Vec::new(),
             stdlib_typed_nodes: None,
@@ -1184,13 +1179,6 @@ impl TypeChecker {
         decls: &[Decl],
     ) -> (TypedProgram, Vec<TypeError>) {
         self.collect_import_aliases();
-        self.c_namespaces = decls
-            .iter()
-            .filter_map(|d| match &d.kind {
-                rask_ast::decl::DeclKind::CImport(c) => Some(c.alias.clone()),
-                _ => None,
-            })
-            .collect();
         self.collect_type_declarations(decls);
         self.file_primitive_assoc_defaults();
         self.file_conformance_methods();
@@ -1707,10 +1695,10 @@ impl TypeChecker {
             c_macro_calls: std::mem::take(&mut self.c_macro_calls),
             c_macro_bodies: self
                 .c_macros
-                .values()
-                .filter_map(|m| {
+                .iter()
+                .filter_map(|(&decl, m)| {
                     let (_, body) = m.body.as_ref().ok()?;
-                    Some((m.name.clone(), rask_ast::decl::CMacroBody {
+                    Some((decl, rask_ast::decl::CMacroBody {
                         touches_memory: rask_c_parse::cexpr::touches_memory(body),
                         calls: rask_c_parse::cexpr::calls(body),
                     }))

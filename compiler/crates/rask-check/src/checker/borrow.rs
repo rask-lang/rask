@@ -599,13 +599,9 @@ impl TypeChecker {
         !matches!(method_name, "read" | "write") && rask_stdlib::any_builtin_method_mutates(method_name)
     }
 
-    /// Is this the `Shared<T, S>` box, however the checker spells it?
+    /// Is this the `Shared<T, S>` box?
     pub(super) fn is_shared_box(&self, ty: &Type) -> bool {
-        match ty {
-            Type::Generic { base, .. } => self.types.type_name(*base) == "Shared",
-            Type::UnresolvedGeneric { name, .. } | Type::UnresolvedNamed(name) => name == "Shared",
-            _ => false,
-        }
+        matches!(ty, Type::Named(id) | Type::Generic { base: id, .. } if self.types.is_shared_id(*id))
     }
 
     /// The borrow a method call holds on its receiver: exclusive when the
