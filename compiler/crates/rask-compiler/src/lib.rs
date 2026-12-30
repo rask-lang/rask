@@ -161,6 +161,8 @@ pub struct CheckResult {
     pub effects: EffectMap,
     /// The direct calls effect inference followed.
     pub effect_calls: rask_effects::CallGraph,
+    /// Calls that can park the thread (`EffectReport::pausing_calls`).
+    pub pausing_calls: std::collections::HashSet<rask_ast::NodeId>,
     pub effect_warnings: Vec<EffectWarning>,
     /// Where `format(…)` was called. Desugar compiles each one into string
     /// building, so `decls` has no call left to find (std.fmt/CM5).
@@ -1400,7 +1402,7 @@ fn check_package_scoped(
 
     // --- Effects ---
     let call_targets = typed.call_targets();
-    let rask_effects::EffectReport { effects, warnings: effect_warnings, calls: effect_calls } =
+    let rask_effects::EffectReport { effects, warnings: effect_warnings, calls: effect_calls, pausing_calls } =
         rask_effects::infer_effects(&pkg_ctx.all_decls, &stdlib_decls, &call_targets, &typed.c_macro_bodies, &config.warn);
     for w in &effect_warnings {
         diags.push(effect_warning_to_diagnostic(w));
@@ -1441,6 +1443,7 @@ fn check_package_scoped(
             source_files: source_files.clone(),
             effects,
             effect_calls,
+            pausing_calls,
             effect_warnings,
             format_calls: desugared.format_calls.clone(),
             cfg: config.cfg.clone(),
