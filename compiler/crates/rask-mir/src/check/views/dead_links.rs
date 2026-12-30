@@ -1105,6 +1105,48 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             })
         })
     };
+    // Where a fresh vector was stored into the bytes at `on`, a field of a
+    // struct (`Pool(racks: Vec.new())`, #3111): known when that store is the
+    // only write to those bytes, the struct is written nowhere else, and the
+    // vector was empty and untouched until stored.
+    let stored_empty = |on: Spot| -> Option<(usize, usize)> {
+        if !defs_of.get(&on.at.root).into_iter().flatten().all(|&(bi, si)| matches!(func.blocks[bi].statements[si].kind, MirStmtKind::ZeroAggregate { .. })) {
+            return None;
+        }
+        let mut writes = func.blocks.iter().enumerate().flat_map(|(bi, b)| b.statements.iter().enumerate().map(move |(si, s)| ((bi, si), s))).filter_map(|(at, s)| match &s.kind {
+            MirStmtKind::Store { addr, offset, value, store_size, .. } => {
+                let p = frame.place(*addr);
+                let here = Region::new(known.root(p.root), p.off.saturating_add(*offset), *store_size);
+                (known.root(p.root) == on.at.root && (p.dynamic || p.through() || here.overlaps(on.at))).then_some((at, here, p.dynamic || p.through(), uses::operand_local(value)))
+            }
+            MirStmtKind::ArrayStore { .. } if uses::stmt_uses(s).into_iter().any(|l| known.root(frame.place(l).root) == on.at.root) => {
+                Some((at, on.at, true, None))
+            }
+            _ => None,
+        });
+        let (at, here, inexact, value) = writes.next()?;
+        if inexact || writes.next().is_some() || here.off != on.at.off {
+            return None;
+        }
+        let v = known.root(value?);
+        let mut l = v;
+        for _ in 0..8 {
+            let Some(&[d]) = defs_of.get(&l).map(Vec::as_slice) else { return None };
+            match &func.blocks[d.0].statements[d.1].kind {
+                MirStmtKind::Call { func: f, .. } if f.effects().starts_empty => break,
+                MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(u)), .. } => l = *u,
+                _ => return None,
+            }
+        }
+        let mine = |x: LocalId| known.root(x) == v;
+        let untouched = func.blocks.iter().flat_map(|b| &b.statements).all(|st| {
+            !uses::stmt_uses(st).into_iter().any(mine)
+                || matches!(&st.kind, MirStmtKind::Assign { dst, rvalue: MirRValue::Use(_) } if mine(*dst))
+                || matches!(&st.kind, MirStmtKind::Store { value: MirOperand::Local(x), .. } if mine(*x))
+                || matches!(st.kind, MirStmtKind::UnwindArm { .. } | MirStmtKind::UnwindDisarm { .. })
+        });
+        untouched.then_some(at)
+    };
     // How many elements the vector at `on` holds just before `put`: known
     // when it was made empty on every path to `put` and only pushes, pops
     // and reads that surely ran in between touched it since (`v.push(a)`,
@@ -1126,7 +1168,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 _ => break,
             }
         }
-        let made = made.filter(|&m| surely_before(m, put) && on.at.off == 0)?;
+        let made = made.filter(|_| on.at.off == 0).or_else(|| stored_empty(on)).filter(|&m| surely_before(m, put))?;
         let mut n = 0i64;
         let mut steps: Vec<_> = vec_calls.iter().filter(|&&(c, p, _)| !c.nested && c.same(on) && p != put && !comes_before(put, p)).collect();
         steps.sort_unstable_by(|a, b| chain_order(&a.1, &b.1));
