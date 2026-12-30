@@ -172,6 +172,43 @@ pub struct CheckResult {
     /// The target and features the program was checked for. Whatever runs it
     /// next has to agree, so it reads them from here.
     pub cfg: CfgConfig,
+    /// The project's own packages, the root first and then its subpackages:
+    /// what `rask.api` is written from (tool.describe/AF1). Empty for loose
+    /// files.
+    pub local_packages: Vec<LocalPackage>,
+}
+
+/// One of the project's own packages, as checked.
+pub struct LocalPackage {
+    pub id: rask_resolve::PackageId,
+    /// How an importer outside the project names it: the root's name, then
+    /// the subdirectories down to it (`parse.lexer`).
+    pub path: Vec<String>,
+    /// Its files, as indexes into `CheckResult::source_files`.
+    pub file_ids: Vec<u16>,
+    pub root_dir: PathBuf,
+}
+
+/// The root package and the local packages under it, never a dependency.
+fn local_packages(registry: &rask_resolve::PackageRegistry, root: rask_resolve::PackageId) -> Vec<LocalPackage> {
+    let Some(root_pkg) = registry.get(root) else { return Vec::new() };
+    let mut out: Vec<LocalPackage> = registry
+        .packages()
+        .iter()
+        .filter(|p| p.id == root || !p.is_external && p.path.starts_with(&root_pkg.path))
+        .map(|p| {
+            let mut path = vec![root_pkg.name.clone()];
+            path.extend(p.path[root_pkg.path.len()..].iter().cloned());
+            LocalPackage {
+                id: p.id,
+                path,
+                file_ids: p.files.iter().map(|f| f.file_id).collect(),
+                root_dir: p.root_dir.clone(),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
 }
 
 /// Result of the full compilation pipeline (through monomorphization).
@@ -829,7 +866,7 @@ fn check_loaded_scoped(
         }
     }
     };
-    name_template_instances(&mut diags[round_start..], &rounds.instances);
+    name_template_instances(&mut diags, round_start, &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
 
@@ -881,6 +918,7 @@ fn check_loaded_scoped(
             effect_warnings,
             format_calls: desugared.format_calls.clone(),
             cfg: config.cfg.clone(),
+            local_packages: Vec::new(),
         },
         diags,
         source_files,
@@ -890,9 +928,24 @@ fn check_loaded_scoped(
 
 /// An error inside a template is an error in the copies written out from it
 /// (CT50): say which instances those are, since the template's text is what
-/// the error points at.
-fn name_template_instances(diags: &mut [Diagnostic], instances: &[(Span, String)]) {
-    for d in diags.iter_mut().filter(|d| matches!(d.severity, Severity::Error)) {
+/// the error points at. The copies keep the template's spans, so a mistake
+/// every instance makes comes once per copy, word for word: it's reported
+/// once.
+fn name_template_instances(diags: &mut Vec<Diagnostic>, from: usize, instances: &[(Span, String)]) {
+    let in_template = |d: &Diagnostic| {
+        d.labels.first().is_some_and(|l| {
+            instances.iter().any(|(t, _)| t.file_id == l.span.file_id && t.start <= l.span.start && l.span.end <= t.end)
+        })
+    };
+    let mut kept: Vec<Diagnostic> = Vec::new();
+    for d in diags.drain(from..).collect::<Vec<_>>() {
+        if in_template(&d) && kept.contains(&d) {
+            continue;
+        }
+        kept.push(d);
+    }
+    diags.extend(kept);
+    for d in diags[from..].iter_mut().filter(|d| matches!(d.severity, Severity::Error)) {
         let Some(at) = d.labels.first().map(|l| l.span) else { continue };
         let names: Vec<&str> = instances
             .iter()
@@ -1534,7 +1587,7 @@ fn check_package_scoped(
             }
         }
     };
-    name_template_instances(&mut diags[round_start..], &rounds.instances);
+    name_template_instances(&mut diags, round_start, &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
 
@@ -1585,6 +1638,7 @@ fn check_package_scoped(
             effect_warnings,
             format_calls: desugared.format_calls.clone(),
             cfg: config.cfg.clone(),
+            local_packages: local_packages(&pkg_ctx.registry, pkg_ctx.root_id),
         },
         diags,
         source_files,

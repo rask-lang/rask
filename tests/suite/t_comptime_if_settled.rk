@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// What the compile-time fold decides for a `comptime if` whose condition
+// calls a `comptime func`.
+//
+// An `else if` chain keeps the arm of the first condition that holds. The
+// fold used to answer one bool per statement, so a chain whose first
+// condition was false had "the else", which was another `if`, and lowering
+// stopped with an internal error. The arms a chain drops aren't
+// type-checked, as for a single `comptime if`: each one here would fail.
+//
+// A `comptime if` inside a `comptime func` is an ordinary `if`: the whole
+// body runs while compiling. Lowering the function found no answer for it.
+//
+// A generic function whose `comptime if` names its type parameter is
+// decided per instance. It was decided once for the generic body, and every
+// instance got that answer. A `comptime for` in an arm an instance drops
+// isn't written out for it: `reflect.fields<i64>()` failed the build.
+//
+// A `comptime if` inside another one's arm is settled too; lowering used to
+// stop on it. When both arms return, so does the function: the checker
+// used to say a return was missing.
+
+import reflect
+
+comptime func never() -> bool {
+    return false
+}
+
+comptime func always() -> bool {
+    return true
+}
+
+func chain_second() -> i64 {
+    mut picked = 0
+    comptime if never() {
+        picked = "one"
+    } else if always() {
+        picked = 2
+    } else {
+        let b: bool = 3
+    }
+    return picked
+}
+
+func chain_else() -> i64 {
+    mut picked = 0
+    comptime if never() {
+        picked = "one"
+    } else if never() {
+        let b: bool = 2
+    } else {
+        picked = 3
+    }
+    return picked
+}
+
+func chain_none() -> i64 {
+    mut picked = 0
+    comptime if never() {
+        picked = "one"
+    } else if never() {
+        let b: bool = 2
+    }
+    return picked
+}
+
+comptime func inner() -> i64 {
+    comptime if always() {
+        return 1
+    }
+    return 2
+}
+
+comptime func is_rec<T>() -> bool {
+    return reflect.is_struct<T>()
+}
+
+struct Pt {
+    x: i64
+}
+
+func nested() -> i64 {
+    comptime if always() {
+        comptime if never() {
+            let bad: bool = 3
+        }
+        comptime if always() {
+            return 21
+        }
+        return 22
+    }
+    return 3
+}
+
+func both_return() -> i64 {
+    comptime if never() {
+        return 1
+    } else {
+        return 4
+    }
+}
+
+const step: i64 = 2
+
+func steps<T>(v: T) -> string {
+    mut s = ""
+    comptime if reflect.is_struct<T>() {
+        s = "struct:"
+    }
+    comptime for step in [1, 2, 3] {
+        comptime if step == 2 {
+            s = "{s}two "
+        } else {
+            s = "{s}{step} "
+        }
+    }
+    return s
+}
+
+func width<T>(v: T) -> i64 {
+    mut n = 0
+    comptime if reflect.is_struct<T>() {
+        comptime for f in reflect.fields<T>() {
+            n = n + 1
+        }
+    }
+    return n
+}
+
+func kind<T>(v: T) -> string {
+    mut out = "other"
+    comptime if is_rec<T>() {
+        out = "struct"
+    }
+    return out
+}
+
+struct Bag<T> {
+    v: T
+
+    func show(self) -> string {
+        comptime if reflect.is_struct<T>() {
+            return "struct {self.v.x}"
+        }
+        return "other"
+    }
+}
+
+extend Bag<T> {
+    func names(self) -> string {
+        comptime if reflect.is_struct<T>() {
+            return field_names<T>()
+        }
+        return "none"
+    }
+
+    func count(self) -> i64 {
+        mut n = 0
+        comptime if reflect.is_struct<T>() {
+            comptime for f in reflect.fields<T>() {
+                n = n + 1
+            }
+        }
+        return n
+    }
+}
+
+enum Maybe<T> {
+    Has(T)
+    Empty
+
+    func show(self) -> string {
+        comptime if reflect.is_struct<T>() {
+            return "struct"
+        }
+        return "other"
+    }
+}
+
+func field_names<T>() -> string {
+    mut s = ""
+    comptime for f in reflect.fields<T>() {
+        s = "{s}{f.name};"
+    }
+    return s
+}
+
+test "an else-if chain keeps the arm of the first condition that holds" {
+    assert chain_second() == 2
+    assert chain_else() == 3
+    assert chain_none() == 0
+}
+
+test "a comptime if inside a comptime func is an if" {
+    let n = inner()
+    assert n == 1
+}
+
+test "a generic comptime if is decided for each instance" {
+    assert kind(Pt(x: 1)) == "struct"
+    assert kind(5) == "other"
+}
+
+test "a comptime if on the type's own parameter is decided for each instance of a method" {
+    assert Bag(v: Pt(x: 9)).show() == "struct 9"
+    assert Bag(v: 5).show() == "other"
+    assert Bag(v: Pt(x: 1)).names() == "x;"
+    assert Bag(v: 5).names() == "none"
+    assert Maybe.Has(Pt(x: 1)).show() == "struct"
+    assert Maybe.Has(5).show() == "other"
+}
+
+test "a nested comptime if is settled" {
+    assert nested() == 21
+}
+
+test "a comptime if whose arms both return is the function's return" {
+    assert both_return() == 4
+}
+
+test "a comptime for in an arm the instance drops isn't written out" {
+    assert width(Pt(x: 1)) == 1
+    assert width(5) == 0
+    assert Bag(v: Pt(x: 1)).count() == 1
+    assert Bag(v: 5).count() == 0
+}
+
+test "a comptime for item hides a module const of its name in a per-instance copy" {
+    assert steps(5) == "1 two 3 "
+    assert steps(Pt(x: 1)) == "struct:1 two 3 "
+}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! `rask describe` — structured module API summaries.
 
+pub mod api_file;
 pub mod extract;
 pub mod text;
 pub mod types;
@@ -14,7 +15,7 @@ pub fn describe(source: &str, file: &str, opts: DescribeOpts) -> ModuleDescripti
     let mut parser = rask_parser::Parser::new(lex_result.tokens);
     let parse_result = parser.parse();
 
-    extract::extract(&parse_result.decls, file, &opts)
+    extract::extract(&parse_result.decls, source, file, &opts)
 }
 
 /// Serialize a description to JSON.

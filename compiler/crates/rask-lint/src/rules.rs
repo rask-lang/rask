@@ -4,60 +4,55 @@
 use rask_ast::decl::{Decl, DeclKind};
 use rask_ast::Span;
 
-use crate::types::{LintDiagnostic, LintOpts};
+use rask_ast::allow_names::LintRule;
+
+use crate::types::{Finding, LintDiagnostic, LintOpts};
 use crate::{naming, idiom, style, util};
 
-/// A lint rule: id, check function.
-struct Rule {
-    id: &'static str,
-    check: fn(&[Decl], &str) -> Vec<LintDiagnostic>,
-}
-
-/// All registered rules.
-fn all_rules() -> Vec<Rule> {
-    vec![
-        // Naming conventions
-        Rule { id: "naming/from", check: naming::check_from },
-        Rule { id: "naming/into", check: naming::check_into },
-        Rule { id: "naming/as", check: naming::check_as },
-        Rule { id: "naming/to", check: naming::check_to },
-        Rule { id: "naming/is", check: naming::check_is },
-        Rule { id: "naming/with", check: naming::check_with },
-        Rule { id: "naming/try", check: naming::check_try },
-        Rule { id: "naming/or_suffix", check: naming::check_or_suffix },
-        // Idiomatic patterns
-        Rule { id: "idiom/unwrap-production", check: idiom::check_unwrap_production },
-        Rule { id: "idiom/missing-ensure", check: idiom::check_missing_ensure },
-        Rule { id: "idiom/large-unsafe-block", check: idiom::check_large_unsafe_blocks },
-        Rule { id: "idiom/duck-interface", check: idiom::check_duck_interface },
-        Rule { id: "idiom/equality-absent-check", check: idiom::check_equality_absent_check },
-        Rule { id: "idiom/match-on-optional", check: idiom::check_match_on_optional },
-        Rule { id: "idiom/mod-for-index", check: idiom::check_mod_for_index },
-        // Style
-        Rule { id: "style/snake-case-func", check: style::check_snake_case_func },
-        Rule { id: "style/pascal-case-type", check: style::check_pascal_case_type },
-        Rule { id: "style/public-return-type", check: style::check_public_return_type },
-    ]
-}
-
-/// Rules that read the checked program rather than the syntax. `rask lint`
-/// runs them itself and hands their findings to `lint_with`.
-pub const SEMANTIC_RULES: &[&str] = &["idiom/inferred-signature"];
-
-/// Every registered rule id, for the check that `@allow` names one that exists.
-pub fn rule_ids() -> Vec<&'static str> {
-    all_rules().into_iter().map(|r| r.id).collect()
+/// The check behind each rule. Exhaustive, so a rule declared in
+/// `rask_ast::allow_names` without a check here doesn't compile. `None` is a
+/// rule that reads the checked program rather than the syntax: `rask lint`
+/// works its findings out itself and hands them to `lint_with`.
+fn check_of(rule: LintRule) -> Option<fn(&[Decl], &str) -> Vec<Finding>> {
+    Some(match rule {
+        LintRule::NamingFrom => naming::check_from,
+        LintRule::NamingInto => naming::check_into,
+        LintRule::NamingAs => naming::check_as,
+        LintRule::NamingTo => naming::check_to,
+        LintRule::NamingIs => naming::check_is,
+        LintRule::NamingWith => naming::check_with,
+        LintRule::NamingTry => naming::check_try,
+        LintRule::NamingOrSuffix => naming::check_or_suffix,
+        LintRule::IdiomUnwrapProduction => idiom::check_unwrap_production,
+        LintRule::IdiomMissingEnsure => idiom::check_missing_ensure,
+        LintRule::IdiomLargeUnsafeBlock => idiom::check_large_unsafe_blocks,
+        LintRule::IdiomDuckInterface => idiom::check_duck_interface,
+        LintRule::IdiomEqualityAbsentCheck => idiom::check_equality_absent_check,
+        LintRule::IdiomMatchOnOptional => idiom::check_match_on_optional,
+        LintRule::IdiomModForIndex => idiom::check_mod_for_index,
+        LintRule::IdiomInferredSignature => return None,
+        LintRule::StyleSnakeCaseFunc => style::check_snake_case_func,
+        LintRule::StylePascalCaseType => style::check_pascal_case_type,
+        LintRule::StylePublicReturnType => style::check_public_return_type,
+    })
 }
 
 /// Run selected rules against declarations.
 pub fn run_rules(decls: &[Decl], source: &str, opts: &LintOpts, semantic: Vec<LintDiagnostic>) -> Vec<LintDiagnostic> {
     let mut results: Vec<LintDiagnostic> = semantic.into_iter().filter(|d| should_run(&d.rule, opts)).collect();
 
-    for rule in all_rules() {
-        if !should_run(rule.id, opts) {
+    for &rule in LintRule::ALL {
+        let Some(check) = check_of(rule) else { continue };
+        if !should_run(rule.id(), opts) {
             continue;
         }
-        results.extend((rule.check)(decls, source));
+        results.extend(check(decls, source).into_iter().map(|f| LintDiagnostic {
+            rule: rule.id().to_string(),
+            severity: f.severity,
+            message: f.message,
+            location: f.location,
+            fix: f.fix,
+        }));
     }
 
     let scopes = allow_scopes(decls, source);
