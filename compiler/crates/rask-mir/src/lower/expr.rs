@@ -11785,6 +11785,18 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// The field a struct reads as (type.reads-as/RA1): its index in the
+    /// layout, and the field.
+    fn reads_as_field(&self, ty: &MirType) -> Option<(usize, rask_layout::FieldLayout)> {
+        let MirType::Struct(id) = ty else { return None };
+        let layout = self.ctx.struct_layouts.get(id.id as usize)?;
+        let key = layout.key.as_ref()?;
+        let Some(rask_types::TypeDef::Struct { reads_as: Some(name), .. }) = self.ctx.type_defs.get(key.id) else {
+            return None;
+        };
+        layout.fields.iter().enumerate().find(|(_, f)| &f.name == name).map(|(i, f)| (i, f.clone()))
+    }
+
     /// The `debug` a struct or enum writes for itself
     /// (`rask_mono::MonoProgram::own_debugs`). By the checker's type: a
     /// generic declaration's instances share one layout, and each has its
@@ -11897,6 +11909,23 @@ impl<'a> MirLowerer<'a> {
             MirType::Struct(_) | MirType::Enum(_) if self.own_debug(ty, decl).is_some() => {
                 let own = self.own_debug(ty, decl).expect("checked by the guard");
                 Ok(call(self, self.ctx.call_func(own), vec![op.clone()]))
+            }
+            // A struct that reads as one of its fields renders as that field
+            // (type.reads-as/RA2): `{s.trim():debug}` reads through to the
+            // text, and a slice held anywhere else renders the same way.
+            MirType::Struct(_) if self.reads_as_field(ty).is_some() => {
+                let (i, f) = self.reads_as_field(ty).expect("checked by the guard");
+                let field_decl = if f.is_type_param {
+                    decl.and_then(|d| self.struct_fields_of(d))
+                        .and_then(|fs| fs.into_iter().find(|(n, _)| *n == f.name))
+                        .map_or_else(|| f.ty.clone(), |(_, t)| t)
+                } else {
+                    f.ty.clone()
+                };
+                let field_ty = self.ctx.type_to_mir(&field_decl);
+                let field = self.builder.alloc_temp(field_ty.clone());
+                self.read_layout_field(field, op.clone(), i as u32, &f, &field_ty, f.offset);
+                self.debug_render_value(&MirOperand::Local(field), &field_ty, Some(&field_decl), depth)
             }
             MirType::Struct(_) | MirType::Enum(_) if depth + 1 < MAX_DEPTH => {
                 Ok(self

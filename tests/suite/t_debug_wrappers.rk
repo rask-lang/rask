@@ -9,6 +9,7 @@
 
 import memory.Rack
 import memory.Link
+import string.StringView
 
 enum Fault {
     Bad
@@ -183,4 +184,16 @@ test "a container whose type was inferred from its literal" {
     assert "{vp:debug}" == "[Pt(x: 1, y: 2.5)]"
     let m = Map.from([("k", 1.5)])
     assert "{m:debug}" == "Map \{ \"k\": 1.5 \}"
+}
+
+struct Line {
+    text: StringView
+    n: i64
+}
+
+test "G6 — a struct that reads as a field renders as that field" {
+    let s = "  hi  "
+    assert "{s.trim():debug}" == "\"hi\""
+    let l = Line(text: s.trim().view(), n: 1)
+    assert "{l:debug}" == "Line(text: \"hi\", n: 1)"
 }
