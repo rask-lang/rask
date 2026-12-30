@@ -33,7 +33,7 @@ fn no_stdlib_module_names_a_layer_above_its_own() {
     let file_names: HashMap<u16, &'static str> = stub_sources().map(|(name, _, id)| (id, name)).collect();
     let layer = |file_id: u16| file_names.get(&file_id).and_then(|n| layer_of(n)).map(|l| (l, file_names[&file_id]));
 
-    let stdlib = StubRegistry::compilable_decls();
+    let stdlib = StubRegistry::compilable_decls(&rask_stdlib::Reach::everything());
     let resolved = rask_resolve::resolve(rask_resolve::ResolveInput { decls: &[], stdlib, package: None, copies: &Default::default() }).unwrap_or_else(|errs| {
         panic!("the stdlib doesn't resolve on its own: {errs:?}");
     });

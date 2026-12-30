@@ -195,6 +195,8 @@ pub enum UnsafeCategory {
 pub struct TypeChecker {
     /// Symbol table from resolution.
     pub(super) resolved: ResolvedProgram,
+    /// The stdlib files the program carries, handed on to `TypedProgram`.
+    pub(super) stdlib_reach: rask_stdlib::Reach,
     /// Type registry.
     pub(super) types: TypeTable,
     /// Inference state.
@@ -908,6 +910,7 @@ impl TypeChecker {
         );
         Self {
             resolved,
+            stdlib_reach: rask_stdlib::Reach::everything(),
             conformance_disambiguation: HashMap::new(),
             conformance_interfaces: HashMap::new(),
             declared_methods: HashMap::new(),
@@ -1703,6 +1706,7 @@ impl TypeChecker {
         };
 
         let program = TypedProgram {
+            stdlib_reach: self.stdlib_reach,
             symbols: self.resolved.symbols,
             resolutions: self.resolved.resolutions,
             body_locals: self.resolved.body_locals,
@@ -2108,17 +2112,19 @@ pub fn typecheck(
     operator_calls: &std::collections::HashSet<NodeId>,
     target: rask_ast::Target,
     calls: &crate::CallConditions,
+    reach: &rask_stdlib::Reach,
 ) -> (TypedProgram, Vec<TypeError>) {
     let (resolved, pattern_modules) = drop_module_qualifiers(resolved, decls);
     write_header_params(&resolved, decls);
     let decided = crate::const_branches::decide(decls, &resolved, calls);
     let mut checker = TypeChecker::new(resolved, target);
+    checker.stdlib_reach = reach.clone();
     checker.operator_calls = operator_calls.clone();
     checker.decided_branches = decided.taken;
     checker.blanked_branches = decided.blanked;
     // Stdlib types register first so a program declaration of the same name
     // shadows rather than overwrites.
-    let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls();
+    let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls(reach);
     write_header_params(&checker.resolved, &mut stdlib_decls);
     let stdlib_decls = &stdlib_decls[..];
     checker.types.stdlib_mode = true;
@@ -2134,7 +2140,7 @@ pub fn typecheck(
     // itself) and list each method twice (#1553).
     // The stdlib's own operators go in the same set: its bodies are checked
     // here too, and `path / "x"` in path.rk is an operator like any other.
-    let stdlib = rask_stdlib::StubRegistry::compilable();
+    let stdlib = rask_stdlib::StubRegistry::compilable(reach);
     checker.operator_calls.extend(stdlib.operator_calls.iter().copied());
     // A module const goes ahead of the bodies, which read its type. An
     // extern goes in for its signature, which the backends read.
