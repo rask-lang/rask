@@ -242,7 +242,10 @@ impl TypeChecker {
                 // v.as_sequence()).flatten()` settles `flatten` only there.
                 // Dropped here, `r` took any type at all, and native lowering
                 // found no receiver type for `r.len()` (#2045).
-                c @ TypeConstraint::ElementOf { .. } => self.deferred_shapes.push(c),
+                c @ TypeConstraint::ElementOf { node, .. } => {
+                    self.remember_scope(node);
+                    self.deferred_shapes.push(c)
+                }
                 // The same holds for anything else waiting on that item, or on
                 // any value that settles in the retry: `r[0]`, `x!`, a `?.`
                 // read. Dropped here, `let first = r[0]` had no type (#2045).
@@ -962,7 +965,7 @@ impl TypeChecker {
             }
 
             TypeConstraint::ElementOf { container, elem, node, span } => {
-                self.resolve_element_of(container, elem, node, span)
+                self.in_written_scope(Some(node), |this| this.resolve_element_of(container, elem, node, span))
             }
 
             TypeConstraint::CollectionLiteral { literal, elems, span } => {
@@ -1124,7 +1127,9 @@ impl TypeChecker {
             }
             ContainerElem::NotIterable => Err(TypeError::NotIterable {
                 found: self.nameable(&resolved),
-                shape: if resolved.heap_payload().is_some() {
+                shape: if matches!(&resolved, Type::UnresolvedNamed(_)) {
+                    super::errors::NotIterableShape::TypeParam { source: self.loop_sources.get(&node).cloned() }
+                } else if resolved.heap_payload().is_some() {
                     super::errors::NotIterableShape::Heap { source: self.loop_sources.get(&node).cloned() }
                 } else if self.channel_element_type(&resolved).is_some() {
                     super::errors::NotIterableShape::ChannelEnd
