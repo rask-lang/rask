@@ -2360,7 +2360,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     found.extend(tasks::lost_writes(&frame, program));
     found.extend(tasks::carried_loans(&frame, program));
     found.extend(tasks::task_bound(&frame, program));
-    found.extend(tasks::task_bound_boxes(&frame));
+    found.extend(tasks::refused_boxes(&frame));
     let held = exclusive::check(&frame, program, modes);
     // A closure that writes `n` holds it outright: changing `n` while it
     // lives is MC2's report, not a second one about reading.
