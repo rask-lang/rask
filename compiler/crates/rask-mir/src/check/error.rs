@@ -1157,6 +1157,9 @@ pub enum ClosureEscape {
     /// Stored in a `mutate` parameter: the caller's variable, which outlives
     /// the call.
     Caller,
+    /// Carried by a task whose handle leaves its block, or sent on a channel:
+    /// another task may run it after this frame is gone (CV3, conc.async/S5).
+    Task,
 }
 
 /// What the variable limiting a closure is to this frame.

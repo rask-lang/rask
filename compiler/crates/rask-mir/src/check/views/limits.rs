@@ -469,6 +469,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         }
         inner != outer
     };
+    let carrying: BTreeSet<LocalId> = func.carrying_tasks.iter().map(|t| t.closure).collect();
     let live_after = live_after_each(func);
     let mut given_seen = BTreeSet::new();
     let mut changed_seen = BTreeSet::new();
@@ -567,6 +568,43 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 }
                 found.push(Finding::PointedAtChanged { changed: frame.name_of(changed).unwrap_or_default(), holder, in_body, at: stmt.span });
             }
+            // A closure that goes to another task, carried by a task that
+            // leaves its block or sent on a channel, may run after anything
+            // this frame or its caller holds is gone, so it can't point at
+            // any of it (mem.closures/CV3, conc.async/S5). `g` moved in
+            // carries what it captured; `g.clone()` points where `g` does.
+            let crossing: Vec<LocalId> = match &stmt.kind {
+                MirStmtKind::ClosureCreate { dst, captures, .. } if carrying.contains(dst) => {
+                    captures.iter().map(|c| c.local_id).collect()
+                }
+                MirStmtKind::Call { func: callee, args, .. } if callee.effects().crosses_task => args
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| keeps_arg(modes, callee, *j))
+                    .filter_map(|(_, a)| crate::analysis::uses::operand_local(a))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for value in crossing {
+                let named_as = root(value);
+                for (limit, link, _, _) in of(&state.limits, value) {
+                    // A lent value carried itself is E0982's.
+                    if link || named_as == Some(limit) || !seen.insert((stmt.span.start, limit, None)) {
+                        continue;
+                    }
+                    found.push(Finding::OutlivesLimit {
+                        value: named_as.and_then(|r| frame.name_of(r)),
+                        limit: frame.name_of(limit).unwrap_or_default(),
+                        limiter: limiter(limit),
+                        into: None,
+                        caller: false,
+                        task: true,
+                        link: false,
+                        carried: false,
+                        at: stmt.span,
+                    });
+                }
+            }
             let stored: Vec<(LocalId, LocalId)> = match &stmt.kind {
                 MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => vec![(*dst, *v)],
                 MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => vec![(frame.place(*addr).root, *v)],
@@ -601,6 +639,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                             limiter: limiter(limit),
                             into: frame.name_of(target),
                             caller: lent && !link,
+                            task: false,
                             link,
                             carried: link && ty_of(value).and_then(can_hold) != Some(true),
                             at: stmt.span,
@@ -629,6 +668,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 limiter: limiter(limit),
                 into: None,
                 caller: false,
+                task: false,
                 link,
                 carried: link && ty_of(*v).and_then(can_hold) != Some(true),
                 at: b.terminator.span,

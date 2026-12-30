@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A clone of a pointing closure sent to another task (E0862, CV2, CV3,
+// conc.async/S5).
+//
+// `g` stays in its frame, so it points at `w` instead of carrying it, and a
+// clone points there too. A task that leaves its block, or a channel, takes
+// the clone past the frame: the other task called it after `w` was freed and
+// read garbage (#3015). Moving `g` itself is fine: then it carries `w`.
+
+import async.Channel
+import thread.Thread
+
+func detached() {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w.len()
+    let g2 = g.clone()
+    // ERROR: E0862 — the task outlives `w`, which `g2` points at
+    Thread.spawn { println("{g2()}") }.detach()
+    println("{g()}")
+}
+
+func sent() {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w.len()
+    let (tx, rx) = Channel<func() -> usize>.buffered(1)
+    // ERROR: E0862 — sent on a channel, the same
+    tx.send(g.clone())!
+    println("{g()} {rx.receive()!()}")
+}
+
+// A clone of a lent closure may point into the caller's frame.
+func lent(f: func() -> i64) {
+    let g = f.clone()
+    // ERROR: E0862 — the task outlives the call `f` is lent for
+    Thread.spawn { println("{g()}") }.detach()
+}
+
+// OK: the closure itself moves in and carries `w`.
+func moved() {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w.len()
+    Thread.spawn { println("{g()}") }.detach()
+}
+
+// OK: a task joined in its block borrows, so the clone may point.
+func joined() {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w.len()
+    let g2 = g.clone()
+    let h = Thread.spawn { g2() }
+    println("{h.join()!} {g()}")
+}
+
+// OK: taken, the closure is this frame's to hand on.
+func taken(take f: func() -> i64) {
+    Thread.spawn { println("{f()}") }.detach()
+}
+
+func main() {
+    detached()
+    sent()
+    lent(|| 3)
+    moved()
+    joined()
+    taken(|| 4)
+}

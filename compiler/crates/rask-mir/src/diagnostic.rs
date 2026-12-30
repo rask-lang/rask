@@ -2342,6 +2342,23 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a closure that stays in its frame points at what it captured instead of carrying it, and a clone of it points there too, so it can't outlive any of them (CV2, MC3)")
             }
 
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Task, limiter } => {
+                let shown = if name == "<closure>" { "this closure".to_string() } else { format!("`{name}`") };
+                let whose = match limiter {
+                    Limiter::Own => format!("`{local}` dies with this frame"),
+                    Limiter::Lent | Limiter::LentClosure => format!("`{local}` is the caller's, lent only for this call"),
+                };
+                let fix = match limiter {
+                    Limiter::Own => format!("move the closure itself to the task instead of a clone, so it carries `{local}`; or join the task in this block so it borrows"),
+                    Limiter::Lent | Limiter::LentClosure => format!("take `{local}` (`take {local}: ...`) and move it to the task; or join the task in this block so it borrows"),
+                };
+                Diagnostic::error(format!("{shown} goes to another task but points at `{local}`"))
+                    .with_code("E0862")
+                    .with_primary(self.span, format!("the other task may run after `{local}` is gone; {whose}"))
+                    .with_fix(fix)
+                    .with_why("a closure that stays in its frame points at what it captured instead of carrying it, and a clone of it points there too. A task that leaves its block, or a channel, takes it past that frame (CV2, CV3, conc.async/S5)")
+            }
+
             ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Block, .. } => {
                 let shown = if name == "<closure>" { "this closure".to_string() } else { format!("the closure in `{name}`") };
                 Diagnostic::error(format!("{shown} outlives `{local}`, which it points at"))
