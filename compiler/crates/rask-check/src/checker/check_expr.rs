@@ -10049,7 +10049,8 @@ impl TypeChecker {
             if !seen.insert(span) {
                 continue;
             }
-            match self.ctx.apply(&container) {
+            // `hv[7]` on a `Heap<f32x4>` indexes the vector in the block.
+            match self.ctx.apply(&container).peel_heap().clone() {
                 ty @ Type::SimdVector { lanes: ArrayLen::Known(lanes), .. } => {
                     if usize::try_from(index).map_or(true, |i| i >= lanes) {
                         self.errors.push(TypeError::LaneIndexOutOfRange { ty, index, lanes, span });
