@@ -4951,6 +4951,38 @@ func main() {
     assert!(ok, "should type-check: {}", out);
 }
 
+// A libc header's declarations are the header's, whatever else is in the
+// build. fs.rk used to declare `strlen -> usize` and `fclose(*u8)` itself, and
+// those replaced the header's when fs was imported: `c.strlen` changed type
+// and `c.fclose(fp)` refused the header's own `FILE *` (#2984).
+#[test]
+fn c_import_type_does_not_depend_on_stdlib_imports() {
+    for prelude in ["", "import fs\n"] {
+        let rask = rask_binary();
+        let tmp = std::env::temp_dir().join(format!("rask_cstrlen_{}_{}.rk", std::process::id(), next_tmp_id()));
+        let source = format!(
+            "import c \"stdio.h\"\nimport c \"string.h\"\n{prelude}\n\
+             func main() {{\n\
+             \x20   let s = \"hello\".to_cstring()!\n\
+             \x20   let n: c_size = unsafe c.strlen(s.as_ptr())\n\
+             \x20   let m: usize = n.wrap<usize>()\n\
+             \x20   let back: c_size = m.wrap<c_size>()\n\
+             \x20   let fp = unsafe c.fopen(s.as_ptr(), \"r\".to_cstring()!.as_ptr())\n\
+             \x20   if fp != none {{\n\
+             \x20       unsafe c.fclose(fp)\n\
+             \x20   }}\n\
+             \x20   println(\"{{m}} {{back}}\")\n\
+             }}\n"
+        );
+        std::fs::write(&tmp, &source).unwrap();
+        let out = Command::new(&rask).arg("run").arg(&tmp).output().expect("failed to run rask run");
+        let _ = std::fs::remove_file(&tmp);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "with {prelude:?}: {text}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "5 5", "with {prelude:?}: {text}");
+    }
+}
+
 // CI3: a C call needs `unsafe`, reached through the namespace or not.
 #[test]
 fn c_import_call_needs_unsafe() {
@@ -12915,4 +12947,13 @@ fn a_name_like_a_script_const_reads_nothing() {
             "{mode}: {err}"
         );
     }
+}
+
+/// A delete that can't say which node it took (`r.delete(v[0])`) took one
+/// from `r`: links into other racks still name live nodes (#2894).
+#[test]
+fn an_unvouched_delete_spares_other_racks() {
+    let expected = "7 8 0\n";
+    assert_eq!(run_native("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "native");
+    assert_eq!(run_interp("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "interp");
 }

@@ -2,13 +2,13 @@
 // A program function named like something the stdlib declares is the
 // program's own, wherever it's reached from.
 //
-// fs.rk declares `extern "C" func strlen`; a program `func strlen` used to
-// share its name below the checker, so native called libc (#2245) or, with
+// fs.rk declares `extern "C" func rask_libc_strlen`; a program function of
+// that name used to share it below the checker, so native called libc (#2245) or, with
 // a different signature, crashed inside `fs.exists` (#1760).
 
 import fs
 
-func strlen(x: i64) -> i64 {
+func rask_libc_strlen(x: i64) -> i64 {
     return 99
 }
 
@@ -27,7 +27,7 @@ comptime func cmax(a: i64, b: i64) -> i64 {
 const PICKED: i64 = cmax(3, 9)
 
 test "the program's strlen, and fs still reaches libc's" {
-    assert strlen(1) == 99
+    assert rask_libc_strlen(1) == 99
     assert !fs.exists("/no/such/file/anywhere")
 }
 
