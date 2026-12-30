@@ -1342,7 +1342,7 @@ impl<'a> Frame<'a> {
 
     /// The variant a fresh enum slot is being built as.
     fn payload_of(&self, root: LocalId) -> Option<Wrapper> {
-        let ty = &self.func.locals.iter().find(|x| x.id == root)?.ty;
+        let ty = &self.func.locals.get(root)?.ty;
         Some(match ty {
             MirType::Option(_) => Wrapper::Some,
             // The tag's first byte: 0 is Ok.
@@ -1566,11 +1566,11 @@ impl<'a> Frame<'a> {
     }
 
     fn ty_of(&self, l: LocalId) -> Option<&MirType> {
-        self.func.locals.iter().chain(&self.func.params).find(|x| x.id == l).map(|x| &x.ty)
+        self.func.local(l).map(|x| &x.ty)
     }
 
     fn name_of(&self, l: LocalId) -> Option<String> {
-        self.func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone())
+        self.func.locals.get(l).and_then(|x| x.name.clone())
     }
 
     /// The views one statement hands to something that keeps them.

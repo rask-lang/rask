@@ -236,7 +236,7 @@ mod tests {
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,
-            locals: vec![],
+            locals: vec![].into(),
             blocks: vec![MirBlock {
                 id: BlockId(0),
                 statements: stmts,

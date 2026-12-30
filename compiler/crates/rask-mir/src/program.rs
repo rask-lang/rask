@@ -137,7 +137,7 @@ mod tests {
                 name: Some("x".to_string()),
                 ty: MirType::I32,
                 is_param: false,
-            }],
+            }].into(),
             blocks: vec![MirBlock {
                 id: BlockId(0),
                 statements: vec![],
@@ -229,7 +229,7 @@ mod tests {
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,
-            locals: vec![],
+            locals: vec![].into(),
             blocks: vec![MirBlock {
                 id: BlockId(0),
                 statements: vec![],

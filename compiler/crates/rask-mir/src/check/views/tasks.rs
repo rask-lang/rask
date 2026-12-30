@@ -545,7 +545,7 @@ pub(super) fn carried_loans(frame: &Frame, program: &Program) -> Vec<Finding> {
                 .find(|d| d.local == src && d.declared != rask_check::CopyVerdict::Move && !taken(func, src))
                 .and_then(|d| d.moves_here.clone());
             let Some(lender) = loaner(func, src).or(instance_ty.as_ref().map(|_| Loaner::Caller)) else { continue };
-            let Some(name) = func.locals.iter().find(|l| l.id == src).and_then(|l| l.name.clone()) else { continue };
+            let Some(name) = func.locals.get(src).and_then(|l| l.name.clone()) else { continue };
             let at = body
                 .and_then(|b| program.capture_uses.get(&b))
                 .and_then(|u| u.get(&offset))

@@ -183,7 +183,7 @@ mod tests {
                 MirLocal { id: local(1), name: Some("_t".into()), ty: MirType::Buffer, is_param: false },
                 MirLocal { id: local(2), name: Some("arg".into()), ty: MirType::Buffer, is_param: false },
                 MirLocal { id: local(3), name: Some("other".into()), ty: MirType::I64, is_param: false },
-            ],
+            ].into(),
             blocks: vec![MirBlock {
                 id: BlockId(0),
                 statements: stmts,

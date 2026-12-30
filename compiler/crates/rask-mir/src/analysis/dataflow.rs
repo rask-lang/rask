@@ -339,7 +339,7 @@ mod tests {
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,
-            locals: vec![],
+            locals: vec![].into(),
             blocks,
             entry_block: block(0),
             is_extern_c: false,

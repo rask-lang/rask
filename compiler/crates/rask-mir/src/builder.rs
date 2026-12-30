@@ -2,7 +2,7 @@
 
 //! BlockBuilder - helper for CFG construction during lowering.
 
-use crate::{BlockId, LocalId, MirBlock, MirFunction, MirLocal, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, MirType};
+use crate::{BlockId, LocalId, MirBlock, Locals, MirFunction, MirLocal, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, MirType};
 use rask_ast::Span;
 
 pub struct BlockBuilder {
@@ -94,7 +94,7 @@ impl BlockBuilder {
             lends_from: None,
             params: Vec::new(),
             ret_ty,
-            locals: Vec::new(),
+            locals: Locals::new(),
             blocks: vec![MirBlock {
                 id: entry_block,
                 statements: Vec::new(),
@@ -261,9 +261,7 @@ impl BlockBuilder {
     /// Give an existing local a name. Used when a binding takes over a temp
     /// rather than copying out of it, so the dump still shows the source name.
     pub fn name_local(&mut self, id: LocalId, name: String) {
-        if let Some(local) = self.function.locals.iter_mut().find(|l| l.id == id) {
-            local.name = Some(name);
-        }
+        self.function.locals.set_name(id, Some(name));
         self.note_scope(id);
     }
 
@@ -313,9 +311,7 @@ impl BlockBuilder {
         for d in self.function.field_debts.iter_mut().filter(|d| d.owner == from) {
             d.owner = to;
         }
-        if let Some(l) = self.function.locals.iter_mut().find(|l| l.id == from) {
-            l.name = None;
-        }
+        self.function.locals.set_name(from, None);
         self.function.local_scopes.remove(&from);
     }
 
@@ -786,8 +782,7 @@ impl BlockBuilder {
 
     /// Look up the MIR type of a local by its ID.
     pub fn local_type(&self, id: LocalId) -> Option<MirType> {
-        self.function.locals.iter()
-            .find(|l| l.id == id)
+        self.function.locals.get(id)
             .map(|l| l.ty.clone())
     }
 
@@ -797,9 +792,7 @@ impl BlockBuilder {
     /// destination local before the body is lowered, but the body's type isn't
     /// known until after.
     pub fn set_local_type(&mut self, id: LocalId, ty: MirType) {
-        if let Some(local) = self.function.locals.iter_mut().find(|l| l.id == id) {
-            local.ty = ty;
-        }
+        self.function.locals.set_ty(id, ty);
     }
 
     /// Set the current source span. Subsequent push_stmt/terminate calls
