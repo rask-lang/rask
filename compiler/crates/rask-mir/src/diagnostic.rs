@@ -2667,6 +2667,10 @@ fn kept_whole_note(kept: &crate::check::error::KeptWhole, root: &str, path: &str
         KeptWhole::HeapResource { ty } => format!(
             "`{root}` is a `Heap` of `{ty}`, which has to be consumed, and nothing takes a value back out of a `Heap`"
         ),
+        KeptWhole::Node => format!(
+            "`{root}` is a link: `{path}` is the node's own field, and the rack \
+             still holds the node and frees the field with it"
+        ),
         KeptWhole::Other => return None,
     })
 }

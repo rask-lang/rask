@@ -1867,6 +1867,11 @@ fn kept_whole(frame: &Frame, root: LocalId) -> Option<KeptWhole> {
     if matches!(frame.ty_of(root), Some(MirType::Heap(_))) {
         return Some(KeptWhole::Heap);
     }
+    // `l.field` is the node's field, read in place (mem.racks/RK2): the
+    // rack still holds the node, and frees the field with it.
+    if matches!(frame.ty_of(root), Some(MirType::Link(_))) {
+        return Some(KeptWhole::Node);
+    }
     if param.is_none() && matches!(frame.ty_of(root), Some(MirType::Ptr)) {
         return Some(KeptWhole::Other);
     }
