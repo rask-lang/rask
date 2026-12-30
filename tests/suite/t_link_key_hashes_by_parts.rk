@@ -38,3 +38,22 @@ test "a struct key holding a link derives eq and hash" {
     assert (m.get(Named(name: "node number {n} with a long name", kid: a)) ?? -9) == 1
     assert (m.get(Named(name: "node number {n} with a long name", kid: none)) ?? -9) == -9
 }
+
+test "an optional link key still finds its entry" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let oa: Link<Kid>? = a
+    mut m: Map<Link<Kid>?, i64> = Map.new()
+    m.insert(oa, 1)
+    m.insert(oa, 2)
+    m.insert(none, 3)
+    m.insert(none, 4)
+    assert m.len() == 2
+    assert (m.get(oa) ?? -1) == 2
+    assert (m.get(none) ?? -1) == 4
+    mut s: Set<Link<Kid>?> = Set.new()
+    s.insert(a)
+    s.insert(none)
+    assert s.contains(a)
+    assert s.contains(none)
+}

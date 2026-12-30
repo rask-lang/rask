@@ -78,3 +78,60 @@ test "a link in a map an element owns names the copy's node" {
     let again = copy.corresponding(a)!
     assert again.tags[0].by_name["x"].to?
 }
+
+// A node field that holds links only one container down is no rack field of
+// its own, and the snapshot skipped it (#3067).
+struct Ent {
+    x: i64
+    groups: Map<i64, Vec<Link<Ent>>>
+    rows: Vec<Vec<Link<Ent>>>
+    keyed: Vec<Map<(Link<Ent>, i64), i64>>
+}
+
+func ent(x: i64) -> Ent {
+    return Ent(x: x, groups: Map.new(), rows: Vec.new(), keyed: Vec.new())
+}
+
+test "a link in a map value's vector names the copy's node" {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let b = r.insert(ent(2))
+    let c = r.insert(ent(3))
+    a.groups.insert(1, [b, c].to_vec())
+    mut copy = r.snapshot()
+    let cc = copy.corresponding(c)!
+    r.delete(c)
+    let ca = copy.corresponding(a)!
+    let g = ca.groups.get(1) ?? Vec.new()
+    assert g.len() == 2
+    assert g[1].x == 3
+    copy.delete(cc)
+    assert (copy.corresponding(a)!.groups.get(1) ?? Vec.new()).len() == 1
+}
+
+test "a link in a vector of vectors names the copy's node" {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let b = r.insert(ent(2))
+    a.rows.push([b].to_vec())
+    mut copy = r.snapshot()
+    r.delete(b)
+    let ca = copy.corresponding(a)!
+    assert ca.rows[0].len() == 1
+    assert ca.rows[0][0].x == 2
+}
+
+test "a link in a map key inside a vector names the copy's node" {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let b = r.insert(ent(2))
+    mut m: Map<(Link<Ent>, i64), i64> = Map.new()
+    m.insert((b, 1), 5)
+    a.keyed.push(m)
+    mut copy = r.snapshot()
+    let cb = copy.corresponding(b)!
+    r.delete(b)
+    let ca = copy.corresponding(a)!
+    assert ca.keyed[0].len() == 1
+    assert (ca.keyed[0].get((cb, 1)) ?? 0) == 5
+}
