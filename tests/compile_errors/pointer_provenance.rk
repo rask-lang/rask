@@ -150,7 +150,44 @@ func captured_and_returned() -> func() -> i32 {
 
 // Fine: items lent by a loop point into the collection, which outlives the
 // loop; a pointer from `malloc` points into nothing here and may cross.
+// A function handing its pointer parameter back passes on where it points
+// (#2847).
+func ident(p: *i32) -> *i32 { return p }
+
+func handed_back() -> *i32 {
+    mut k = 41
+    return ident(&k)             // ERROR: E0930
+}
+
+func handed_back_twice() -> *i32 {
+    mut k = 41
+    return ident(ident(&k))      // ERROR: E0930
+}
+
+func handed_back_to_a_task() {
+    mut k = 41
+    let q = ident(&k)
+    let t = Thread.spawn { return unsafe *q }   // ERROR: E0930
+    t.detach()
+}
+
+func handed_back_out_of_scope() {
+    mut keep = ident(unsafe malloc(4) as *i32)
+    if true {
+        mut k = 1
+        keep = ident(&k)
+    }
+    println(unsafe *keep)        // ERROR: E0929
+}
+
+// The caller's own pointer, handed back, still points where it did.
+func pass_on(p: *i32) -> *i32 { return ident(p) }
+
 func allowed() {
+    mut z: i32 = 1
+    let a = pass_on(&z)
+    println(unsafe *a)
+
     let names: Vec<string> = ["a", "b"]
     mut ptrs: Vec<*u8> = Vec.new()
     for n in names {
@@ -174,5 +211,7 @@ func main() {
     held_in_a_struct()
     written_under_a_view()
     sent_to_a_task()
+    handed_back_to_a_task()
+    handed_back_out_of_scope()
     allowed()
 }
