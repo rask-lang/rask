@@ -4322,14 +4322,6 @@ pub(super) enum ConformancePick {
 }
 
 impl TypeChecker {
-    /// type.generics/GT7: a type conforming to one generic interface more
-    /// than once has one filed method per conformance (`render$0`,
-    /// `render$1`), and the call's argument types pick one, the way an
-    /// operator's right operand picks its pair (OR1). An argument fits the
-    /// way it would be passed: an integer literal into a float, a value into
-    /// its optional. An unsuffixed literal takes a primitive parameter before
-    /// a type built from literals. `subst` binds the receiver's own type
-    /// parameters.
     /// The methods of `id` a call to `method` can land on: those of that
     /// name, and those filed under it by a conformance (`eq` for two
     /// `Equal` blocks, filed as two names). Copied so the caller can go on
@@ -4347,6 +4339,14 @@ impl TypeChecker {
             .collect()
     }
 
+    /// type.generics/GT7: a type conforming to one generic interface more
+    /// than once has one filed method per conformance (`render$0`,
+    /// `render$1`), and the call's argument types pick one, the way an
+    /// operator's right operand picks its pair (OR1). An argument fits the
+    /// way it would be passed: an integer literal into a float, a value into
+    /// its optional. An unsuffixed literal takes a primitive parameter before
+    /// a type built from literals. `subst` binds the receiver's own type
+    /// parameters.
     pub(super) fn pick_conformance_method(
         &self,
         type_id: crate::TypeId,
