@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a `mutate` `[T]` argument beside something else that sees
+// the same elements (type.arrays/AR8, conc.async/B2).
+//
+// The callee writes the cut's elements while it runs, so nothing else in the
+// call may read them: not a struct holding a cut, not a closure that reads or
+// changes the source. A `mutate` Vec is the same: the callee may replace an
+// element a held cut points at. A task that writes a cut races with the code before its join,
+// whichever part of the source each side cut. A `with` binding is a place of
+// its own (AR9), so one written by a task and beside it conflicts too.
+
+import thread.Thread
+
+struct Holder {
+    r: [i64]
+}
+
+func with_holder(mutate xs: [i64], h: Holder) {
+    xs[0] = 99
+    println("{h.r[0]}")
+}
+
+func holder_beside_cut() {
+    mut v = Vec.from([1, 2, 3, 4])
+    // ERROR: `h.r` reads `v[0]`, which `xs` writes [E1036]
+    with_holder(mutate v[..], Holder(r: v[0..1]))
+}
+
+func with_closure(mutate xs: [i64], grow: func()) {
+    grow()
+    xs[0] = 99
+}
+
+func closure_beside_cut() {
+    mut v = Vec.from([1, 2, 3, 4])
+    // ERROR: the closure may grow `v` while `xs` points into it [E1036]
+    with_closure(mutate v[..], || {
+        for i in 0..10 {
+            v.push(i)
+        }
+    })
+}
+
+func bump(mutate xs: [i64]) {
+    for i in 0..xs.len() {
+        xs[i] = xs[i] + 1
+    }
+}
+
+func task_beside_cut() {
+    mut v = Vec.from([0, 0, 0, 0])
+    // ERROR: the task writes `v[..2]` while the code below writes `v[1..]` [E0960]
+    let h = Thread.spawn {
+        bump(mutate v[..2])
+        return
+    }
+    bump(mutate v[1..])
+    h.join()!
+}
+
+func task_beside_binding() {
+    mut v = Vec.from([0, 0, 0, 0])
+    with v[..2] as left, v[2..] as right {
+        // ERROR: the task writes `left` while the code below writes it too [E0960]
+        let h = Thread.spawn {
+            bump(mutate left)
+            return
+        }
+        bump(mutate left)
+        bump(mutate right)
+        h.join()!
+    }
+}
+
+func with_peek(mutate xs: [i64], peek: func() -> i64) {
+    xs[0] = 99
+    println("{peek()}")
+}
+
+func reader_beside_cut() {
+    mut v = Vec.from([1, 2, 3, 4])
+    // ERROR: the closure reads `v[0]`, which `xs` writes [E0868]
+    with_peek(mutate v[..], || v[0])
+}
+
+func peek_beside_with() {
+    mut v = Vec.from([1, 2, 3, 4])
+    let peek = || v[0]
+    // ERROR: `left` writes `v[0]`, which `peek` reads [E0868]
+    with v[..2] as left {
+        left[0] = 99
+        println("{peek()}")
+    }
+}
+
+struct Rows {
+    r: [Vec<i64>]
+}
+
+func replace_first(mutate xs: Vec<Vec<i64>>, h: Rows) {
+    let e = h.r[0]
+    xs[0] = Vec.from([7])
+    println("{e.len()}")
+}
+
+func holder_beside_whole() {
+    mut v = Vec.from([Vec.from([1, 2, 3]), Vec.from([4])])
+    // ERROR: `h.r` reads `v[0]`, which the callee may replace [E1036]
+    replace_first(mutate v, Rows(r: v[0..1]))
+}
+
+func main() {
+    holder_beside_cut()
+    closure_beside_cut()
+    task_beside_cut()
+    task_beside_binding()
+    reader_beside_cut()
+    peek_beside_with()
+    holder_beside_whole()
+}

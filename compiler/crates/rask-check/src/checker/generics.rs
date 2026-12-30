@@ -197,6 +197,31 @@ impl TypeChecker {
     }
 
     /// Replace type parameter names (UnresolvedNamed) with concrete types.
+    /// The type of a call to a generic function or method whose inferred
+    /// return is still the variable `ret` here: its body returns what an
+    /// untyped helper's per-call copy returns, and those copies are checked
+    /// after every body. Substituting the call's type arguments into a
+    /// variable matches no name, so `outer<T>(v: T) { return wrap(v) }`
+    /// handed `main` the bare `T` (#2876). The call gets a variable of its
+    /// own instead, filled in once `ret` settles.
+    ///
+    /// Not inside the callee's own body: there `ret` is the return being
+    /// inferred, and a recursive call shares it.
+    pub(super) fn open_generic_return(&mut self, ret: Type, subst: &HashMap<&str, Type>, span: rask_ast::Span) -> Type {
+        let own_return = self.current_return_type.as_ref().map(|r| self.ctx.apply(r));
+        if own_return.as_ref() == Some(&ret) {
+            return ret;
+        }
+        let result = self.ctx.fresh_var();
+        self.ctx.add_constraint(super::inference::TypeConstraint::GenericReturn {
+            ret,
+            args: subst.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+            result: result.clone(),
+            span,
+        });
+        result
+    }
+
     pub fn substitute_type_params(ty: &Type, subst: &HashMap<&str, Type>) -> Type {
         match ty {
             Type::UnresolvedNamed(name) => {
@@ -233,6 +258,9 @@ impl TypeChecker {
             // back "type is still open here" (#696).
             Type::RawPtr(inner) => {
                 Type::RawPtr(Box::new(Self::substitute_type_params(inner, subst)))
+            }
+            Type::ArrayView(inner) => {
+                Type::ArrayView(Box::new(Self::substitute_type_params(inner, subst)))
             }
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::substitute_type_params(a, subst)),
             Type::Tuple(elems) => {
@@ -297,6 +325,7 @@ impl TypeChecker {
                 err: Box::new(Self::map_projections(err, f)),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(Self::map_projections(inner, f))),
+            Type::ArrayView(inner) => Type::ArrayView(Box::new(Self::map_projections(inner, f))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::map_projections(a, f)),
             Type::Array { elem, len } => Type::Array { elem: Box::new(Self::map_projections(elem, f)), len: len.map(|t| Self::map_projections(t, f)), },
             Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(Self::map_projections(elem, f)), lanes: lanes.map(|t| Self::map_projections(t, f)) },
@@ -621,6 +650,7 @@ impl TypeChecker {
                 lanes: len.map(|t| self.freshen_free_type_params(t, seen)),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.freshen_free_type_params(inner, seen))),
+            Type::ArrayView(inner) => Type::ArrayView(Box::new(self.freshen_free_type_params(inner, seen))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.freshen_free_type_params(a, seen)),
             Type::UnresolvedGeneric { name, args } => Type::UnresolvedGeneric {
                 name: name.clone(),

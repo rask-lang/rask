@@ -101,6 +101,7 @@ impl TypeChecker {
                 TypeConstraint::Coalesce { .. }
                     | TypeConstraint::Projection { .. }
                     | TypeConstraint::Lanewise { .. }
+                    | TypeConstraint::GenericReturn { .. }
                     | TypeConstraint::Unwrap { .. }
                     | TypeConstraint::Deref { .. }
                     | TypeConstraint::Not { .. }
@@ -253,6 +254,7 @@ impl TypeChecker {
                 | TypeConstraint::OptionalChain { .. }
                 | TypeConstraint::TakePlace { .. }
                 | TypeConstraint::Lanewise { .. }
+                | TypeConstraint::GenericReturn { .. }
                 | TypeConstraint::Projection { .. }) => {
                     if Self::shape_waits_on(&c).is_some_and(|t| matches!(self.ctx.apply(t), Type::Var(_))) {
                         self.deferred_shapes.push(c);
@@ -431,6 +433,7 @@ impl TypeChecker {
             TypeConstraint::TakePlace { place, .. } => Some(place),
             TypeConstraint::Projection { base, .. } => Some(base),
             TypeConstraint::Lanewise { arg, .. } => Some(arg),
+            TypeConstraint::GenericReturn { ret, .. } => Some(ret),
             TypeConstraint::Coalesce { default, .. } => Some(default),
             _ => None,
         }
@@ -622,10 +625,21 @@ impl TypeChecker {
         // never comes from a default, so the type argument is the argument
         // type itself.
         for c in std::mem::take(&mut self.deferred_shapes) {
-            if let TypeConstraint::Lanewise { param, arg, span, .. } = c {
-                if let Err(e) = self.unify(&param, &arg, span) {
-                    self.errors.push(e);
+            match c {
+                TypeConstraint::Lanewise { param, arg, span, .. } => {
+                    if let Err(e) = self.unify(&param, &arg, span) {
+                        self.errors.push(e);
+                    }
                 }
+                // A generic call whose callee's return nothing settled: the
+                // open return has no parameter names to fill in, so the call
+                // shares it.
+                TypeConstraint::GenericReturn { ret, result, span, .. } => {
+                    if let Err(e) = self.unify(&result, &ret, span) {
+                        self.errors.push(e);
+                    }
+                }
+                _ => {}
             }
         }
         // GT7: a call still unsure which conformance it reaches has nothing
@@ -669,6 +683,7 @@ impl TypeChecker {
             }
             // A wrapper is only as settled as what it wraps.
             Type::RawPtr(inner) => self.names_a_concrete_type(inner),
+            Type::ArrayView(inner) => self.names_a_concrete_type(inner),
             Type::Result { ok, err } => {
                 self.names_a_concrete_type(ok) && self.names_a_concrete_type(err)
             }
@@ -784,6 +799,19 @@ impl TypeChecker {
                     Ok(false)
                 }
                 _ => self.unify(&param, &arg, span),
+            },
+            TypeConstraint::GenericReturn { ret, args, result, span } => match self.ctx.apply(&ret) {
+                // Still open, even in the final pass: the callee's return may
+                // settle only when its per-call copies are checked.
+                Type::Var(_) => {
+                    self.ctx.add_constraint(TypeConstraint::GenericReturn { ret, args, result, span });
+                    Ok(false)
+                }
+                settled => {
+                    let subst: std::collections::HashMap<&str, Type> =
+                        args.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                    self.unify(&result, &Self::substitute_type_params(&settled, &subst), span)
+                }
             },
             TypeConstraint::Projection { base, bound, args, assoc, result, span } => {
                 let base_ty = self.resolve_named(&self.ctx.apply(&base));
@@ -1959,6 +1987,17 @@ impl TypeChecker {
             }
         }
 
+        // AR2: where a `[T]` is wanted, a `Vec<T>` or `[T; N]` passes as all
+        // of it. MIR sees the two checked types differ and builds the view.
+        if let Type::ArrayView(want) = self.resolve_named(&resolved_expected) {
+            let got = self.resolve_named(&self.ctx.apply(&ret_ty));
+            if !matches!(got, Type::ArrayView(_)) {
+                if let Some(elem) = self.array_run_elem(&got) {
+                    return self.unify(&want, &elem, span);
+                }
+            }
+        }
+
         // CV1a/CV2: a position that carries a direction — `expected` is the slot
         // being filled, `ret_ty` is the value going into it — is where "does
         // every value fit" can be enforced. The general `Equal` arm can't: it's
@@ -2771,6 +2810,7 @@ impl TypeChecker {
             }
 
             (Type::RawPtr(inner1), Type::RawPtr(inner2)) => self.unify(inner1, inner2, span),
+            (Type::ArrayView(elem1), Type::ArrayView(elem2)) => self.unify(elem1, elem2, span),
 
             // `any Render<?T>` against `any Render<Html>`: the same interface
             // at arguments that unify. Different interfaces fall through to

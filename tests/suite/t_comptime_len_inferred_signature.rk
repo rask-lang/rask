@@ -25,6 +25,27 @@ struct Ring<comptime N: usize> {
         }
         return t
     }
+
+    // `[i64; N]` written in a method copy checked at `Ring<3>`: `N` is
+    // bound to 3 there, and used to be refused as "isn't an array length".
+    func param_inferred(self, o: [i64; N], k) -> usize {
+        return o.len() + k + N
+    }
+}
+
+// One length-generic function calling another: the check of `fwd` as
+// written read `inner`'s signature with `M` still in it, and lowering
+// panicked on an array with no length.
+func fwd<comptime N: usize>(a: [i64; N]) -> usize {
+    return inner(a, 1)
+}
+
+func fwd_explicit<comptime N: usize>(a: [i64; N]) -> usize {
+    return inner<N>(a, 2)
+}
+
+func inner<comptime M: usize>(a: [i64; M], x: usize) -> usize {
+    return M * 10 + x
 }
 
 test "inferred return" {
@@ -47,4 +68,17 @@ test "type parameter and length together" {
 test "method on a type with a length parameter" {
     let r = Ring<3>(slots: [1, 2, 3])
     assert r.total_plus(10) == 16
+}
+
+test "written length parameter in a method copy" {
+    let r = Ring<3>(slots: [1, 2, 3])
+    assert r.param_inferred([5, 5, 5], 1) == 7
+}
+
+test "length-generic function calls another" {
+    let b: [i64; 7] = [0, 0, 0, 0, 0, 0, 0]
+    assert fwd(b) == 71
+    let a: [i64; 2] = [1, 2]
+    assert fwd(a) == 21
+    assert fwd_explicit(a) == 22
 }

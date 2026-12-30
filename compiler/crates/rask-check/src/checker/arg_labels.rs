@@ -194,6 +194,7 @@ impl TypeChecker {
             takes_self: sig.self_param == rask_types::SelfParam::Take,
             params: sig.params.iter().map(|(_, m)| *m).collect(),
         });
+        self.method_self_params.entry(call).or_insert_with(|| sig.self_param.clone());
         if !self.method_call_params.contains_key(&call) {
             let params = sig
                 .params

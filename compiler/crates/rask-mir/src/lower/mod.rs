@@ -2,6 +2,7 @@
 
 //! MIR lowering - transform AST to MIR CFG.
 
+mod arrays;
 mod closures;
 mod collections;
 mod concurrency;
@@ -1154,11 +1155,16 @@ impl<'a> MirContext<'a> {
     /// parameter order and as this instance reads them: `reflect.fields<T>()`
     /// in an instance at `T = Point` gives `[Point]`.
     pub fn call_types(&self, call: NodeId) -> Vec<Type> {
+        self.call_bindings(call).into_iter().map(|b| b.ty).collect()
+    }
+
+    /// The same, each with the callee's parameter it binds.
+    pub fn call_bindings(&self, call: NodeId) -> Vec<rask_types::TypeBinding> {
         let bindings = match &self.node_types.instance {
             Some((inst, _)) => inst.call_type_args(call),
             None => self.typed.and_then(|t| t.call_type_args.get(&call).cloned()),
         };
-        bindings.unwrap_or_default().into_iter().map(|b| b.ty).collect()
+        bindings.unwrap_or_default()
     }
 
     /// What a call written as `f(…)` runs, at this instance: a function by
@@ -2248,6 +2254,10 @@ impl<'a> MirContext<'a> {
             }
             Type::UnresolvedGeneric { name, args } => self.resolve_unresolved_generic(name, args),
             Type::RawPtr(_) => MirType::RawPtr,
+            // type.arrays/AR3: the first element's address and the count. The
+            // elements belong to someone else, so neither part releases
+            // anything.
+            Type::ArrayView(_) => MirType::array_view(self.target()),
             // A closure is a pointer to its block, and saying so in the type is
             // what lets a carrier holding one give it back. `MirType::Ptr` is
             // every other pointer as well, so a tuple element or an optional's
@@ -3687,6 +3697,7 @@ impl<'a> MirLowerer<'a> {
                     base: MirOperand::Local(array),
                     index: MirOperand::Local(at),
                     elem_size,
+                    inline: elem.stored_inline_in_array(),
                 },
             }));
             return;
@@ -6084,6 +6095,7 @@ impl<'a> MirLowerer<'a> {
                 cloneable: declared_ty.is_some_and(|t| ctx.declared_cloneable(t)),
                 deleting: param.is_deleting,
                 holds_rack: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_rack(t)),
+                holds_view: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_view(t)),
                 pointee: scalar_mutate.then(|| param_ty.clone()),
                 lent_by: None,
                 moves_here,
