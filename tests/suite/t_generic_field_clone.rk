@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A generic struct whose field is a generic enum over the same parameter.
+// The compiler-written `clone` for `Holder<T>` calls `Slot`'s own `clone`
+// on `self.s`. Checking that body once for every `T`, lowering couldn't see
+// that `Slot<T>` has a `clone` and copied the field in place, which the
+// ownership check then refused as sharing `self.s` (#2971).
+
+enum Slot<T> {
+    Full(T)
+    Empty
+}
+
+struct Holder<T> {
+    s: Slot<T>
+}
+
+func label(h: Holder<string>) -> string {
+    match h.s {
+        Slot.Full(v) => return v
+        Slot.Empty => return "empty"
+    }
+}
+
+test "a generic enum field clones through its own clone" {
+    let a = Holder(s: Slot.Full("one"))
+    let b = a.clone()
+    assert label(a) == "one"
+    assert label(b) == "one"
+}
+
+test "a clone of a vector field is its own vector" {
+    let a = Holder(s: Slot.Full(Vec.from(["x", "y"])))
+    let b = a.clone()
+    match a.s {
+        Slot.Full(items) => assert items.len() == 2
+        Slot.Empty => assert false
+    }
+    match b.s {
+        Slot.Full(items) => assert items[1] == "y"
+        Slot.Empty => assert false
+    }
+}
+
+test "an empty slot clones" {
+    let a: Holder<i64> = Holder(s: Slot.Empty)
+    let b = a.clone()
+    match b.s {
+        Slot.Full => assert false
+        Slot.Empty => {}
+    }
+}

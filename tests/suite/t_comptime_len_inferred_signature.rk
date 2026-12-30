@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A function generic over a comptime array length, with part of its
+// signature left to inference. The written `[i64; N]` used to be read
+// without `N` in scope, so the call never bound `N` and lowering panicked.
+
+func len_plus<comptime N: usize>(a: [i64; N], x: usize) {
+    return N + x
+}
+
+func len_plus_untyped<comptime N: usize>(a: [i64; N], x) -> usize {
+    return N + x
+}
+
+func first_and_len<T: Copy, comptime N: usize>(a: [T; N], x) {
+    return (a[0], N + x)
+}
+
+struct Ring<comptime N: usize> {
+    slots: [i64; N]
+
+    func total_plus(self, extra) {
+        mut t = extra
+        for v in self.slots {
+            t += v
+        }
+        return t
+    }
+}
+
+test "inferred return" {
+    let a: [i64; 3] = [1, 2, 3]
+    assert len_plus(a, 10) == 13
+}
+
+test "untyped parameter" {
+    let a: [i64; 4] = [1, 2, 3, 4]
+    assert len_plus_untyped(a, 1) == 5
+}
+
+test "type parameter and length together" {
+    let a: [i32; 2] = [4, 9]
+    let (f, n) = first_and_len(a, 5)
+    assert f == 4
+    assert n == 7
+}
+
+test "method on a type with a length parameter" {
+    let r = Ring<3>(slots: [1, 2, 3])
+    assert r.total_plus(10) == 16
+}

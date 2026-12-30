@@ -730,8 +730,8 @@ void        rask_compiler_fence(int64_t ordering);
 // Atomic<T>: the payload crosses as its bits in an int64_t, the order as its tag.
 RASK_PANICS int64_t rask_atomic_new(int64_t bits, int64_t size, int64_t kind);
 RASK_PANICS int64_t rask_atomic_default(int64_t size, int64_t kind);
-int64_t     rask_atomic_load(int64_t ptr, int64_t ordering);
-void        rask_atomic_store(int64_t ptr, int64_t bits, int64_t ordering);
+RASK_PANICS int64_t rask_atomic_load(int64_t ptr, int64_t ordering);
+RASK_PANICS void rask_atomic_store(int64_t ptr, int64_t bits, int64_t ordering);
 int64_t     rask_atomic_swap(int64_t ptr, int64_t bits, int64_t ordering);
 int64_t     rask_atomic_compare_exchange(int64_t ptr, int64_t expected, int64_t desired,
                                          int64_t ordering, int64_t *out_ok);
@@ -754,6 +754,19 @@ void        rask_panic_forced_error_at(const char *file, int32_t line, int32_t c
                                        const RaskStr *msg);
 void        rask_string_debug(RaskStr *out, const RaskStr *s);
 void        rask_char_debug(RaskStr *out, int32_t codepoint);
+
+// `{:debug}` of anything holding a struct or enum. The text is written into a
+// sink in order; a nested struct or enum is held back as its renderer, a copy
+// of its bytes and its link count, and `rask_debug_close` renders those in a
+// loop, one level at a time. A value as deep as a long list then renders
+// without a native frame per level (#2921). The renderer is
+// `void render(const void *value, int64_t links, RaskDebugSink *sink)`.
+typedef struct RaskDebugSink RaskDebugSink;
+RaskDebugSink *rask_debug_open(void);
+void        rask_debug_text(RaskDebugSink *sink, const RaskStr *text);
+void        rask_debug_defer(RaskDebugSink *sink, void *render, const void *value,
+                             int64_t size, int64_t links);
+void        rask_debug_close(RaskStr *out, RaskDebugSink *sink);
 
 // ─── Path ────────────────────────────────────────────────────
 // Filesystem path operations. Path is stored as a plain RaskStr.
@@ -927,8 +940,8 @@ void     rask_map_insert_pairs(RaskMap *m, const char *pairs, int64_t count,
 RaskMap *rask_map_clone(const RaskMap *m);
 int64_t  rask_map_retain_from(RaskMap *m, int64_t slot);
 void     rask_map_crossing(RaskMap *m, int sever);
-// Drop every entry whose value `drop` picks, releasing key and value.
-int64_t  rask_map_drop_where(RaskMap *m, int (*drop)(char *value, void *ctx), void *ctx);
+// Drop every entry `drop` picks by its key or value, releasing both.
+int64_t  rask_map_drop_where(RaskMap *m, int (*drop)(char *key, char *value, void *ctx), void *ctx);
 // Rewrite every value in place through `f` (Rack.snapshot re-points links).
 void     rask_map_map_values_ptr(RaskMap *m, void *(*f)(void *value, void *ctx), void *ctx);
 
@@ -1026,7 +1039,7 @@ void      rask_link_forget_map(RaskMap *m);
 // pushes, removals and rehashing all move entries around.
 void      rask_link_register_element(RaskVec *v, void *target);
 void      rask_link_element_gone(RaskVec *v, const void *elem);
-void      rask_link_entry_gone(RaskMap *m, const void *value);
+void      rask_link_entry_gone(RaskMap *m, const void *key, const void *value);
 void      rask_vec_lend_elem(RaskVec *v, void *elem);
 void      rask_map_lend_value(RaskMap *m, void *value);
 void      rask_link_vec_loan_open(RaskVec *v, void *elem);
@@ -1076,8 +1089,14 @@ int64_t   rask_elem_strs_are_links(const RaskElemStrs *s);
 int64_t   rask_vec_holds_struct_links(RaskVec *v);
 const RaskElemStrs *rask_vec_elem_strs(const RaskVec *v);
 int64_t   rask_map_holds_struct_links(RaskMap *m);
+// Keys that are links (`Map<Link<T>, V>`, `Set<Link<T>>`), and values that hold
+// links, bare or inside a struct.
+int64_t   rask_map_keys_are_links(const RaskMap *m);
+int64_t   rask_map_values_are_links(RaskMap *m);
 const RaskElemStrs *rask_map_val_strs(const RaskMap *m);
 void      rask_map_each_value(RaskMap *m, void (*fn)(char *value, void *ctx), void *ctx);
+void      rask_map_each_key(RaskMap *m, void (*fn)(char *key, void *ctx), void *ctx);
+void      rask_map_rekey(RaskMap *m, void (*fn)(char *key, void *ctx), void *ctx);
 void      rask_link_register_element_fields(RaskVec *v, const void *elem);
 void      rask_link_register_entry_fields(RaskMap *m, const void *value);
 // A `for` over a vector of links registers its cursor, so a delete in the body
@@ -1487,6 +1506,10 @@ void rask_test_expect_fail(void);
 // left the literal out. `site` names the call for the runner.
 void rask_test_expect_text(const RaskStr *actual, const RaskStr *expected,
                            int64_t written, int64_t site);
+// The test a `check` on this thread counts against: the running one, or 0
+// outside a test. A spawned task carries the run of whoever spawned it, so a
+// thread a test left running can't fail the next one.
+int64_t rask_test_run_here(void);
 void rask_bench_run(void (*fn)(void), const char *name);
 void rask_test_json_escaped(const char *s);
 
@@ -1657,6 +1680,9 @@ int64_t   rask_task_id(RaskTask *t);
 // What `cancelled()` reads on this thread. A green worker sets it around each
 // fiber it runs.
 void      rask_task_set_current(RaskTask *t);
+// The test run the running task was spawned in (`rask_test_run_here`), or -1
+// on a thread that isn't running a task.
+int64_t   rask_task_test_run(void);
 // Run a body on the calling thread, catching its panic, then finish the task.
 void      rask_task_run_body(RaskTask *t, RaskTaskFn func, void *env);
 

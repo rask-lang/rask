@@ -486,7 +486,7 @@ impl Interpreter {
 
         if let Some(method_fn) = resolved_method.filter(|f| !f.body_lives_elsewhere()) {
             let consumes_self = method_fn.params.first()
-                .map(|p| p.name == "self" && p.is_take)
+                .map(|p| p.name == "self" && self.param_is_take(&method_fn, p))
                 .unwrap_or(false);
             let mut taken = None;
             if consumes_self {

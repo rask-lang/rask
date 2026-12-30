@@ -114,3 +114,133 @@ func main() {
     world.apply(h9.join()!)
     println("{y}{c}{k}{n}")
 }
+
+func freed() {
+    mut world: Rack<Entity> = Rack.new()
+    let a = world.insert(Entity(id: 1, health: 1, target: none))
+    let h = ThreadPool.spawn(requires_pool: false) { a.health }
+    // ERROR: freeing the rack frees the node the task reads [E0962]
+    discard world
+    println("{h.join()!}")
+}
+
+func eat(take r: Rack<Entity>) -> usize {
+    return r.len()
+}
+
+func given_away() {
+    mut world: Rack<Entity> = Rack.new()
+    let a = world.insert(Entity(id: 1, health: 1, target: none))
+    let h = ThreadPool.spawn(requires_pool: false) { a.health }
+    // ERROR: handing the rack to `eat` frees it there, nodes and all [E0962]
+    let n = eat(world)
+    println("{h.join()!}{n}")
+}
+
+func replaced() {
+    mut world: Rack<Entity> = Rack.new()
+    let a = world.insert(Entity(id: 1, health: 1, target: none))
+    let h = ThreadPool.spawn(requires_pool: false) { a.health }
+    // ERROR: a new rack in `world` frees the old one the task reads [E0962]
+    world = Rack.new()
+    println("{h.join()!}")
+}
+
+struct Holder {
+    r: Rack<Entity>
+    n: i64
+}
+
+func replaced_field() {
+    mut ho = Holder(r: Rack.new(), n: 1)
+    let a = ho.r.insert(Entity(id: 1, health: 1, target: none))
+    let h = ThreadPool.spawn(requires_pool: false) { a.health }
+    // ERROR: a new rack in `ho.r` frees the old one the task reads [E0962]
+    ho.r = Rack.new()
+    println("{h.join()!}{ho.n}")
+}
+
+// A `Vec` or `Map` of racks: its MIR type doesn't say it holds racks, so the
+// checker records which variables do (#3009).
+struct Racks {
+    rs: Vec<Rack<Entity>>
+}
+
+func clear_all(deleting rs: Vec<Rack<Entity>>) {
+    rs = Vec.new()
+}
+
+func in_a_vec() {
+    mut rs: Vec<Rack<Entity>> = Vec.new()
+    rs.push(Rack.new())
+    let a = rs[0].insert(Entity(id: 1, health: 1, target: none))
+    let h1 = ThreadPool.spawn(requires_pool: false) { a.health }
+    // ERROR: emptying the vector frees the rack the task reads [E0962]
+    rs.clear()
+    println("{h1.join()!}")
+    rs.push(Rack.new())
+    let b = rs[0].insert(Entity(id: 2, health: 1, target: none))
+    let h2 = ThreadPool.spawn(requires_pool: false) { b.health }
+    // ERROR: a new rack in `rs[0]` frees the old one the task reads [E0962]
+    rs[0] = Rack.new()
+    println("{h2.join()!}")
+    let c = rs[0].insert(Entity(id: 3, health: 1, target: none))
+    let h3 = ThreadPool.spawn(requires_pool: false) { c.health }
+    // ERROR: `pop` takes the rack out, and dropping it frees it [E0962]
+    let gone = rs.pop()
+    discard gone
+    println("{h3.join()!}")
+    rs.push(Rack.new())
+    let d = rs[0].insert(Entity(id: 4, health: 1, target: none))
+    let h4 = ThreadPool.spawn(requires_pool: false) { d.health }
+    // ERROR: a function taking the vector `deleting` can free its racks [E0962]
+    clear_all(deleting rs)
+    println("{h4.join()!}")
+}
+
+func in_a_field() {
+    mut w = Racks(rs: Vec.new())
+    w.rs.push(Rack.new())
+    let a = w.rs[0].insert(Entity(id: 1, health: 1, target: none))
+    let h = ThreadPool.spawn(requires_pool: false) { a.health }
+    // ERROR: emptying the field's vector frees the rack the task reads [E0962]
+    w.rs.clear()
+    println("{h.join()!}")
+    w.rs.push(Rack.new())
+    let b = w.rs[0].insert(Entity(id: 2, health: 1, target: none))
+    let h2 = ThreadPool.spawn(requires_pool: false) { b.health }
+    // ERROR: a new vector in `w.rs` frees the old one's racks [E0962]
+    w.rs = Vec.new()
+    println("{h2.join()!}")
+}
+
+func in_a_map() {
+    mut m: Map<string, Rack<Entity>> = Map.new()
+    m.insert("a", Rack.new())
+    let a = m.get("a")!.insert(Entity(id: 1, health: 1, target: none))
+    let h = ThreadPool.spawn(requires_pool: false) { a.health }
+    // ERROR: removing the rack frees it, nodes and all [E0962]
+    let gone = m.remove("a")
+    discard gone
+    println("{h.join()!}")
+}
+
+func add_one(mutate rs: Vec<Rack<Entity>>) {
+    rs.push(Rack.new())
+}
+
+// Adding racks, reordering them and reading the collection keep every rack
+// it holds. So does a function taking it plain `mutate`: one that frees its
+// racks has to say `deleting`.
+func kept() {
+    mut rs: Vec<Rack<Entity>> = Vec.new()
+    rs.push(Rack.new())
+    let a = rs[0].insert(Entity(id: 1, health: 1, target: none))
+    let h = ThreadPool.spawn(requires_pool: false) { a.health }
+    rs.push(Rack.new())
+    rs.swap(0, 1)
+    rs.reverse()
+    add_one(mutate rs)
+    println("{rs.len()}")
+    println("{h.join()!}")
+}
