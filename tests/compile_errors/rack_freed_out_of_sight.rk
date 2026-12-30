@@ -5,9 +5,12 @@
 // taken by a pop on a nested vector or a remove at its own index, popped
 // on a later loop pass, moved between a closure's captures and removed,
 // taken from a nested vector after the outer one shifted, replaced
-// through an element after a swap, or replaced on a later loop pass after
-// a push into a field.
+// through an element after a swap, replaced on a later loop pass after
+// a push into a field, the field holding it replaced after a link was
+// made through it (#3033), or emptied by a closure where it runs: called,
+// handed to a function, or spawned as a task (#3032).
 import memory.Rack
+import thread.ThreadPool
 
 struct Conn { fd: i64 }
 struct Pool { n: i64, racks: Vec<Rack<Conn>>, spare: Vec<Rack<Conn>> }
@@ -190,6 +193,51 @@ func field_replaced_on_a_later_pass() {
     println("{a.fd}")
 }
 
+func field_replaced_after_a_link_through_it() {
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(Rack.new())
+    p.spare.push(Rack.new())
+    let a = p.racks[0].insert(Conn(fd: 1))
+    // Replacing the other field leaves `a`'s rack alone.
+    p.spare = Vec.new()
+    println("{a.fd}")
+    p.racks = Vec.new()
+    // ERROR: replacing `racks` freed the rack `a` was made in [E0328]
+    println("{a.fd}")
+}
+
+func run_it(f: func()) {
+    f()
+}
+
+func emptied_by_a_closure() {
+    mut rs: Vec<Rack<Conn>> = Vec.new()
+    rs.push(Rack.new())
+    let a = rs[0].insert(Conn(fd: 1))
+    let empty = || { rs.clear() }
+    empty()
+    // ERROR: the closure emptied the vector, rack and all [E0328]
+    println("{a.fd}")
+    rs.push(Rack.new())
+    let b = rs[0].insert(Conn(fd: 2))
+    run_it(|| { rs.clear() })
+    // ERROR: `run_it` ran the closure that emptied the vector [E0328]
+    println("{b.fd}")
+    rs.push(Rack.new())
+    let c = rs[0].insert(Conn(fd: 3))
+    let h = ThreadPool.spawn(requires_pool: false) { rs.clear() }
+    // ERROR: the task may already have emptied the vector [E0328]
+    println("{c.fd}")
+    h.join()!
+    rs.push(Rack.new())
+    let d = rs[0].insert(Conn(fd: 4))
+    let inner = || { rs.clear() }
+    let outer = || { inner() }
+    outer()
+    // ERROR: `outer` called the closure that emptied the vector [E0328]
+    println("{d.fd}")
+}
+
 func main() {
     in_closure()
     in_closure_through_field()
@@ -203,4 +251,6 @@ func main() {
     popped_after_the_outer_shifted()
     replaced_after_a_swap()
     field_replaced_on_a_later_pass()
+    field_replaced_after_a_link_through_it()
+    emptied_by_a_closure()
 }

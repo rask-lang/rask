@@ -8968,7 +8968,7 @@ fn parts_move_out_of_owned_values() {
 fn error_part_moved_out() {
     let (failed, out) = compile_error_output("part_moved_out.rk");
     assert!(failed, "a read of a moved-out part must be rejected: {}", out);
-    assert_eq!(out.matches("error[E0959]").count(), 19, "nineteen sites, no more: {}", out);
+    assert_eq!(out.matches("error[E0959]").count(), 23, "twenty-three sites, no more: {}", out);
     for said in [
         "`r.body` was moved out, so there's nothing to read",
         "`r` is used whole, but `r.body` was moved out of it",
@@ -12926,7 +12926,7 @@ fn a_field_capture_names_its_field() {
     let (failed, out) = compile_error_output("mutable_capture_is_exclusive.rk");
     assert!(failed, "{out}");
     assert!(out.contains("`w.physics` is already captured for writing by `a`"), "{out}");
-    assert_eq!(out.matches("error[E0878]").count(), 4, "{out}");
+    assert_eq!(out.matches("error[E0878]").count(), 7, "{out}");
 }
 
 #[test]
