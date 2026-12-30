@@ -2462,12 +2462,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                 continue;
             }
             if !refilled_by_its_statement(&frame, replaces, v) {
-                let mut kept = frame.region(v).filter(|_| matches!(func.views[&v].kind, ViewKind::Field)).and_then(|r| kept_whole(&frame, r.root));
-                if kept == Some(KeptWhole::Heap) {
-                    if let Some(rask_check::MoveCause::Resource { type_name }) = func.moving_locals.get(&v) {
-                        kept = Some(KeptWhole::HeapResource { ty: type_name.clone() });
-                    }
-                }
+                let kept = frame.region(v).filter(|_| matches!(func.views[&v].kind, ViewKind::Field)).and_then(|r| kept_whole(&frame, r.root));
                 found.push(Finding::ViewStored { view: view(v), into, at: stmt.span, kept });
             }
         }

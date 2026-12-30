@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a resource used up through `(*h)` leaves a box that can't be dropped
+// Rejects: `(*h).close()` moves the `Conn` out, as `eat(*h)` does, and the
+// box left holding nothing can't be dropped either
+//
+// It used to compile: the method was handed the box's address as `self`,
+// the checker counted `h` as consumed, and the block leaked (#2858). There
+// is no way to use a resource up in a `Heap` yet (#2645).
+
+import memory.Heap
+
+@resource
+struct Conn {
+    n: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.n
+    }
+}
+
+func main() {
+    let h = Heap(Conn(n: 6))
+    ensure drop(h)                      // ERROR: dropping this `Heap` would lose the `Conn` [E0823]
+    println("{(*h).close()}")
+}

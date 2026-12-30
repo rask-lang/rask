@@ -28,6 +28,11 @@ interface Closer {
 
 Conn implements Closer { }
 
+struct Pair {
+    c: Conn
+    k: i64
+}
+
 func through_a_method() -> i64 {
     let h = Heap(Conn(n: 2, s: "a"))
     let c = *h
@@ -40,6 +45,20 @@ func through_a_box() -> i64 {
     return c.close()                    // ERROR: `close` takes what `h` still holds [E0909]
 }
 
+// A resource field of the payload is still in the block: closing it here
+// and again with the payload closed it twice.
+func a_field_of_it() -> i64 {
+    let h = Heap(Pair(c: Conn(n: 4, s: "c"), k: 1))
+    let p = *h
+    return p.c.close()                  // ERROR: `close` takes what `h` still holds [E0909]
+}
+
+func returned() -> Conn {
+    let h = Heap(Conn(n: 5, s: "d"))
+    let c = *h
+    return c                            // ERROR: returning `*h` would give it a second owner [E0909]
+}
+
 func main() {
-    println("{through_a_method()} {through_a_box()}")
+    println("{through_a_method()} {through_a_box()} {a_field_of_it()} {returned().close()}")
 }

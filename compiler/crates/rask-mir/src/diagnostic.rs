@@ -332,7 +332,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
-            FieldViewStored { into, path, root, field_ty, bound, kept } => {
+            FieldViewStored { into, path, root, field_ty, bound, kept, owed } => {
                 use crate::check::error::{KeptWhole, Sink};
                 // The value as written at the store: the field read, or the
                 // name that holds the view.
@@ -382,11 +382,18 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 // Why `root` can't give the field up, as a note, and what to
                 // do about it when that beats a clone.
                 let field = path.rsplit('.').next().unwrap_or(path);
+                // A payload that has to be consumed can't be cloned, and
+                // moved out it leaves a box that can't be dropped: it belongs
+                // somewhere that hands it back, whoever holds the box.
+                let kept = match (kept, owed) {
+                    (Some(KeptWhole::Heap), Some(ty)) => Some(KeptWhole::HeapResource { ty: ty.clone() }),
+                    (kept, _) => kept.clone(),
+                };
                 let kept_note = kept.as_ref().and_then(|k| kept_whole_note(k, root, path));
-                let kept_fix = if let Some(KeptWhole::HeapResource { ty }) = kept {
+                let kept_fix = owed.as_ref().map(|ty| {
                     let opt = if ty.contains(' ') { format!("({ty})?") } else { format!("{ty}?") };
-                    Some(format!("keep the `{ty}` in a `{opt}`, a `Vec` or a `Rack` instead of a `Heap`"))
-                } else { None };
+                    format!("keep the `{ty}` in a `{opt}`, a `Vec` or a `Rack` instead of a `Heap`")
+                });
                 let kept_fix = kept_fix.or_else(|| matches!(kept, Some(KeptWhole::Mutate)).then(|| {
                     // A destructure's names are views a refill would
                     // free, so the swap always binds with its own `let`.

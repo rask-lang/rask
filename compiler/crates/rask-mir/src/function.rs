@@ -268,6 +268,10 @@ pub struct View {
     /// The generic body as written copies this value; only this copy of it,
     /// at the caller's type, lends it (type.generics/G1b).
     pub by_instance: bool,
+    /// Read out of a `Heap` whose payload has to be consumed (a resource,
+    /// or a value holding one): the payload's type. Nothing takes a value
+    /// back out of a box, so a copy or a move-out is no way out.
+    pub owed: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
