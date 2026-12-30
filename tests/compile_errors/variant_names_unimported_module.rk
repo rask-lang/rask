@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value built from a module's enum needs the module's import, like a call
+// or a pattern does. Both literal forms compiled with no import at all
+// (#2856). `async` keeps its functions at file level rather than in a
+// namespace type, and read as an undefined symbol instead of a missing import.
+
+func positional() {
+    keep(json.JsonError.ParseError("x"))   // ERROR: `json` isn't imported [E0210]
+}
+
+func named_fields() {
+    keep(csv.CsvError.MissingColumn(name: "id"))   // ERROR: `csv` isn't imported [E0210]
+}
+
+func file_level_function() -> bool {
+    return async.cancelled()           // ERROR: `async` isn't imported [E0210]
+}
+
+func keep<T>(take value: T) {}
+
+func main() {}

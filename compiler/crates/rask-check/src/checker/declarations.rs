@@ -843,7 +843,8 @@ impl TypeChecker {
     /// A type's name where a value goes: `let w = Point`. A type name is a
     /// receiver (`Point.new()`, `Color.Red`) or a constructor (`Point(x: 1)`),
     /// never a value of its own, and lowering had nothing to give it
-    /// ("unresolved variable `Point`") (#1726).
+    /// ("unresolved variable `Point`") (#1726). The same holds for one named
+    /// through its module, `io.IoError`.
     pub(super) fn check_type_names_as_values(&mut self, decls: &[Decl]) {
         use rask_ast::expr::{Expr, ExprKind};
         use rask_resolve::SymbolKind;
@@ -868,10 +869,29 @@ impl TypeChecker {
             }
         }
         for e in exprs {
-            let (ExprKind::Ident(name) | ExprKind::GenericName { name, .. }) = &e.kind else { continue };
             if named_by_parent.contains(&e.id) {
                 continue;
             }
+            // `io.IoError` names the type through its module, and the resolver
+            // points the whole node at the type.
+            let name = match &e.kind {
+                ExprKind::Ident(name) | ExprKind::GenericName { name, .. } => name.clone(),
+                ExprKind::Field { object, field, .. } => {
+                    let through_module = self
+                        .resolved
+                        .resolutions
+                        .get(&object.id)
+                        .and_then(|id| self.resolved.symbols.get(*id))
+                        .is_some_and(|sym| {
+                            matches!(sym.kind, SymbolKind::BuiltinModule { .. } | SymbolKind::ExternalPackage { .. })
+                        });
+                    match object.name() {
+                        Some(module) if through_module => format!("{module}.{field}"),
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
             let Some(sym) = self.resolved.resolutions.get(&e.id).and_then(|id| self.resolved.symbols.get(*id)) else {
                 continue;
             };
@@ -883,7 +903,7 @@ impl TypeChecker {
                     | SymbolKind::TypeAlias { .. }
                     | SymbolKind::BuiltinType { .. }
             ) {
-                self.errors.push(TypeError::TypeNameAsValue { name: name.clone(), span: e.span });
+                self.errors.push(TypeError::TypeNameAsValue { name, span: e.span });
             }
         }
     }
