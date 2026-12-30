@@ -4791,7 +4791,9 @@ impl<'a> MirLowerer<'a> {
             ensure_depth,
         });
 
-        let held = (!self.is_fixed_array(chain.source)).then_some(setup.collection);
+        // A fixed array is held too: its items are read where they sit, so
+        // `arr[0] = …` would free the item the loop is reading (#2941).
+        let held = Some(setup.collection);
         // Otherwise the binding is the element the source still owns, or,
         // through `enumerate`, a pair holding it.
         let lends = !Self::is_take_all_call(chain.source)

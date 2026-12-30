@@ -2279,6 +2279,13 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
             (None, Some((off, len))) => frame.written(hold.source, off, len),
             (None, None) => frame.region(hold.source).unwrap_or(Region::new(hold.source, 0, u32::MAX)),
         };
+        // A plain `for` may not write what it walks (ctrl.loops/LP8). A walk
+        // over links is a walk over handles: writing a node through one
+        // writes the rack, not the list of links (mem.racks/RK12).
+        let read_only = hold.form == crate::HoldForm::For
+            && !func.loop_items.iter().any(|li| {
+                li.at == hold.at && link_like(frame.ty_of(li.local))
+            });
         let report = |operation, via, at| Finding::HeldChanged {
             collection: hold.collection.clone(),
             form: hold.form,
@@ -2346,10 +2353,46 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                     _ => None,
                 };
                 found.push(report("replace", via, stmt.span));
+            } else if read_only && value_loop_writes(frame, replaces, stmt).iter().any(|w| w.overlaps(held)) {
+                // A value loop lends each item where it sits, so any write
+                // to the collection may free or change the item it reads.
+                let via = match &stmt.kind {
+                    MirStmtKind::Call { func, .. } if func.shape.is_none() => Some(modes.written(func)),
+                    _ => None,
+                };
+                found.push(report("write into", via, stmt.span));
             }
         }
     }
     found
+}
+
+/// A `Link<T>` or `Link<T>?`.
+fn link_like(ty: Option<&MirType>) -> bool {
+    match ty {
+        Some(MirType::Link(_)) => true,
+        Some(MirType::Option(inner)) => matches!(inner.as_ref(), MirType::Link(_)),
+        _ => false,
+    }
+}
+
+/// What one statement writes inside a container's elements, freeing or
+/// not: element stores, element-freeing calls, and a callee's writes into
+/// elements of what it's handed (ctrl.loops/LP8).
+fn value_loop_writes(frame: &Frame, replaces: &Replaces, stmt: &MirStmt) -> Vec<Region> {
+    let mut out = frame.element_writes(stmt, replaces);
+    out.extend(frame.element_stores(stmt));
+    // Anything written through an element read out of a container
+    // (`vs[0].push(9)`, `fill(mutate vs[0])`) writes that container.
+    let lifted = frame
+        .resizes(stmt, replaces)
+        .into_iter()
+        .map(|(r, ..)| r)
+        .chain(frame.through_call(replaces, stmt).map(|(r, ..)| r))
+        .filter_map(|r| frame.containers.get(&r.root).copied());
+    out.extend(lifted);
+    out.extend(frame.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::ElementBytes).map(|(r, ..)| r));
+    out
 }
 
 /// A box view's holder given away or written over while the view's block
