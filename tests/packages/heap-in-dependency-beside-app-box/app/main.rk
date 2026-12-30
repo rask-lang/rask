@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import libpkg
+import memory.Heap
+
+func boxed(n: i64) -> Heap<i64> {
+    return Heap(n * 10)
+}
+
+func main() {
+    let b = boxed(3)
+    ensure drop(b)
+    println("{*b}")
+    let h = libpkg.Heap(items: Vec.from([1, 2]))
+    println("{libpkg.count(h)}")
+}

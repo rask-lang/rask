@@ -55,6 +55,8 @@ links and then prints the wrong number.
 | `sub-package-in-two-deps/` | `liba` and `libb` each have a sub-package `inner/` and `import inner`; each gets its own (`liba.inner`, `libb.inner`), though the app has an `inner` too | green (#2450) |
 | `program-import-stays-in-program/` | the program imports `thread.Thread`; `liba` uses `Thread` without importing it and is refused with E0210 | green (#2451) |
 | `dependency-bound-boxing/` | the app's generic `func boxw<T: libpkg.Writer>` casts its `T` to `any libpkg.Writer`; the bound, checked after every body, still names the library's interface | green (#2631) |
+| `heap-in-app-beside-dependency-box/` | the app declares its own `struct Heap<T>`; the library's `import memory.Heap` still means the built-in box | green (#2631) |
+| `heap-in-dependency-beside-app-box/` | the library declares `public struct Heap<T>`; the app's `import memory.Heap` still means the built-in box | green (#2631) |
 
 Five of the six are the same root: `check_package` flattens a dependency's public
 declarations into the root's and renames each through `prefix_decl`, which renames

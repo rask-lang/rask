@@ -12,6 +12,7 @@ import memory
 
 enum Heap<T> {
     Leaf(T)
+    Pair(T, T)
     Empty
 }
 
@@ -31,6 +32,23 @@ test "the built-in box and the program's own Heap stay apart" {
     assert *l.head.next == 9
     match l.mine {
         Heap.Leaf(v) => assert v == 3
-        Heap.Empty => assert false
+        _ => assert false
+    }
+}
+
+func pass<T>(take x: T) -> T {
+    return x
+}
+
+// One generic function called with each: both were instantiated under one
+// symbol, `pass$Heap$i64`, and the second call ran the first's body.
+test "a generic function takes each Heap as its own type" {
+    let a = pass(memory.Heap(10))
+    ensure drop(a)
+    assert *a == 10
+    let b = pass(Heap.Pair(20, 22))
+    match b {
+        Heap.Pair(x, y) => assert x + y == 42
+        _ => assert false
     }
 }

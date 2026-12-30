@@ -725,8 +725,12 @@ impl TypeTable {
     }
 
     /// Does a program declaration of `name` share it with a stdlib type?
+    /// The built-in `Heap<T>` has no declaration but does have a spelling:
+    /// symbols and layouts name it `Heap$…`. A declared `Heap` taking that
+    /// spelling too made `pass(memory.Heap(10))` and `pass(Heap.Pair(…))`
+    /// one instance, `pass$Heap$i64`, so it takes a symbol of its own.
     fn shadows_stdlib_type(&self, name: &str, def: &TypeDef) -> bool {
-        !matches!(def, TypeDef::Primitive { .. }) && self.stdlib_type_names.contains_key(name)
+        !matches!(def, TypeDef::Primitive { .. }) && (self.stdlib_type_names.contains_key(name) || name == "Heap")
     }
 
     /// Hand each written name back to the stdlib once checking is done
@@ -1790,10 +1794,14 @@ impl TypeTable {
         self.stdlib_type_names.get(name).copied()
     }
 
-    /// Whether `name` is a type the program declares itself, in place of the
-    /// stdlib's or a compiler-provided one of that name.
+    /// Whether `name`, as the code being checked spells it, is a type that
+    /// code's own package declares or imports, in place of the stdlib's or a
+    /// compiler-provided one of that name. Asked of the build-wide name
+    /// table, a dependency's `struct Heap` turned the program's
+    /// `import memory.Heap` into that struct, and the program's own `Heap`
+    /// did the same to a dependency's.
     pub fn program_declares(&self, name: &str) -> bool {
-        self.type_names.get(name).is_some_and(|id| self.stdlib_type(name) != Some(*id))
+        self.resolve_name(name).is_some_and(|id| self.stdlib_type(name) != Some(id))
     }
 
     /// The name of the stdlib or compiler-provided generic `ty` instantiates:
@@ -1804,7 +1812,8 @@ impl TypeTable {
         match ty {
             Type::Generic { base, .. } => {
                 let name = self.type_name(*base);
-                (self.stdlib_type(&name) == Some(*base) || !self.program_declares(&name)).then_some(name)
+                let declared = self.type_names.get(&name).is_some_and(|id| self.stdlib_type(&name) != Some(*id));
+                (self.stdlib_type(&name) == Some(*base) || !declared).then_some(name)
             }
             Type::UnresolvedGeneric { name, .. } => (!self.program_declares(name)).then(|| name.clone()),
             _ => None,
