@@ -156,6 +156,19 @@ pub enum Event {
 /// struct, which dies with the struct.
 pub type PartSlot = (LocalId, u32, bool);
 
+#[derive(Default)]
+pub struct MovedParts {
+    /// Every name that holds a field read out of a struct, tuple or enum.
+    pub slots: BTreeMap<LocalId, PartSlot>,
+    /// Every field (struct root and offset) a name may hold on some path,
+    /// through options that wrap it and joins (`part_or_own`). In `slots` a
+    /// payload is a part of its option, and a join of two different fields
+    /// is no part at all.
+    pub may_hold: BTreeMap<LocalId, Vec<(LocalId, u32)>>,
+    /// Names whose value reaches a join that may hold two different fields.
+    pub into_two_fields: BTreeSet<LocalId>,
+}
+
 impl Event {
     /// The name the event is about.
     fn name(&self) -> LocalId {
@@ -208,7 +221,13 @@ pub struct Facts {
     /// where it normally would be, minus that field. Each name maps to the
     /// slot it was read from, so two names read out of one field are known
     /// to be the same value.
-    pub moved_parts: BTreeMap<LocalId, PartSlot>,
+    pub moved_parts: MovedParts,
+    /// Slots a closure or an `ensure` hook holds by reference. The body can
+    /// write through one (a new value, or a part moved out and its bytes
+    /// emptied), so a value one of them holds is released under it: under
+    /// another name holding the same bytes, the release would free what the
+    /// slot held before the body ran.
+    pub by_reference: BTreeSet<LocalId>,
 }
 
 /// A release to insert, under `name`. `made` is the name the value was made
@@ -771,7 +790,7 @@ fn liveness(func: &MirFunction, facts: &Facts, sh: &Shape, updates: &HashSet<(us
 /// out to be the next field of the value already in the slot.
 fn apply(
     st: &mut State,
-    moved: &BTreeMap<LocalId, PartSlot>,
+    moved: &MovedParts,
     events: &[Event],
     bi: usize,
     si: usize,
@@ -868,6 +887,20 @@ fn apply(
                     .collect();
                 st.bind.insert(*dst, Rc::new(seen));
             }
+            // A field joined with other values on its way into a join
+            // (`frees.rs` pushes these): when the name holds the field on
+            // some paths and a value of its own on others (`if k == 0 {
+            // h.tags } else { make() }` wrapped in an option, then
+            // unwrapped by `??`), taking the field here would take it on
+            // every path, and handing the whole name on gave away all of
+            // `h` with it: `h` was never released (#2639). Left as it is,
+            // the name keeps holding the field where it sits on those paths
+            // and its own value, under that value's flag, on the others;
+            // handing it on later empties the field only where it holds it
+            // (`part_or_own`). Only when that can: a name that may hold two
+            // fields, now or in a join it reaches (`x ?? g.tags`), or a field
+            // it doesn't track, is taken here as before.
+            Event::Remake { dst, srcs } if srcs == std::slice::from_ref(dst) && part_or_own(st, moved, *dst).is_some() => {}
             Event::Remake { dst, srcs } => {
                 let ours = !srcs.is_empty()
                     && srcs.iter().all(|src| {
@@ -976,8 +1009,8 @@ fn written_through(st: &mut State, n: LocalId) {
 /// when it is ours on only some paths. A join only narrows a name to one
 /// part of a flagged value when it holds that part wherever the flag is set
 /// (`join`), so the field leaves under the same flag.
-fn field_taken_from(st: &State, moved: &BTreeMap<LocalId, PartSlot>, n: LocalId) -> Option<(Value, Option<GuardKey>)> {
-    if !moved.contains_key(&n) {
+fn field_taken_from(st: &State, moved: &MovedParts, n: LocalId) -> Option<(Value, Option<GuardKey>)> {
+    if !moved.slots.contains_key(&n) {
         return None;
     }
     let held = st.binds(n);
@@ -999,7 +1032,7 @@ fn field_taken_from(st: &State, moved: &BTreeMap<LocalId, PartSlot>, n: LocalId)
 /// later holds the struct whole, a view of it, or a field's address in it.
 fn fields_left(
     st: &State,
-    moved: &BTreeMap<LocalId, PartSlot>,
+    moved: &MovedParts,
     n: LocalId,
     live_after: &BTreeSet<LocalId>,
 ) -> Vec<(LocalId, Option<LocalId>)> {
@@ -1010,7 +1043,7 @@ fn fields_left(
     let mut taken = Vec::new();
     for m in live_after.iter().copied().filter(|m| st.mentions(*m, v)) {
         match field_taken_from(st, moved, m) {
-            Some((w, None)) if w == v && moved[&m].2 => taken.push(m),
+            Some((w, None)) if w == v && moved.slots[&m].2 => taken.push(m),
             _ => return Vec::new(),
         }
     }
@@ -1018,7 +1051,7 @@ fn fields_left(
     taken
         .into_iter()
         .map(|m| {
-            let (root, offset, _) = moved[&m];
+            let (root, offset, _) = moved.slots[&m];
             let slot = (root, offset);
             match first.get(&slot) {
                 Some(f) => (m, Some(*f)),
@@ -1031,7 +1064,82 @@ fn fields_left(
         .collect()
 }
 
-fn hand_over(st: &mut State, moved: &BTreeMap<LocalId, PartSlot>, n: LocalId) {
+/// A `moved_parts` name that holds a field of a struct the frame owns
+/// outright on some paths, and a value of its own on each of the others
+/// (`let y = if k == 0 { h.tags } else { make() }`), or a field of a value
+/// ours only under a flag (the payload of `made()` wrapped in an option): the
+/// struct, the field, and the flag of each of those values. Each value is
+/// ours only under its flag, and the name holds the field exactly where none
+/// of them is set. So handing the name on hands on whichever value is
+/// flagged and takes the field out of the struct where none is
+/// (`Plan::moved_out`'s `unless`). Handed on whole, the struct went with it
+/// and was never released (#2639).
+///
+/// A path that holds nothing of ours counts too. Read out as a payload, a
+/// `none`'s is never handed on: `??` takes another path there. Handed on as
+/// the option itself, its `none` path holds no field either, so `frees.rs`
+/// empties the field only where the option is `some`.
+///
+/// Not a name whose value reaches a join that may hold two different
+/// fields (`x ?? g.tags`): which field such a join holds no flag says.
+fn part_or_own(st: &State, moved: &MovedParts, n: LocalId) -> Option<HeldField> {
+    if moved.into_two_fields.contains(&n) {
+        return None;
+    }
+    let held = moved.may_hold.get(&n)?;
+    let mut part = None;
+    let mut flags = Vec::new();
+    for b in st.binds(n) {
+        match b {
+            // The struct the field sits in. It may be ours only under a flag
+            // itself: released early on a path where a later join doesn't
+            // hold the field (`let z = if n > 5 { made() } else { y }`).
+            Bind::Part(v) if st.owned(v) && part.is_none() && held.iter().any(|(root, _)| *root == v.name) => {
+                part = Some(v)
+            }
+            Bind::Own(v) | Bind::Part(v) if st.owned(v) => match st.guard.get(&v) {
+                Some(g) => flags.push(*g),
+                None => return None,
+            },
+            Bind::Other => {}
+            _ => return None,
+        }
+    }
+    // The slot `frees.rs` empties is the one field of that struct the name
+    // may hold. Its own slot can be another: a payload's is in its option,
+    // and emptying that left the field in the struct to be freed with it as
+    // well as handed on.
+    let part = part?;
+    let mut fields = held.iter().filter(|(root, _)| *root == part.name);
+    let (Some(&field), None) = (fields.next(), fields.next()) else { return None };
+    (!flags.is_empty()).then(|| HeldField { part, field, owns: flags, part_guard: st.guard.get(&part).copied() })
+}
+
+/// What `part_or_own` finds a name holds.
+struct HeldField {
+    /// The struct the field sits in.
+    part: Value,
+    /// The field, as struct root and offset.
+    field: (LocalId, u32),
+    /// Flags of the values the name holds instead of the field.
+    owns: Vec<GuardKey>,
+    /// The flag the struct itself is ours under, if only on some paths.
+    part_guard: Option<GuardKey>,
+}
+
+fn hand_over(st: &mut State, moved: &MovedParts, n: LocalId) {
+    if let Some(held) = part_or_own(st, moved, n) {
+        for b in st.binds(n) {
+            if let Bind::Own(v) | Bind::Part(v) = b {
+                // The struct stays ours, under its own flag if it has one.
+                if v != held.part && st.guard.remove(&v).is_some() {
+                    st.own.insert(v, false);
+                }
+            }
+        }
+        st.bind.insert(n, Rc::new(BTreeSet::from([Bind::Other])));
+        return;
+    }
     // A field moved out of a struct the frame owns leaves the rest of it
     // ours: released where the struct would have been, field slot emptied.
     // The name stops standing for the struct, so that what it was handed to
@@ -1475,10 +1583,23 @@ pub struct Plan {
     pub moved_out: Vec<MovedOut>,
 }
 
-/// `(block, statement, name, holders, guard)`: see `Plan::moved_out`. The
-/// guard is the flag the struct is ours under, when it is ours on only some
-/// of the paths there.
-pub type MovedOut = (usize, usize, LocalId, Vec<LocalId>, Option<usize>);
+/// One entry of `Plan::moved_out`.
+#[derive(Clone, Debug)]
+pub struct MovedOut {
+    pub block: usize,
+    pub at: usize,
+    pub name: LocalId,
+    pub holders: Vec<LocalId>,
+    /// The flag the struct is ours under, when it is ours on only some of
+    /// the paths there.
+    pub guard: Option<usize>,
+    /// Flags of values the name holds instead of the field on some paths
+    /// (`part_or_own`): the field leaves only where none of them is set.
+    pub unless: Vec<usize>,
+    /// The field that leaves, as struct root and offset, when it isn't the
+    /// name's own part (`part_or_own`).
+    pub field: Option<(LocalId, u32)>,
+}
 
 /// Where each value this frame owns is released, and under which name.
 pub fn plan(func: &MirFunction, facts: &Facts) -> Plan {
@@ -1657,7 +1778,7 @@ pub fn plan(func: &MirFunction, facts: &Facts) -> Plan {
         eprintln!("flags {:?}", defs);
     }
     let unwind = unwind_marks(func, facts, &sh, &live, &entries, &exits, &kills, &mut flags);
-    let moved_out = if facts.moved_parts.is_empty() {
+    let moved_out = if facts.moved_parts.slots.is_empty() {
         Vec::new()
     } else {
         fields_moved_out(func, facts, &live, &entries, &kills, &mut flags)
@@ -1689,9 +1810,22 @@ fn fields_moved_out(
                 _ => continue,
             };
             for n in names {
-                let Some((v, g)) = field_taken_from(st, &facts.moved_parts, n) else { continue };
-                if !out.iter().any(|(b, s, m, _, _)| (*b, *s, *m) == (bi, si, n)) {
-                    out.push((bi, si, n, st.holders(v), flags.of(g)));
+                if out.iter().any(|m| (m.block, m.at, m.name) == (bi, si, n)) {
+                    continue;
+                }
+                if let Some((v, g)) = field_taken_from(st, &facts.moved_parts, n) {
+                    out.push(MovedOut { block: bi, at: si, name: n, holders: st.holders(v), guard: flags.of(g), unless: Vec::new(), field: None });
+                } else if let (Event::HandOver(_), Some(held)) = (ev, part_or_own(st, &facts.moved_parts, n)) {
+                    let unless = held.owns.into_iter().filter_map(|g| flags.of(Some(g))).collect();
+                    out.push(MovedOut {
+                        block: bi,
+                        at: si,
+                        name: n,
+                        holders: st.holders(held.part),
+                        guard: flags.of(held.part_guard),
+                        unless,
+                        field: Some(held.field),
+                    });
                 }
             }
         }
@@ -1835,8 +1969,16 @@ fn at_scope_ends(
             // first such name, in value order. Asking every value ours which
             // names hold it scanned all names once per value (#2733).
             let mut ending: BTreeMap<Value, LocalId> = BTreeMap::new();
+            let rank = |n: LocalId| (!facts.by_reference.contains(&n), n);
             for &n in locals {
                 if let Some(v) = st.holds(n).filter(|v| st.owned(*v)) {
+                    ending.entry(v).and_modify(|m| *m = if rank(n) < rank(*m) { n } else { *m }).or_insert(n);
+                }
+            }
+            // A value no name certainly holds, held by a name that holds a
+            // field on the other paths (`mixed_holder`).
+            for &n in locals {
+                for v in mixed_held(&st, &facts.moved_parts, n) {
                     ending.entry(v).and_modify(|m| *m = (*m).min(n)).or_insert(n);
                 }
             }
@@ -1940,7 +2082,7 @@ fn on_edges(
                 if !site {
                     continue;
                 }
-                if let Some(name) = pick(px, v, &[]) {
+                if let Some(name) = pick_release(px, facts, v) {
                     out.push((pi, bi, name, v, px.guard.get(&v).copied()));
                 }
             }
@@ -1984,7 +2126,7 @@ fn before_returns(
                 }
             };
             if *owned && here {
-                if let Some(name) = pick(&st, *v, &[]) {
+                if let Some(name) = pick_release(&st, facts, *v) {
                     let guard = flags.of(st.guard.get(v).copied());
                     out.push(Release::At { block: bi, at: len, name, made: v.made(), guard });
                 }
@@ -1993,16 +2135,50 @@ fn before_returns(
     }
 }
 
-/// The name to release `v` under: one that certainly holds it, preferring one
-/// the statement at hand touches.
-fn pick(st: &State, v: Value, touched: &[LocalId]) -> Option<LocalId> {
-    let holders = st.holders(v);
-    holders
+/// The name to release `v` under: one that certainly holds it, else a
+/// `mixed_holder`.
+fn pick_release(st: &State, facts: &Facts, v: Value) -> Option<LocalId> {
+    pick(st, v, facts).or_else(|| mixed_holder(st, &facts.moved_parts, v))
+}
+
+/// A name that holds `v` on the paths that made it and a field of a struct
+/// the frame owns on the others: `let y = x ?? Vec.new()` where `x` may
+/// wrap `h.tags` (`part_or_own`). Nothing certainly holds `v`, but `v`'s
+/// flag is set exactly on the paths where it was made, so releasing the
+/// name under that flag frees `v` there and leaves the field to its struct
+/// on the rest. Left unreleased, the new vector leaked (#2639).
+fn mixed_holder(st: &State, moved: &MovedParts, v: Value) -> Option<LocalId> {
+    if !st.guard.contains_key(&v) {
+        return None;
+    }
+    st.bind
         .iter()
-        .copied()
-        .filter(|n| touched.contains(n))
+        .filter(|(_, s)| s.contains(&Bind::Own(v)))
+        .map(|(n, _)| *n)
+        .filter(|n| part_or_own(st, moved, *n).is_some())
         .min()
-        .or_else(|| holders.iter().copied().min())
+}
+
+/// The values ours that nothing certainly holds and whose `mixed_holder` is
+/// `n`: what `n` releases when it ends besides the value it holds.
+fn mixed_held(st: &State, moved: &MovedParts, n: LocalId) -> Vec<Value> {
+    if st.holds(n).is_some() {
+        return Vec::new();
+    }
+    st.shared_binds(n)
+        .iter()
+        .filter_map(|b| match b {
+            Bind::Own(v) if st.owned(*v) && st.holders(*v).is_empty() => Some(*v),
+            _ => None,
+        })
+        .filter(|v| mixed_holder(st, moved, *v) == Some(n))
+        .collect()
+}
+
+/// The name to release `v` under: one that certainly holds it, preferring a
+/// slot a closure holds by reference (`Facts::by_reference`).
+fn pick(st: &State, v: Value, facts: &Facts) -> Option<LocalId> {
+    st.holders(v).into_iter().min_by_key(|n| (!facts.by_reference.contains(n), *n))
 }
 
 // ─── Unwind marks (ctrl.panic/U6) ──────────────────────────
@@ -2094,7 +2270,7 @@ fn unwind_marks(
         .collect();
     let pick_arm = |st: &State, v: Value| -> Option<LocalId> {
         let holders = st.holders(v);
-        holders.iter().copied().filter(|h| hooked.contains(h)).min().or_else(|| pick(st, v, &[]))
+        holders.iter().copied().filter(|h| hooked.contains(h)).min().or_else(|| pick(st, v, facts))
     };
     let mut half_built: BTreeSet<Value> = BTreeSet::new();
     for (bi, block) in facts.events.iter().enumerate() {
@@ -2714,6 +2890,29 @@ impl Guards {
     }
 
     /// `stmts` as they run under `guard`.
+    /// `stmts` run only where none of the flags in `unless` is set: a fresh
+    /// local takes `!(f1 | f2 | ...)` just ahead of them.
+    pub fn wrap_unless(&self, func: &mut MirFunction, unless: &[usize], stmts: Vec<MirStmt>) -> Vec<MirStmt> {
+        let Some((&first, rest)) = unless.split_first() else { return stmts };
+        if stmts.is_empty() {
+            return stmts;
+        }
+        let none = LocalId(func.locals.iter().map(|l| l.id.0).max().map_or(0, |m| m + 1));
+        func.locals.push(crate::MirLocal { id: none, name: None, ty: crate::MirType::Bool, is_param: false });
+        let set = |rvalue| MirStmt::dummy(MirStmtKind::Assign { dst: none, rvalue });
+        let mut out = vec![set(crate::MirRValue::Use(crate::MirOperand::Local(self.flags[first])))];
+        out.extend(rest.iter().map(|&g| {
+            set(crate::MirRValue::BinaryOp {
+                op: crate::BinOp::Or,
+                left: crate::MirOperand::Local(none),
+                right: crate::MirOperand::Local(self.flags[g]),
+            })
+        }));
+        out.push(set(crate::MirRValue::UnaryOp { op: crate::UnaryOp::Not, operand: crate::MirOperand::Local(none) }));
+        out.push(MirStmt::dummy(MirStmtKind::Guarded { flag: none, body: stmts }));
+        out
+    }
+
     pub fn wrap(&self, guard: Option<usize>, stmts: Vec<MirStmt>) -> Vec<MirStmt> {
         match guard {
             Some(g) if !stmts.is_empty() => {

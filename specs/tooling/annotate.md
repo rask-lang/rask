@@ -53,10 +53,10 @@ Not every ghost earns a place in a diff. The cut:
 | a move at a take call site | `moves user` (`mem.parameters`; `mutate` is in source per PM4 — never annotated) | review |
 | Effects on function definitions | `[blocks]`, `[blocks, async]`, … (`comp.effects` Ghost Text Format) | review |
 | Carrying closure captures | `[moves: name (T)]`, `[copies: name (T)]` (`mem.closures`) | review |
-| Consuming match arms | `[takes]`, `[consumes]` (`type.enums`) | review |
+| Consuming match arms | `[takes]` on a `match` whose arm hands the variable or field it matches on, or a payload bound from it, to a new owner (`type.enums`). One word for one fact: whether the value was linear or `self` changes nothing a reviewer does with it | review |
 | Inferred private signatures | the copies on the `func` line: `count: (Vec<i32>) -> usize, (string) -> usize` (`type.gradual/IS3`), sorted by their text so reordering calls changes nothing. An untyped function nobody calls has no copies (`type.gradual/GC17`) and shows `count: no callers`. A method whose bare `self` was inferred as `mutate self` or `take self` (`type.gradual/GC9`) shows it first: `damage: (mutate self, i32)`. A function whose parameters are all typed, whose `self` (if any) is written or only read, and whose inferred return type is exactly `void` isn't a sketch (`func main()`), so it gets no label; nor does a conformance method, which takes the interface's types (`type.gradual/GC24`). `-> T or _` leaves the error type out (`type.errors/ER39`), so it is labelled | review |
 | `[pure]` | (`comp.effects`) — on every function it is noise; a function that stops being pure shows in a diff as `[pure] → [blocks]` | full |
-| Pause points while a lock is held | `⟨pauses⟩` on a call that can pause inside a `with` block on a `Shared` (`conc.io-context`) | review |
+| Pause points while a lock is held | `⟨pauses⟩` on a call that can pause inside a `with` block that locks a `Shared` (any strategy but `Local`, which takes no lock), not counting closures written there (`conc.io-context`) | review |
 | Other pause points | `⟨pauses⟩` (`conc.io-context`) | full |
 | Inferred binding types | `: Vec<string>` | full |
 | Pointing closure captures | `[borrows: …]`, `[inline]` (`mem.closures`) | full |
@@ -95,6 +95,40 @@ drift: unchanged lines whose meaning changed
 
 DF2 is the piece even an IDE reviewer doesn't get: the IDE ghosts the buffer you have open, not the callers three files away whose behavior your change just altered.
 
+### Report sections
+
+A reviewer also asks questions that aren't about one line: did the public API change, did this add a way for the task to die, did it add `unsafe`, does the package now touch the disk, the network or another program, did someone loosen a claim while changing the code it checks. Each already has a command that answers it for one revision. Diff mode answers it for the change, in a section after the drift. A section with nothing in it isn't printed. All five are review tier: each is something a wrong assumption ships past review.
+
+| Rule | Description |
+|------|-------------|
+| **DS1: API** | `api:` lists the lines of the package's public API (`tool.describe/AF1`, the text `rask api --write` keeps in `rask.api`) that the change removes or adds, as `rask check` reports a stale `rask.api`. Both sides are worked out from the code at the two revisions, so a stale or missing `rask.api` changes nothing here. A loose file has no API and no section |
+| **DS2: Panics** | `panics:` lists the sites the change adds that end the task on purpose: `x!`, `panic()`, `todo()`, `unreachable()` (`ctrl.panic/S1`, `S2`). Sites at the two revisions are matched on kind and source text (whitespace collapsed), wherever they are, so moving, re-indenting or renaming a function adds none. A site with no match at `<rev>` is added; of several alike, the ones on lines a hunk adds are the added ones. Each shows the line it is reported at (`ctrl.panic/S6`: the `!` for a force), its function and its source text. `*_test.rk` files don't count: their code runs only under `rask test`. Panics the code doesn't write (overflow, an index out of bounds) and callers that newly reach a site wait on panic tracking as an effect (#2128) |
+| **DS3: Unsafe** | `unsafe:` lists the unsafe operations (`mem.unsafe`) the change adds, matched as DS2 matches, each with its function, category and source text. The categories: `pointer dereference`, `pointer write`, `pointer arithmetic`, `pointer method` (a raw pointer's own methods, like `read` or `offset`), `extern call`, `unsafe function call`, `transmute`, `union field access`, `unchecked arithmetic` |
+| **DS4: Reach** | `reach:` lists, per package, the first use of the disk, the network, a subprocess or C: an import of `fs` (disk), of `net` or `http` (network), `os.Command` or an import of it (process), or an `extern` or `import c` (C), where the package at `<rev>` had none of that kind. It shows where it now happens first in file order. The rest of `os` isn't counted: nearly every program reads its arguments or environment. `*_test.rk` files don't count. A new dependency's reach isn't followed: the dependency is its own package, and `rask.toml` shows it in the diff |
+| **DS5: Claims** | `claims:` lists what the change edits or removes in the package's claims, when the same change also edits the package's code (a `.rk` file outside the claims sources): a claim (`type.claims`) in its own claims sources (`claims.rk` and the `[claims]` entries given by `path`), a helper function in those sources (a generator or a shared check, `type.claims/CL3`), or a `[claims]` entry given by `git`, whose new `rev` or `branch` swaps every claim in it (`type.claims/W3`). A claim edited on its own is the operator changing what is promised and isn't listed; a new claim only adds a check |
+| **DS6: Needs both sides** | Every section compares against `<rev>`. When it doesn't check (DF4), DS1 and DS4 say they weren't computed, as the drift does. DS2 and DS3 fall back to the sites on lines a hunk adds, which a moved function's sites are too. DS5 parses the claims sources and doesn't need them to check |
+
+```
+api: public API changed
+  - func load_defaults() -> Config
+  + func load_defaults() -> Config or Error
+
+panics: added sites that end the task
+  src/config.rk:21  port — cfg.get("port").parse<u16>()!
+
+unsafe: added unsafe operations
+  src/ring.rk:40  Ring.peek — pointer dereference: *self.buf.offset(i)
+
+reach: the package's first use of the disk, the network, a subprocess or C
+  src/config.rk:3  disk — import fs
+
+claims: edited in the same change as the code they check
+  claims.rk:12  defaults_parse — edited
+  claims.rk:4  helper small_config — edited
+```
+
+DS5 is CL2's other half. Keeping claims in their own files lets a repo protect them, but a reviewer who isn't watching the path sees a code change and a claims change side by side and nothing says that one loosened the other. The section says it. Whether the loosening was right is still the reviewer's call.
+
 ## JSON Output
 
 | Rule | Description |
@@ -102,6 +136,7 @@ DF2 is the piece even an IDE reviewer doesn't get: the IDE ghosts the buffer you
 | **JS1: Versioned schema** | `--json` emits `{version, files: [{file, annotations: [...]}]}` following `tool.describe` conventions (version field, empty arrays over null). A directory has many files. Diagnostics go to stderr, so stdout is the one document |
 | **JS2: Annotation record** | `{line, span: [start, end], kind, text, tier}`. Kinds: `param_mode`, `pause`, `effects`, `captures`, `match_mode`, `inferred_signature`, `binding_type`, `borrow_scope`, `optimization`, `param_name` |
 | **JS3: Drift record** | `drift: [{file, line, function, kind, before, after, via: [...]}]` beside `files`. Empty without `--diff` |
+| **JS4: Section records** | Beside `drift`: `api: [{change, text}]` with `change` `removed` or `added`; `panics: [{file, line, function, kind, text}]` with `kind` `force`, `panic`, `todo` or `unreachable`; `unsafe: [{file, line, function, category, text}]`; `reach: [{file, line, package, kind, text}]` with `kind` `disk`, `network`, `process` or `c`; `claims: [{file, line, kind, name, change}]` with `kind` `claim`, `helper` or `source` and `change` `edited` or `removed`. `compared` is `false` when `<rev>` didn't check: `drift`, `api` and `reach` are then empty for that reason, not because nothing changed, and `panics` and `unsafe` hold DS6's fallback. Without `--diff` none of these keys, nor `compared`, are present |
 
 ```json
 {
@@ -153,7 +188,7 @@ error: can't annotate src/game.rk: 2 errors above. Annotations come from the typ
 
 **Why fold the "elaborated view" in?** An elaborated module view that reviewers diff instead of raw source was a candidate direction. But a canonical elaboration is exactly what `annotate --all` on a full file already is, given determinism (AN4). A second artifact with its own format would drift from the first.
 
-**The tier cut (TR1).** The review tier is derived from what a reviewer must not be wrong about: does this call destroy my data (`moves`, `[consumes]`), touch the outside world (`[blocks]`), or depend on something not in the parameter list (`using`)? Types and scopes help you read faster; getting them wrong doesn't ship a bug past review the same way "didn't know that call was I/O" does.
+**The tier cut (TR1).** The review tier is derived from what a reviewer must not be wrong about: does this call destroy my data (`moves`, `[takes]`), touch the outside world (`[blocks]`), or depend on something not in the parameter list (`using`)? Types and scopes help you read faster; getting them wrong doesn't ship a bug past review the same way "didn't know that call was I/O" does.
 
 **Why most pause points are full tier.** A first draft put every `⟨pauses⟩` beside mutation. But a task can be preempted at any safe point (`conc.runtime/P1`), and cancelling a task asks it to stop rather than killing it at a pause (`conc.async/H4`), so a pause marker says nothing about atomicity or cleanup that a reviewer could act on; `[blocks]` on the function already says it does I/O. The one case where it matters is a pause with a lock held: `with` exists to make how long a lock is held visible, and an added `audit(k)` inside it stretches that across I/O with nothing on the line. So that case stays in the review tier until a warning covers it (#528).
 
@@ -173,7 +208,10 @@ The span→label layer is the `rask-annotate` crate. `rask annotate` (`rask-cli/
 | Inferred private signatures and receiver modes | Implemented, including drift when a copy is added, removed or retyped |
 | `moves x` at `take` calls and `take self` receivers | Implemented |
 | Carrying closure captures | Implemented |
-| Consuming match arms (#2726), pauses while a lock is held (#2729), the full-tier rows other than `[pure]` | Not implemented |
+| `⟨pauses⟩`, review tier with a lock held and full tier elsewhere | Implemented for calls to a known function and for a function handed to a call by name; a call through a closure value isn't seen |
+| `[takes]` on consuming matches | Implemented |
+| The full-tier rows other than `[pure]` and `⟨pauses⟩` | Not implemented |
+| Diff report sections (DS1–DS6) | Implemented. DS2 covers written panic sites only, until #2128 |
 
 ### See Also
 

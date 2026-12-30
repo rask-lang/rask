@@ -139,7 +139,9 @@ impl Walk<'_> {
     /// Report `expr` when its value is a `T or E`.
     fn by_type(&mut self, expr: &Expr) {
         let Some(result @ Type::Result { err, .. }) = self.typed.node_types.get(&expr.id) else { return };
-        if matches!(**err, Type::None | Type::Never) {
+        // `<error>`: the function's error type was already refused, and
+        // reporting each call that drops it says nothing new.
+        if matches!(**err, Type::None | Type::Never | Type::Error) {
             return;
         }
         let can_try = self.can_propagate(&self.typed.types.resolve_type_names(err));

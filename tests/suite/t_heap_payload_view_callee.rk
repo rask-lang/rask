@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A view of a box's payload survives a call that writes only other bytes
+// of it, and a box in a field is viewed as one in a variable is. The
+// refusals for writes that do reach the view are in
+// tests/compile_errors/heap_payload_view.rk.
+import memory.Heap
+
+struct Two { v: Vec<i64>, w: Vec<i64> }
+struct Wrap { k: i64, h: Heap<Two> }
+struct Inner { x: i64, y: Vec<i64> }
+struct Outer { a: Heap<Inner>, b: Vec<i64> }
+
+func two(n: i64) -> Two {
+    mut v: Vec<i64> = Vec.new()
+    v.push(n)
+    return Two(v: v, w: Vec.new())
+}
+
+func fill_w(mutate h: Heap<Two>) {
+    (*h).w = Vec.new()
+    (*h).w.push(7)
+}
+
+test "a callee writing another field keeps the view" {
+    mut hb = Heap(two(3))
+    ensure drop(hb)
+    let view = (*hb).v
+    fill_w(mutate hb)
+    assert view[0] == 3
+    assert (*hb).w[0] == 7
+}
+
+test "a box in a field" {
+    mut w = Wrap(k: 1, h: Heap(two(4)))
+    ensure drop(w)
+    let view = (*w.h).v
+    fill_w(mutate w.h)
+    w.k = 2
+    assert view[0] == 4
+    assert (*w.h).w[0] == 7
+}
+
+test "a box inside a box beside a field" {
+    mut y: Vec<i64> = Vec.new()
+    y.push(5)
+    mut h = Heap(Outer(a: Heap(Inner(x: 1, y: y)), b: Vec.new()))
+    ensure drop(h)
+    let yv = (*(*h).a).y
+    (*h).b = Vec.new()
+    (*h).b.push(6)
+    assert yv[0] == 5
+    assert (*h).b[0] == 6
+}

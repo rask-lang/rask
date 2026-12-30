@@ -258,6 +258,15 @@ impl TypeChecker {
                         self.deferred_shapes.push(c);
                     }
                 }
+                // A `??` whose fallback is a closure parameter its caller pins
+                // late: `.map(|x| … v.map(|y| f(y) ?? x) …)` on a receiver that
+                // settles only in the retry of deferred calls. Dropped here, the
+                // inner closure's return type stayed open (#2817).
+                c @ TypeConstraint::Coalesce { .. } => {
+                    if Self::shape_waits_on(&c).is_some_and(|t| matches!(self.ctx.apply(t), Type::Var(_))) {
+                        self.deferred_shapes.push(c);
+                    }
+                }
                 // A widening into `T?` whose value never settled. The coercion
                 // re-defers while the value is a variable, waiting to find out
                 // whether it's already optional — and if nothing ever tells it,
@@ -313,7 +322,9 @@ impl TypeChecker {
     /// A number literal where a type parameter is expected: `let y: T = 5`.
     /// Only a numeric bound gives the literal a way to become a `T`
     /// (type.generics, numeric literals): `Integer`, `Float` or `Numeric` for
-    /// `5`, and not `Integer` for `5.0`. Any other `T` may be a `string`.
+    /// `5`, and only `Float` for `5.0`. A `Numeric` may be an `i64`, which a
+    /// `0.5` would have been cut down to: `half(5)` with `0.5 * s` gave 2.
+    /// Any other `T` may be a `string`.
     fn literal_into_rigid_param(&self, kind: super::inference::LiteralKind, ty: &Type) -> bool {
         let Type::UnresolvedNamed(name) = ty else { return false };
         if !self.types.is_type_param_in_scope(name) {
@@ -323,7 +334,7 @@ impl TypeChecker {
             super::inference::LiteralKind::Integer => {
                 b.is_name("Integer") || b.is_name("Float") || b.is_name("Numeric")
             }
-            super::inference::LiteralKind::Float => b.is_name("Float") || b.is_name("Numeric"),
+            super::inference::LiteralKind::Float => b.is_name("Float"),
         };
         let fits = self
             .current_type_param_bounds
@@ -420,6 +431,7 @@ impl TypeChecker {
             TypeConstraint::TakePlace { place, .. } => Some(place),
             TypeConstraint::Projection { base, .. } => Some(base),
             TypeConstraint::Lanewise { arg, .. } => Some(arg),
+            TypeConstraint::Coalesce { default, .. } => Some(default),
             _ => None,
         }
     }
@@ -1084,7 +1096,13 @@ impl TypeChecker {
             }
             ContainerElem::NotIterable => Err(TypeError::NotIterable {
                 found: self.nameable(&resolved),
-                channel_end: self.channel_element_type(&resolved).is_some(),
+                shape: if resolved.heap_payload().is_some() {
+                    super::errors::NotIterableShape::Heap { source: self.loop_sources.get(&node).cloned() }
+                } else if self.channel_element_type(&resolved).is_some() {
+                    super::errors::NotIterableShape::ChannelEnd
+                } else {
+                    super::errors::NotIterableShape::Value
+                },
                 span,
             }),
         }
@@ -1151,12 +1169,14 @@ impl TypeChecker {
                     &self.types,
                     &resolved,
                 );
-                // Exactly one unresolved branch and no match: the pattern
-                // names it. `"42".parse<i32>() is i32` pins the ok side that
-                // way, instead of failing on a type nothing had fixed yet.
+                // Exactly one open branch could be the pattern's type and no
+                // branch is it: the pattern names that one. `"42".parse<i32>()
+                // is i32` pins the ok side that way, instead of failing on a
+                // type nothing had fixed yet, and `Vec<string> as v` against
+                // `Vec<?T> or Bad` settles `?T` (#2719).
                 let unresolved: Vec<Type> = branches
                     .iter()
-                    .filter(|b| matches!(b, Type::Var(_)))
+                    .filter(|b| open_branch_could_be(b, &narrow_applied))
                     .cloned()
                     .collect();
                 // A generic branch named without its arguments. `T or
@@ -2005,6 +2025,25 @@ impl TypeChecker {
                 }
             }
             match &resolved_ret {
+                // GC7: no `->`, a `try`, and a returned value that is
+                // already a `T or E` or a `T?`. Its success side is the
+                // function's; its error side (or `none`) is one more thing
+                // the function can fail with, collected beside the `try`s'.
+                // Unified whole, it settled the error side to its own `Bad`
+                // and the `try`'s `Other` was thrown away, so a failing `try`
+                // handed the caller an `Other` read as a `Bad`.
+                Type::Result { ok: ret_ok, err: ret_err }
+                    if self.accumulate_errors
+                        && site == CoercionSite::Return
+                        && matches!(self.ctx.apply(err), Type::Var(_))
+                        && !matches!(self.ctx.apply(ret_err), Type::Var(_)) =>
+                {
+                    let ret_err = self.ctx.apply(ret_err);
+                    self.unify(ok, ret_ok, span)?;
+                    self.inferred_errors.push((ret_err.clone(), span));
+                    self.whole_error_returns.push((ret_err, span));
+                    Ok(true)
+                }
                 Type::Result { err: ret_err, .. } => {
                     // ER9: in a `T? or E` function, a `T?` value is the success
                     // branch — not a sum to match against the whole return
@@ -2114,11 +2153,19 @@ impl TypeChecker {
                     // value doesn't match ok, treat as an err and accumulate.
                     // Don't unify err here — leave it for the function-level
                     // finalization to compute the union.
+                    //
+                    // With the success side open too (no `->`, a `try` and a
+                    // `return n * 2`), only an error-typed value is an error
+                    // (GC7); anything else is what the function returns, and
+                    // settles the success side.
+                    let settles_success =
+                        matches!(resolved_ok, Type::Var(_)) && !self.is_error_typed(&resolved_ret);
                     if self.accumulate_errors
                         && matches!(resolved_err, Type::Var(_))
                         && resolved_ret != resolved_ok
+                        && !settles_success
                     {
-                        self.inferred_errors.push(resolved_ret);
+                        self.inferred_errors.push((resolved_ret, span));
                         if let (CoercionSite::Return, Some(node)) = (site, value_node) {
                             self.err_returns.insert(node);
                         }
@@ -2940,19 +2987,9 @@ impl TypeChecker {
     /// Returned in argument order, which `unify` takes as (expected, found) —
     /// the same convention the `Mismatch` errors here use.
     fn shared_strategy_conflict(&self, t1: &Type, t2: &Type) -> Option<(String, String)> {
-        let s1 = self.named_strategy(self.shared_args(t1)?)?;
-        let s2 = self.named_strategy(self.shared_args(t2)?)?;
+        let s1 = self.named_strategy(self.types.shared_args(t1)?)?;
+        let s2 = self.named_strategy(self.types.shared_args(t2)?)?;
         if s1 == s2 { None } else { Some((s1, s2)) }
-    }
-
-    /// A `Shared`'s type arguments, whichever way the type is spelled.
-    fn shared_args<'t>(&self, ty: &'t Type) -> Option<&'t Vec<GenericArg>> {
-        match ty {
-            Type::UnresolvedGeneric { name, args } if name == "Shared" => Some(args),
-            Type::Generic { base, args }
-                if self.types.stdlib_type("Shared") == Some(*base) => Some(args),
-            _ => None,
-        }
     }
 
     /// The strategy a `Shared`'s arguments name, if they name one of the three.
@@ -3114,19 +3151,24 @@ impl TypeChecker {
         if let (Type::RawPtr(from), Type::RawPtr(to)) = (&source, &target) {
             let from_inner = self.resolve_named(&self.ctx.apply(from));
             let to_inner = self.resolve_named(&self.ctx.apply(to));
-            // An open pointee has nothing to compare yet.
-            let open = matches!(from_inner, Type::Var(_) | Type::Error)
-                || matches!(to_inner, Type::Var(_) | Type::Error);
             // `*T` into a `*void` slot is the whole point of `*void`. The other
             // direction isn't: an address with no element type doesn't become
             // one by being assigned somewhere, so it needs `cast<T>()`.
             if to_inner == Type::Unit {
                 return Ok(());
             }
-            if !open && from_inner != to_inner {
+            // A pointer reads and writes its pointee, so the two pointees are
+            // one type. Unify first so a pointee still open inside (`Vec<?T>`
+            // from `Vec.from([1])`) settles to the `Vec<i64>` it is about to
+            // become (#2611); then compare, because `unify` lets integers
+            // widen and `*i64` is not a `*i32` (#947).
+            let settled = self.unify(&from_inner, &to_inner, span).is_ok()
+                && self.resolve_named(&self.ctx.apply(&from_inner))
+                    == self.resolve_named(&self.ctx.apply(&to_inner));
+            if !settled {
                 return Err(TypeError::PointeeMismatch {
-                    from: source,
-                    to: target,
+                    from: self.ctx.apply(&source),
+                    to: self.ctx.apply(&target),
                     span,
                 });
             }
@@ -3332,5 +3374,32 @@ fn lengths_as_whole(e: TypeError, whole1: &Type, whole2: &Type) -> TypeError {
             convert: Default::default(),
         },
         e => e,
+    }
+}
+
+/// Whether a branch that still holds unsolved variables could turn out to
+/// be `want` once they're solved: the same shape, with each variable free
+/// to be anything. `Vec<?T>` could be `Vec<string>`; `Vec<?T>` can never
+/// be `Bad`, whatever `?T` becomes. A type-pattern arm against an open
+/// branch waits only while this holds, and once one open branch is the
+/// only one that could be the arm's type, the arm settles it.
+pub(super) fn open_branch_could_be(branch: &Type, want: &Type) -> bool {
+    branch.has_unsolved_var() && could_become(branch, want)
+}
+
+fn could_become(have: &Type, want: &Type) -> bool {
+    let args_fit = |x: &[GenericArg], y: &[GenericArg]| {
+        x.len() == y.len()
+            && x.iter().zip(y).all(|(a, b)| match (a, b) {
+                (GenericArg::Type(a), GenericArg::Type(b)) => could_become(a, b),
+            })
+    };
+    match (have, want) {
+        (Type::Var(_), _) => true,
+        (Type::Generic { base: a, args: x }, Type::Generic { base: b, args: y }) => a == b && args_fit(x, y),
+        (Type::Tuple(x), Type::Tuple(y)) => x.len() == y.len() && x.iter().zip(y).all(|(a, b)| could_become(a, b)),
+        (Type::Result { ok: a, err: b }, Type::Result { ok: c, err: d }) => could_become(a, c) && could_become(b, d),
+        (Type::RawPtr(a), Type::RawPtr(b)) => could_become(a, b),
+        _ => have == want,
     }
 }

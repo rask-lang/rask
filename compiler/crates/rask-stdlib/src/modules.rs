@@ -111,6 +111,13 @@ pub fn is_module(name: &str) -> bool {
     module_names().binary_search(&name).is_ok()
 }
 
+/// True when naming `name.x` without `import name` is a missing import.
+/// `cfg` is the exception: `comptime` provides it unimported (CT11), so
+/// "import cfg" would be advice that leads nowhere.
+pub fn qualifier_needs_import(name: &str) -> bool {
+    name != "cfg" && is_module(name)
+}
+
 /// What a module brings into scope.
 #[derive(Debug, Default)]
 pub struct ModuleExports {
@@ -198,9 +205,8 @@ static ENUM_DECLS: OnceLock<HashMap<String, rask_ast::decl::EnumDecl>> = OnceLoc
 pub fn enum_decls() -> &'static HashMap<String, rask_ast::decl::EnumDecl> {
     ENUM_DECLS.get_or_init(|| {
         StubRegistry::all_type_decls()
-            .into_iter()
-            .filter_map(|decl| match decl.kind {
-                DeclKind::Enum(e) => Some((e.name.to_string(), e)),
+            .filter_map(|decl| match &decl.kind {
+                DeclKind::Enum(e) => Some((e.name.to_string(), e.clone())),
                 _ => None,
             })
             .collect()
@@ -247,13 +253,14 @@ pub fn impl_methods() -> &'static HashMap<String, Vec<rask_ast::decl::FnDecl>> {
         let enums = enum_decls();
         let mut out: HashMap<String, Vec<rask_ast::decl::FnDecl>> = HashMap::new();
         for decl in StubRegistry::all_type_decls() {
-            let DeclKind::Impl(i) = decl.kind else { continue };
+            let DeclKind::Impl(i) = &decl.kind else { continue };
             let target = i.target_ty.name().unwrap_or_default();
             if !enums.contains_key(&target) {
                 continue;
             }
-            let implemented: Vec<_> = i.methods.into_iter()
+            let implemented: Vec<_> = i.methods.iter()
                 .filter(|m| !m.body.is_empty())
+                .cloned()
                 .collect();
             if !implemented.is_empty() {
                 out.entry(target).or_default().extend(implemented);

@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value copied out through `&x` that can't hold a pointer is plain bytes,
+// so it can be returned or handed to a task after `x` is gone. A `@copies`
+// struct, a payload-free enum and `i64?` were all treated as maybe holding a
+// pointer into `x` (#2846).
+
+@copies
+struct Pt { x: i64, y: i64 }
+
+enum Color { Red, Green }
+
+func read_pt() -> Pt {
+    let n = Pt(x: 1, y: 2)
+    let q = &n
+    return unsafe *q
+}
+
+func read_color() -> Color {
+    let n = Color.Green
+    let q = &n
+    return unsafe *q
+}
+
+func read_opt() -> i64? {
+    let n: i64? = 5
+    let q = &n
+    return unsafe *q
+}
+
+test "a copies struct read through a pointer leaves the function" {
+    let p = read_pt()
+    assert p.x + p.y == 3
+}
+
+test "a payload-free enum read through a pointer leaves the function" {
+    assert read_color() == Color.Green
+}
+
+test "an optional integer read through a pointer leaves the function" {
+    assert (read_opt() ?? 0) == 5
+}
+
+test "plain data read through a pointer crosses into a task" {
+    let t = Pt(x: 3, y: 4)
+    let q = &t
+    let cp = unsafe *q
+    let oo: i64? = 9
+    let qo = &oo
+    let co = unsafe *qo
+    using Multitasking {
+        let h = spawn { return cp.x + (co ?? 0) }
+        assert try h.join() == 12
+    }
+}

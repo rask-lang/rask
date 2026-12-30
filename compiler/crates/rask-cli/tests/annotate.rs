@@ -236,7 +236,7 @@ fn a_diff_against_code_that_did_not_check_says_so() {
     std::fs::write(dir.join("a.rk"), format!("{SPDX}func main() {{\n    let x: i32 = 1\n}}\n")).unwrap();
     let run = rask(&dir, &["annotate", "a.rk", "--diff", "HEAD"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert!(run.stdout.contains("drift: not computed: the code at HEAD doesn't check"), "{}", run.stdout);
+    assert!(run.stdout.contains("drift, api, reach: not computed: the code at HEAD doesn't check"), "{}", run.stdout);
 }
 
 #[test]
@@ -374,4 +374,226 @@ fn an_untyped_method_shows_its_copies() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(labels_on(&run.stdout, "func label("), "label: (i64) -> string, (string) -> string");
     assert_eq!(labels_on(&run.stdout, "func unused("), "unused: no callers");
+}
+
+/// A call that can pause while a `with` block holds a lock is review tier;
+/// a `Local` box takes no lock, and a closure written in the block runs
+/// whenever it is called, so neither counts. Other pauses are reading aids.
+#[test]
+fn a_pause_with_a_lock_held_is_labelled() {
+    let dir = scratch();
+    let src = "import sync.Shared\n\nstruct Cache {\n    hits: i32\n}\n\nfunc audit(k: i32) {\n    println(\"audit {k}\")\n}\n\nfunc bump(k: i32) -> i32 {\n    return k + 1\n}\n\nfunc main() {\n    let cache = Shared.new(Cache(hits: 0))\n    with cache.write() as c {\n        c.hits = bump(c.hits)\n        audit(c.hits)\n        let later = || audit(1)\n        later()\n    }\n    let mine = Shared.local(Cache(hits: 0))\n    with mine.write() as m {\n        audit(m.hits + 7)\n    }\n    audit(2)\n}\n";
+    std::fs::write(dir.join("p.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "p.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = &run.stdout;
+    assert_eq!(labels_on(out, "audit(c.hits)"), "⟨pauses⟩");
+    assert_eq!(labels_on(out, "c.hits = bump(c.hits)"), "", "a pure call doesn't pause");
+    assert_eq!(labels_on(out, "let later = || audit(1)"), "");
+    assert_eq!(labels_on(out, "audit(m.hits + 7)"), "", "a `Local` box holds no lock");
+    assert_eq!(labels_on(out, "audit(2)"), "");
+    let all = rask(&dir, &["annotate", "p.rk", "--all"]).stdout;
+    assert_eq!(labels_on(&all, "audit(2)"), "⟨pauses⟩");
+    assert_eq!(labels_on(&all, "audit(m.hits + 7)"), "⟨pauses⟩");
+    let doc: serde_json::Value = serde_json::from_str(&rask(&dir, &["annotate", "p.rk", "--json"]).stdout).unwrap();
+    let pauses: Vec<_> = doc["files"][0]["annotations"].as_array().unwrap().iter().filter(|a| a["kind"] == "pause").collect();
+    assert_eq!(pauses.len(), 1, "{pauses:?}");
+    assert_eq!(pauses[0]["tier"], "review");
+}
+
+/// A `match` that hands its scrutinee, or a payload binding, to a new owner
+/// takes it; one that only reads, or matches a fresh value, doesn't.
+#[test]
+fn a_match_that_takes_its_scrutinee_is_labelled() {
+    let dir = scratch();
+    let src = "struct Payload {\n    text: string\n}\n\nenum Msg {\n    Data(Payload)\n    Quiet\n}\n\nfunc consume(take p: Payload) -> i64 {\n    return 1\n}\n\nfunc show(p: Payload) {\n    println(p.text)\n}\n\nfunc look(msg: Msg) {\n    match msg {\n        Msg.Data(value) => show(value),\n        Msg.Quiet => {}\n    }\n}\n\nfunc keep(take msg: Msg) -> i64 {\n    match msg {\n        Msg.Data(value) => return consume(value),\n        Msg.Quiet => {}\n    }\n    return 0\n}\n\nfunc whole(take msg: Msg, mutate out: Vec<Msg>) {\n    match msg {\n        Msg.Quiet => {}\n        other => out.push(other),\n    }\n}\n\nfunc fresh() -> Msg {\n    return Msg.Quiet\n}\n\nextend Msg {\n    func force(take self) -> Payload {\n        match self {\n            Msg.Data(v) => return v,\n            Msg.Quiet => panic(\"quiet\"),\n        }\n    }\n}\n\nfunc main() {\n    look(Msg.Quiet)\n    println(\"{keep(Msg.Quiet)}\")\n    mut v: Vec<Msg> = []\n    whole(Msg.Quiet, mutate v)\n    match fresh() {\n        Msg.Data(value) => println(\"{consume(value)}\"),\n        _ => {}\n    }\n}\n";
+    std::fs::write(dir.join("m.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "m.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().filter(|l| l.contains("match ")).collect();
+    let labels: Vec<&str> = lines.iter().map(|l| l.split_once(" « ").map(|(_, r)| r).unwrap_or("")).collect();
+    assert_eq!(labels, ["", "[takes]", "[takes]", "[takes]", ""], "look, keep, whole, force, fresh:\n{}", run.stdout);
+    let doc: serde_json::Value = serde_json::from_str(&rask(&dir, &["annotate", "m.rk", "--json"]).stdout).unwrap();
+    let takes = doc["files"][0]["annotations"].as_array().unwrap().iter().find(|a| a["text"] == "[takes]").unwrap().clone();
+    assert_eq!(takes["kind"], "match_mode");
+    assert_eq!(takes["tier"], "review");
+}
+
+#[test]
+fn copies_of_an_untyped_function_keep_their_labels() {
+    // The copy that holds a lock is the second; the label still shows at
+    // review tier. The other copy's match takes its scrutinee.
+    let dir = scratch();
+    let src = "import sync.Shared\n\nstruct Cache {\n    hits: i32\n}\n\nstruct Payload {\n    text: string\n}\n\nenum Msg {\n    Data(Payload)\n    Quiet\n}\n\nfunc audit(k: i32) {\n    println(\"audit {k}\")\n}\n\nfunc consume(take p: Payload) -> i64 {\n    return 1\n}\n\nfunc both(s, k) {\n    with s.write() as c {\n        audit(k)\n    }\n}\n\nfunc untyped(take m) -> i64 {\n    match m {\n        Msg.Data(v) => return consume(v),\n        _ => {}\n    }\n    return 0\n}\n\nfunc main() {\n    both(Shared.local(Cache(hits: 0)), 1)\n    both(Shared.new(Cache(hits: 0)), 1)\n    println(\"{untyped(Msg.Quiet)}\")\n}\n";
+    std::fs::write(dir.join("u.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "u.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.lines().any(|l| l.contains("audit(k)") && l.contains("⟨pauses⟩")), "{}", run.stdout);
+    assert!(run.stdout.lines().any(|l| l.contains("match m {") && l.contains("[takes]")), "{}", run.stdout);
+}
+
+#[test]
+fn a_match_takes_through_a_closure_or_a_nested_match() {
+    let dir = scratch();
+    let src = "struct Payload {\n    items: Vec<i64>\n}\n\nenum Msg {\n    Data(Payload)\n    Quiet\n}\n\nfunc consume(take p: Payload) -> i64 {\n    return 1\n}\n\nfunc carried(take msg: Msg) -> func() -> usize {\n    match msg {\n        Msg.Data(v) => return || v.items.len(),\n        _ => {}\n    }\n    return || 0\n}\n\nfunc nested(take o: Msg?) -> i64 {\n    match o {\n        Msg as m => {\n            match m {\n                Msg.Data(v) => return consume(v),\n                _ => {}\n            }\n        }\n        none => {}\n    }\n    return 0\n}\n\nfunc main() {\n    let f = carried(Msg.Quiet)\n    println(\"{f()}\")\n    println(\"{nested(none)}\")\n}\n";
+    std::fs::write(dir.join("c.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "c.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let labels: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|l| l.contains("match "))
+        .map(|l| l.split_once(" « ").map(|(_, r)| r).unwrap_or(""))
+        .collect();
+    assert_eq!(labels, ["[takes]", "[takes]", "[takes]"], "carried, nested outer, nested inner:\n{}", run.stdout);
+}
+
+#[test]
+fn a_blocking_function_handed_on_under_a_lock_pauses() {
+    let dir = scratch();
+    let src = "import sync.Shared\n\nstruct Cache {\n    hits: i32\n}\n\nfunc audit(k: i32) {\n    println(\"audit {k}\")\n}\n\nfunc apply(f: func(i32), k: i32) {\n    f(k)\n}\n\nfunc main() {\n    let cache = Shared.new(Cache(hits: 0))\n    with cache.write() as c {\n        apply(audit, c.hits)\n    }\n}\n";
+    std::fs::write(dir.join("h.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "h.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.lines().any(|l| l.contains("apply(audit") && l.contains("⟨pauses⟩")), "{}", run.stdout);
+}
+
+// ── Report sections (DS1–DS6) ─────────────────────────────────────────
+
+const LIB_BEFORE: &str = "public func port(s: string) -> u16 {\n    return s.parse<u16>() catch _ => 8080\n}\n\npublic func double(x: i64) -> i64 {\n    return x * 2\n}\n";
+const CLAIMS_BEFORE: &str = "import app\n\nfunc small(x: i64) -> bool {\n    return x < 1000 && x > -1000\n}\n\nclaim doubles(x: i64) {\n    if !small(x) { return }\n    check app.double(x) == x + x\n}\n";
+
+/// A package `app` committed with `LIB_BEFORE` and `CLAIMS_BEFORE`.
+fn committed_package() -> PathBuf {
+    let dir = scratch();
+    std::fs::write(dir.join("rask.toml"), "schema = \"rask-package@3\"\n\n[package]\nname = \"app\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(dir.join("main.rk"), format!("{SPDX}func main() {{\n    println(\"{{port(\"1\")}} {{double(2)}}\")\n}}\n")).unwrap();
+    std::fs::write(dir.join("lib.rk"), format!("{SPDX}{LIB_BEFORE}")).unwrap();
+    std::fs::write(dir.join("claims.rk"), format!("{SPDX}{CLAIMS_BEFORE}")).unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "one"]);
+    dir
+}
+
+/// The text of one report section, up to the blank line after it.
+fn section<'a>(report: &'a str, title: &str) -> &'a str {
+    let Some(at) = report.find(&format!("\n{title}: ")) else { return "" };
+    let rest = &report[at + 1..];
+    &rest[..rest.find("\n\n").unwrap_or(rest.len())]
+}
+
+#[test]
+fn a_diff_lists_api_panics_reach_and_claims() {
+    let dir = committed_package();
+    let lib = "import fs\n\npublic func port(s: string) -> u16 {\n    return s.parse<u16>()!\n}\n\npublic func double(x: i64) -> i64 {\n    if x > 100 { todo() }\n    return x * 2\n}\n\npublic func load() -> string or Error {\n    return try fs.read_text(\"x\")\n}\n";
+    std::fs::write(dir.join("lib.rk"), format!("{SPDX}{lib}")).unwrap();
+    let claims = CLAIMS_BEFORE.replace("x < 1000 && x > -1000", "x < 100 && x > -100");
+    std::fs::write(dir.join("claims.rk"), format!("{SPDX}{claims}")).unwrap();
+    let run = rask(&dir, &["annotate", ".", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let out = &run.stdout;
+    assert!(section(out, "api").contains("+ app: func load() -> string or Error"), "{out}");
+    let panics = section(out, "panics");
+    assert!(panics.contains("lib.rk:5  port — s.parse<u16>()!"), "{out}");
+    assert!(panics.contains("lib.rk:9  double — todo()"), "{out}");
+    assert!(section(out, "reach").contains("lib.rk:2  disk — import fs"), "{out}");
+    assert!(section(out, "claims").contains("claims.rk:4  helper small — edited"), "{out}");
+    assert!(!section(out, "claims").contains("doubles"), "the claim itself is unchanged: {out}");
+
+    let run = rask(&dir, &["annotate", ".", "--diff", "HEAD", "--json"]);
+    let doc: serde_json::Value = serde_json::from_str(&run.stdout).expect("one JSON document");
+    assert_eq!(doc["compared"], true);
+    assert_eq!(doc["api"][0]["change"], "added");
+    assert_eq!(doc["panics"].as_array().map(Vec::len), Some(2), "{}", run.stdout);
+    assert_eq!(doc["panics"][0]["kind"], "force");
+    assert_eq!(doc["reach"][0]["kind"], "disk");
+    assert_eq!(doc["reach"][0]["package"], "app");
+    assert_eq!(doc["claims"][0]["kind"], "helper");
+    assert_eq!(doc["claims"][0]["change"], "edited");
+}
+
+/// Sites are matched on their text, so moving, re-indenting or renaming
+/// a function brings none.
+#[test]
+fn a_renamed_or_moved_function_brings_no_new_panic_sites() {
+    let dir = committed_package();
+    std::fs::write(
+        dir.join("lib.rk"),
+        format!("{SPDX}public func double(x: i64) -> i64 {{\n    return x * 2\n}}\n\npublic func port_of(s: string) -> u16 {{\n    if s == \"\" {{ return 1 }}\n    return s.parse<u16>() catch _ => 8080\n}}\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.rk"), format!("{SPDX}func main() {{\n    println(\"{{port_of(\"1\")}} {{double(2)}}\")\n}}\n")).unwrap();
+    let run = rask(&dir, &["annotate", ".", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(!run.stdout.contains("panics:"), "{}", run.stdout);
+    assert!(section(&run.stdout, "api").contains("- app: func port(s: string) -> u16"), "{}", run.stdout);
+}
+
+#[test]
+fn a_removed_claim_is_listed_when_the_code_changes_too() {
+    let dir = committed_package();
+    std::fs::write(dir.join("claims.rk"), format!("{SPDX}import app\n\nfunc small(x: i64) -> bool {{\n    return x < 1000 && x > -1000\n}}\n")).unwrap();
+    let run = rask(&dir, &["annotate", ".", "--diff", "HEAD"]);
+    assert!(!run.stdout.contains("claims:"), "no code changed: {}", run.stdout);
+    std::fs::write(dir.join("lib.rk"), format!("{SPDX}{}", LIB_BEFORE.replace("x * 2", "x + x"))).unwrap();
+    let run = rask(&dir, &["annotate", ".", "--diff", "HEAD"]);
+    assert!(section(&run.stdout, "claims").contains("claims.rk:8  doubles — removed"), "{}", run.stdout);
+}
+
+#[test]
+fn an_added_unsafe_operation_and_subprocess_are_listed() {
+    let dir = scratch();
+    let before = "func first(nums: Vec<i64>) -> i64 {\n    return nums[0]\n}\n\nfunc main() {\n    println(\"{first(Vec.from([1]))}\")\n}\n";
+    std::fs::write(dir.join("u.rk"), format!("{SPDX}{before}")).unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "one"]);
+    let after = "import os\n\nfunc first(nums: Vec<i64>) -> i64 {\n    return unsafe { *nums.as_ptr() }\n}\n\nfunc main() {\n    let _ = os.Command.new(\"true\").run()\n    println(\"{first(Vec.from([1]))}\")\n}\n";
+    std::fs::write(dir.join("u.rk"), format!("{SPDX}{after}")).unwrap();
+    let run = rask(&dir, &["annotate", "u.rk", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(section(&run.stdout, "unsafe").contains("u.rk:5  first — pointer dereference: *nums.as_ptr()"), "{}", run.stdout);
+    assert!(section(&run.stdout, "reach").contains("u.rk:9  process — os.Command"), "{}", run.stdout);
+    assert!(!run.stdout.contains("api:"), "a loose file has no API: {}", run.stdout);
+}
+
+/// `os` under another name still names `Command`.
+#[test]
+fn a_subprocess_through_an_aliased_os_is_listed() {
+    let dir = scratch();
+    std::fs::write(dir.join("a.rk"), format!("{SPDX}func main() {{\n    println(\"hi\")\n}}\n")).unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "one"]);
+    let after = "import os as o\n\nfunc main() {\n    let _ = o.Command.new(\"true\").run()\n    println(\"hi\")\n}\n";
+    std::fs::write(dir.join("a.rk"), format!("{SPDX}{after}")).unwrap();
+    let run = rask(&dir, &["annotate", "a.rk", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(section(&run.stdout, "reach").contains("a.rk:5  process — o.Command"), "{}", run.stdout);
+}
+
+/// A generator is a method in an `implements claims.Generate` block, and
+/// weakening one loosens every claim that takes the type.
+#[test]
+fn an_edited_generator_is_listed() {
+    let dir = committed_package();
+    let generator = "\nstruct Small {\n    n: i64\n}\n\nSmall implements claims.Generate {\n    func generate(from: claims.Choices) -> Small {\n        return Small(n: from.below(100))\n    }\n}\n";
+    let claims = format!("{SPDX}import claims\n{CLAIMS_BEFORE}{generator}");
+    std::fs::write(dir.join("claims.rk"), &claims).unwrap();
+    git(&dir, &["commit", "-qam", "two"]);
+    std::fs::write(dir.join("claims.rk"), claims.replace("from.below(100)", "1")).unwrap();
+    std::fs::write(dir.join("lib.rk"), format!("{SPDX}{}", LIB_BEFORE.replace("x * 2", "x + x"))).unwrap();
+    let run = rask(&dir, &["annotate", ".", "--diff", "HEAD"]);
+    assert!(section(&run.stdout, "claims").contains("helper Small.generate — edited"), "{}", run.stdout);
+}
+
+/// Without `--diff` there's nothing compared, so the diff keys are absent.
+#[test]
+fn json_without_a_diff_has_no_sections() {
+    let dir = scratch();
+    let path = write_program(&dir);
+    let run = rask(&dir, &["annotate", path.file_name().unwrap().to_str().unwrap(), "--json"]);
+    let doc: serde_json::Value = serde_json::from_str(&run.stdout).expect("one JSON document");
+    assert!(doc.get("compared").is_none() && doc.get("panics").is_none(), "{}", run.stdout);
 }

@@ -10,13 +10,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rask_ast::decl::{Decl, DeclKind};
-use rask_ast::Span;
+use rask_ast::{Profile, Span};
 use rask_diagnostics::{Diagnostic, Severity};
 use rask_mir::{FuncId, Folded, MirFunction, MirType};
 use rask_mono::MonoProgram;
 use rask_check::TypedProgram;
 
-pub use rask_codegen::BuildMode;
 
 /// Everything the back half reads. Nothing in it is changed.
 pub struct BackEnd<'a> {
@@ -112,7 +111,6 @@ fn lower_then<R>(
     let type_names = input.typed.types.type_name_map();
     let interface_methods = rask_check::interface_vtable_methods(&input.typed.types);
     let interface_take_self = rask_check::interface_take_self_methods(&input.typed.types);
-    let nominal_underlying = nominal_underlying(input.typed);
     // A generic instance's body shares the original's nodes; what differs is
     // in its own records, which lowering enters per function.
     let records = rask_mono::NodeRecords::from_typed(input.typed);
@@ -128,7 +126,6 @@ fn lower_then<R>(
     .with_interface_methods(interface_methods)
     .with_interface_take_self(interface_take_self)
     .with_mono_calls(input.mono)
-    .with_nominal_underlying(&nominal_underlying)
     .with_sources(input.sources);
     if matches!(entry, Entry::Comptime) {
         ctx = ctx.running_comptime();
@@ -198,7 +195,7 @@ fn run_passes(
             vtable_bodies.insert(&boxed.interface, &slot.method, slot.func);
         }
     }
-    rask_mir::transform::addr_taken::run_all(&mut functions, target, &vtable_bodies);
+    rask_mir::transform::addr_taken::run_all(&mut functions, target);
     for func in &mut functions {
         rask_mir::transform::ssa::construct(func);
     }
@@ -309,11 +306,11 @@ pub fn emit(
     input: &BackEnd,
     entry: &Entry,
     target: Option<&str>,
-    build_mode: BuildMode,
+    profile: &Profile,
     obj_path: &str,
 ) -> Emitted {
     match lower(input, entry) {
-        Ok(lowered) => emit_lowered(input, entry, lowered, target, build_mode, obj_path),
+        Ok(lowered) => emit_lowered(input, entry, lowered, target, profile, obj_path),
         Err(errors) => Emitted { diagnostics: Vec::new(), errors },
     }
 }
@@ -324,12 +321,12 @@ pub fn emit_lowered(
     entry: &Entry,
     lowered: Lowered,
     target: Option<&str>,
-    build_mode: BuildMode,
+    profile: &Profile,
     obj_path: &str,
 ) -> Emitted {
     let mut diagnostics = Vec::new();
     let sink = Sink::Object { target, obj_path };
-    let errors = match emit_inner(input, entry, lowered, build_mode, sink, &mut diagnostics) {
+    let errors = match emit_inner(input, entry, lowered, profile, sink, &mut diagnostics) {
         Ok(()) => Vec::new(),
         Err(errors) => errors,
     };
@@ -512,7 +509,7 @@ pub struct Interp {
 pub fn emit_interp(
     input: &BackEnd,
     entry: &Entry,
-    build_mode: BuildMode,
+    profile: &Profile,
 ) -> (Option<Interp>, Emitted) {
     let lowered = match lower(input, entry) {
         Ok(lowered) => lowered,
@@ -520,7 +517,7 @@ pub fn emit_interp(
     };
     let mut diagnostics = Vec::new();
     let mut program = None;
-    let errors = match emit_inner(input, entry, lowered, build_mode, Sink::Interp(&mut program), &mut diagnostics) {
+    let errors = match emit_inner(input, entry, lowered, profile, Sink::Interp(&mut program), &mut diagnostics) {
         Ok(()) => Vec::new(),
         Err(errors) => errors,
     };
@@ -531,7 +528,7 @@ fn emit_inner(
     input: &BackEnd,
     entry: &Entry,
     lowered: Lowered,
-    build_mode: BuildMode,
+    profile: &Profile,
     sink: Sink,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), Vec<String>> {
@@ -546,9 +543,9 @@ fn emit_inner(
     }
 
     let mut codegen = match &sink {
-        Sink::Object { target: Some(t), .. } => rask_codegen::CodeGenerator::new_with_target(t, build_mode),
-        Sink::Object { target: None, .. } => rask_codegen::CodeGenerator::new(build_mode),
-        Sink::Interp(_) => rask_codegen::CodeGenerator::new_for_interp(build_mode),
+        Sink::Object { target: Some(t), .. } => rask_codegen::CodeGenerator::new_with_target(t, profile.clone()),
+        Sink::Object { target: None, .. } => rask_codegen::CodeGenerator::new(profile.clone()),
+        Sink::Interp(_) => rask_codegen::CodeGenerator::new_for_interp(profile.clone()),
     }
     .map_err(|e| vec![format!("codegen init: {}", e)])?;
     let fail = |e: rask_codegen::CodegenError| vec![e.to_string()];
@@ -603,6 +600,7 @@ fn emit_inner(
     // DWARF tables are codegen's call, by build mode.
     codegen.set_sources(input.sources.clone()).map_err(fail)?;
     codegen.set_inline_regions(pipeline.inline_regions);
+    codegen.set_inline_sites(pipeline.inline_sites);
     codegen.set_field_types(field_types).map_err(fail)?;
 
     let vtables = collect_vtables(&functions, input.mono);
@@ -799,21 +797,6 @@ fn module_const_keys(decls: &[Decl], typed: &TypedProgram) -> Vec<String> {
         .collect()
 }
 
-/// Nominal newtype name → the type it wraps.
-///
-/// `type Id = u64 implements …` has no layout: it *is* a u64 with its own
-/// identity, so MIR treats it as transparent (#445).
-pub(crate) fn nominal_underlying(typed: &TypedProgram) -> HashMap<String, rask_types::Type> {
-    typed.types.iter()
-        .filter_map(|def| match def {
-            rask_types::TypeDef::NominalAlias { name, underlying, .. } => {
-                Some((name.clone(), underlying.clone()))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 /// An extern's parameter types and result (`None` for none) as C sees them,
 /// from the checker's signature: what the C ABI classifier finds a struct
 /// argument's layout by, and what codegen declares a scalar with. A type the
@@ -986,6 +969,37 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 !matches!(x, Finding::GaveAwayBorrowed { owner: rask_mir::check::Lender::Part { .. }, at, .. }
                     if viewed.iter().any(|v| v.start < at.end && at.start < v.end))
             });
+            // A join that borrows on one path and owns on another is the one
+            // mistake; what its arms' values owe or hand on says it again.
+            let mixed: Vec<rask_ast::Span> = found
+                .iter()
+                .filter_map(|x| match x {
+                    Finding::MixedJoin(j) => Some(j.at),
+                    _ => None,
+                })
+                .collect();
+            found.retain(|x| {
+                let at = match x {
+                    Finding::Discarded { at, .. } | Finding::GaveAwayPart { at, .. } => *at,
+                    _ => return true,
+                };
+                !mixed.iter().any(|m| m.start <= at.start && at.end <= m.end)
+            });
+            // `let x = p.a` then `drop(x)` is `drop(p.a)`: the free is the
+            // mistake, and the views pass reading it as `p.a` written over
+            // under `x` says it again.
+            let dropped: Vec<rask_ast::Span> = found
+                .iter()
+                .filter_map(|x| match x {
+                    Finding::DropOfOwnedField { at, .. } => Some(*at),
+                    _ => None,
+                })
+                .collect();
+            found.retain(|x| {
+                !matches!(x, Finding::ViewReplaced { at, view, .. }
+                    if view.kind == rask_mir::ViewKind::Field
+                        && dropped.iter().any(|d| at.start <= d.start && d.end <= at.end))
+            });
             // `v.push(rows[0].h)` with `h` linear is one mistake too: the move
             // check reports the part given away out of the container, and
             // the views pass the element it reads (#2527). The move check's
@@ -1060,11 +1074,11 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
         };
         match into {
             Owner::Variable(place) => Sink::Place { place: place.clone(), root: place },
-            Owner::Field { variable: Some(v), layout, field } => {
-                let (_, f) = field_name(layout, field);
-                Sink::Place { place: format!("{v}.{f}"), root: v }
+            Owner::Field { variable: Some(v), layout, field, place } => {
+                let place = place.unwrap_or_else(|| format!("{v}.{}", field_name(layout, field).1));
+                Sink::Place { place, root: v }
             }
-            Owner::Field { variable: None, layout, field } => {
+            Owner::Field { variable: None, layout, field, .. } => {
                 let (ty, field) = field_name(layout, field);
                 Sink::StructField { ty, field }
             }
@@ -1117,6 +1131,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::BoundMidChain { name, ty, at, next_test } => {
                     (K::ResourceBoundMidChain { name, type_name: ty, next_test }, at)
                 }
+                Finding::MixedJoin(j) => (K::MixedJoin { part: j.part, holder: j.holder, ty: j.ty, part_at: j.part_at }, j.at),
                 Finding::DroppedPart(p) => {
                     use rask_mir::DropPosition as D;
                     use rask_mir::check::error::LinearDiscardPosition as L;
@@ -1214,7 +1229,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::LinearCaptureCarried { name, ty: Some(ty).filter(|t| !t.is_empty()) }, at)
                 }
                 Finding::CarriesUncloneable { name, ty, at } => (K::CarriesUncloneable { captured: name, ty }, at),
-                Finding::Overwritten { name, at, consume, through } => (K::LinearOverwritten { name, consume, through }, at),
+                Finding::Overwritten { name, at, consume, through, payload } => (K::LinearOverwritten { name, consume, through, payload }, at),
                 Finding::CommitDeferred { name, at, acquired_at, ensure: true, consume } => {
                     (K::EnsureConsumesNothing { name, acquired_at, consume }, at)
                 }
@@ -1225,6 +1240,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::EnsureMaybeConsumed { name, ensure_at, consumed_at }, ensure_at)
                 }
                 Finding::Discarded { ty, at } => (K::ResourceDiscardedAsStatement { type_name: ty }, at),
+                Finding::UnnamedLeaksEarly { ty, made, at, on_try } => (K::UnnamedLeaksEarly { type_name: ty, made_at: made, on_try }, at),
                 Finding::NotConsumed { name, at, heap: true, .. } => (K::OwnedNotConsumed { name }, at),
                 Finding::NotConsumed { name, at, on_try: Some(acquired_at), consume, borrows, .. } => {
                     (K::ResourceLeaksOnTry { name, acquired_at, consume, borrows }, at)
@@ -1238,11 +1254,11 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         name: view.bound.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| view.path.clone()),
                         viewed_at: view.bound.as_ref().map(|(_, s)| *s).unwrap_or(view.at),
                         element: matches!(view.kind, ViewKind::Element { .. }),
-                        payload: view.bound_out_of.is_some(),
+                        payload: matches!(view.kind, ViewKind::Payload) || view.bound_out_of.is_some(),
                         path: match (view.kind, view.bound_out_of) {
                             (ViewKind::Element { holder, .. }, _) => holder,
                             (_, Some(place)) => place,
-                            (ViewKind::Field | ViewKind::Box { .. }, None) => view.path,
+                            (ViewKind::Field | ViewKind::Payload | ViewKind::Box { .. } | ViewKind::Pointee, None) => view.path,
                         },
                     },
                     at,
@@ -1250,7 +1266,17 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::ViewMutable { view, kept } => {
                     let (binding, at) = view.bound.clone().unwrap_or((view.path.clone(), view.at));
                     match view.kind {
-                        ViewKind::Field => (K::MutableFieldView { binding, path: view.path, field_ty: view.ty, root: view.root, kept }, at),
+                        ViewKind::Pointee => (
+                            K::PointeeTaken {
+                                pointer: view.root,
+                                path: view.path,
+                                ty: view.ty,
+                                into: rask_mir::check::error::Sink::Place { place: binding.clone(), root: binding },
+                                read_at: view.at,
+                            },
+                            at,
+                        ),
+                        ViewKind::Field | ViewKind::Payload => (K::MutableFieldView { binding, path: view.path, field_ty: view.ty, root: view.root, kept }, at),
                         _ => (K::MutableElementView { binding, elem_ty: view.ty, call: view.path }, at),
                     }
                 }
@@ -1312,6 +1338,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, at)
                 }
+                Finding::LentReturned { view, at } if view.kind == ViewKind::Pointee => (
+                    K::PointeeTaken { pointer: view.root, path: view.path, ty: view.ty, into: rask_mir::check::error::Sink::Return, read_at: view.at },
+                    at,
+                ),
                 Finding::LentReturned { view, at } => {
                     let ViewKind::Element { holder, lender } = view.kind else { unreachable!("a field view is no lent value") };
                     (
@@ -1364,6 +1394,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::PartOwnerChanged { owner: holder, operation: operation.to_string(), part, from: view.path, part_at }, at)
                 }
+                Finding::ViewStored { view, into, at, .. } if view.kind == ViewKind::Pointee => {
+                    (K::PointeeTaken { pointer: view.root, path: view.path, ty: view.ty, into: sink_of(into), read_at: view.at }, at)
+                }
                 Finding::ViewStored { view, into, at, .. } if matches!(view.kind, ViewKind::Element { .. }) => {
                     use rask_mir::check::views::Owner;
                     let ViewKind::Element { holder, lender } = view.kind else { unreachable!() };
@@ -1392,10 +1425,11 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (kind, at)
                 }
                 Finding::BoxTakenFromPart { path, root, at } => (K::BoxTakenFromPart { path, root }, at),
+                Finding::HeapDropLoses { ty, at, .. } => (K::HeapDropLoses { ty }, at),
                 Finding::ViewStored { view, into, at, kept } => {
                     let into = sink_of(into);
                     (
-                        K::FieldViewStored { into, path: view.path, root: view.root, field_ty: view.ty, bound: view.bound, kept },
+                        K::FieldViewStored { into, path: view.path, root: view.root, field_ty: view.ty, bound: view.bound, kept, owed: view.owed },
                         at,
                     )
                 }
@@ -1459,7 +1493,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::TaskBoundBoxed { interface, ty: var.ty, why }, at)
                 }
-                Finding::LinearBoxed { interface, ty, at } => (K::LinearBoxed { interface, ty }, at),
+                Finding::LinearBoxed { interface, ty, consumer, at } => (K::LinearBoxed { interface, ty, consumer }, at),
                 Finding::NodeWriteNeedsWritableRack { link, rack, lent_as, of_closure, at } => (K::NodeWriteNeedsWritableRack { link, rack, of_closure, lent_as }, at),
                 Finding::HeldNodeDeleted { collection, link, holder_span, in_loop, at } => {
                     (K::HeldNodeDeleted { collection, link, holder_span, in_loop }, at)
@@ -1606,8 +1640,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 let kind = match blamed {
                     Blamed::Element(loss) => K::ElementLostInGenericInstance {
                         chain,
-                        param: inst.linear_param.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
-                        type_arg: inst.linear_param.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
+                        param: loss.param.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
+                        type_arg: loss.param.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
                         method: loss.method.clone(),
                         kind: loss.kind,
                         holder: loss.holder,
@@ -1646,6 +1680,17 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             read_at: *at,
                         }
                     }
+                    // `drop(h)` of a `Heap<T>` still holding the `T` this
+                    // call made a resource.
+                    Blamed::Finding(Finding::HeapDropLoses { param, at, .. }) if inst.linear => K::ElementLostInGenericInstance {
+                        chain,
+                        param: param.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
+                        type_arg: param.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
+                        method: "drop".to_string(),
+                        kind: rask_ast::decl::ElementLoss::Drops,
+                        holder: rask_mir::LossHolder::Heap,
+                        at: *at,
+                    },
                     // A linear instance blames every mistake on the call, a
                     // move among them; the linear wording says more.
                     Blamed::Finding(f) if moved_by_instance(f) && !inst.linear => {

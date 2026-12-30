@@ -5,6 +5,8 @@ import memory.Heap
 
 @resource
 struct Tok { id: i64 }
+@resource
+struct Tik { id: i64 }
 
 extend Tok {
     public func done(take self) -> void { println("done {self.id}") }
@@ -13,6 +15,9 @@ extend Tok {
 func kill<T>(take h: Heap<T>) { drop(h) }
 func toss<T>(take t: T) { discard t }
 func toss_all<T>(take v: Vec<T>) { discard v }
+// Two linear parameters: each loss is blamed on the one that put it there.
+func pair_kill<A, B>(take a: Heap<A>, take b: Heap<B>) { drop(b); drop(a) }
+func pair_toss<A, B>(take a: Vec<A>, take b: Vec<B>) { discard b; discard a }
 
 func main() -> void {
     kill(Heap(5))
@@ -25,4 +30,8 @@ func main() -> void {
     toss(Tok(id: 2))
     // ERROR: `toss_all` drops `Tok`s [E0849]
     toss_all([Tok(id: 3)])
+    // ERROR: `pair_kill` frees both boxes; the errors name `A` = `Tik` and `B` = `Tok` [E0849]
+    pair_kill(Heap(Tik(id: 4)), Heap(Tok(id: 5)))
+    // ERROR: `pair_toss` drops both vecs; same naming [E0849]
+    pair_toss([Tik(id: 6)], [Tok(id: 7)])
 }

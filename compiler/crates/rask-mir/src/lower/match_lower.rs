@@ -45,7 +45,7 @@ pub(super) fn contains_or(pattern: &Pattern) -> bool {
     match &pattern.kind {
         PatternKind::Or(_) => true,
         PatternKind::Constructor { fields, .. } | PatternKind::Tuple(fields) => fields.iter().any(contains_or),
-        PatternKind::Struct { fields, .. } => fields.iter().any(|(_, p)| contains_or(p)),
+        PatternKind::Struct { fields, .. } => fields.iter().any(|(_, _, p)| contains_or(p)),
         _ => false,
     }
 }
@@ -79,20 +79,20 @@ pub(super) fn expand_or(pattern: &Pattern) -> Vec<Pattern> {
     let rebuilt = |kind: PatternKind| Pattern::new(pattern.id, kind, pattern.span);
     match &pattern.kind {
         PatternKind::Or(alts) => alts.iter().flat_map(expand_or).collect(),
-        PatternKind::Constructor { name, fields, as_type } => product(fields.iter().map(expand_or).collect())
+        PatternKind::Constructor { name, fields, as_type, .. } => product(fields.iter().map(expand_or).collect())
             .into_iter()
-            .map(|fields| rebuilt(PatternKind::Constructor { name: name.clone(), fields, as_type: as_type.clone() }))
+            .map(|fields| rebuilt(PatternKind::Constructor { name: name.clone(), fields, as_type: as_type.clone(), name_span: rask_ast::Span::new(0, 0) }))
             .collect(),
         PatternKind::Tuple(fields) => product(fields.iter().map(expand_or).collect())
             .into_iter()
             .map(|fields| rebuilt(PatternKind::Tuple(fields)))
             .collect(),
-        PatternKind::Struct { name, fields, rest } => {
-            product(fields.iter().map(|(_, p)| expand_or(p)).collect())
+        PatternKind::Struct { name, fields, rest, name_span } => {
+            product(fields.iter().map(|(_, _, p)| expand_or(p)).collect())
                 .into_iter()
                 .map(|pats| {
-                    let fields = fields.iter().map(|(n, _)| n.clone()).zip(pats).collect();
-                    rebuilt(PatternKind::Struct { name: name.clone(), fields, rest: *rest })
+                    let fields = fields.iter().zip(pats).map(|((n, at, _), p)| (n.clone(), *at, p)).collect();
+                    rebuilt(PatternKind::Struct { name: name.clone(), fields, rest: *rest, name_span: *name_span })
                 })
                 .collect()
         }
@@ -106,6 +106,15 @@ pub(super) fn expand_or(pattern: &Pattern) -> Vec<Pattern> {
 fn first_per_tag(cases: impl Iterator<Item = (u64, BlockId)>) -> Vec<(u64, BlockId)> {
     let mut seen = std::collections::HashSet::new();
     cases.filter(|(t, _)| seen.insert(*t)).collect()
+}
+
+/// What `bind_enum_row` reads out of a variant row: the fields a nested
+/// pattern still has to test, and the assignments that bind the row's plain
+/// names, held back until every test has passed.
+#[derive(Default)]
+struct RowParts {
+    field_tests: Vec<(MirOperand, MirType, Option<rask_types::Type>, Pattern)>,
+    bindings: Vec<MirStmt>,
 }
 
 /// Flatten an Or pattern into its alternatives. Non-Or patterns return themselves.
@@ -354,8 +363,7 @@ impl<'a> MirLowerer<'a> {
                 || flatten_pattern_alternatives(&a.pattern).into_iter().any(|p| self.pattern_constant(p))
         });
         if has_range {
-            let (scrutinee_op, scrutinee_ty) = self.lower_expr(scrutinee)?;
-            let (scrutinee_op, scrutinee_ty) = self.peel_heap_value(scrutinee_op, scrutinee_ty);
+            let (scrutinee_op, scrutinee_ty) = self.lower_scrutinee(scrutinee)?;
             return self.lower_scalar_chain_match(scrutinee_op, scrutinee_ty, arms, is_stmt);
         }
 
@@ -365,8 +373,7 @@ impl<'a> MirLowerer<'a> {
         // `Cons(i64, Heap<List>)`. Without this the scrutinee's type was the
         // block rather than the enum, so no layout was found and every payload
         // binding fell back to a word.
-        let (scrutinee_op, scrutinee_ty) = self.lower_expr(scrutinee)?;
-        let (scrutinee_op, scrutinee_ty) = self.peel_heap_value(scrutinee_op, scrutinee_ty);
+        let (scrutinee_op, scrutinee_ty) = self.lower_scrutinee(scrutinee)?;
 
         // String match
         let is_string_match = matches!(scrutinee_ty, MirType::Buffer)
@@ -606,13 +613,13 @@ impl<'a> MirLowerer<'a> {
             // A literal, range or nested variant inside the row's variant
             // pattern: the field's value, its type, and what it has to match.
             // The switch only tested the outer tag.
-            let field_tests = if has_tag {
+            let RowParts { field_tests, bindings } = if has_tag {
                 self.bind_enum_row(
                     &row.pat, &scrutinee_op, &scrutinee_ty, scrutinee_raw.as_ref(), is_niche,
                     is_result_or_option, &ok_payload_ty, &err_payload_ty,
                 )?
             } else {
-                Vec::new()
+                RowParts::default()
             };
             self.bind_enum_row_name(&row.pat, arm.guard.is_some(), &scrutinee_op, &scrutinee_ty);
 
@@ -667,8 +674,14 @@ impl<'a> MirLowerer<'a> {
             for (value, ty, checked, pattern) in &field_tests {
                 self.emit_subpattern_test(value, ty, checked.as_ref(), pattern, test_fail)?;
             }
-            // Every tag on the way down has passed, so a nested variant's
-            // fields are that variant's: bind them now.
+            // Every tag on the way down has passed, so the row's own names
+            // and a nested variant's fields are this row's: bind them now.
+            // Bound before the tests, `Ev.P(a, In.X(c))` had already taken
+            // `a` out of the value when `In.X` failed, and the next row
+            // took it again, leaving the first `a` owed (#2397).
+            for stmt in bindings {
+                self.builder.push_stmt(stmt);
+            }
             for (value, ty, checked, pattern) in &field_tests {
                 match &pattern.kind {
                     PatternKind::Constructor { .. } | PatternKind::Struct { .. } | PatternKind::Tuple(_) => {
@@ -758,12 +771,13 @@ impl<'a> MirLowerer<'a> {
         is_result_or_option: bool,
         ok_payload_ty: &Option<MirType>,
         err_payload_ty: &Option<MirType>,
-    ) -> Result<Vec<(MirOperand, MirType, Option<rask_types::Type>, Pattern)>, LoweringError> {
+    ) -> Result<RowParts, LoweringError> {
         use rask_ast::expr::PatternKind;
         let scrutinee_op = scrutinee_op.clone();
         let scrutinee_ty = scrutinee_ty.clone();
         let scrutinee_raw = scrutinee_raw.cloned();
         let mut field_tests: Vec<(MirOperand, MirType, Option<rask_types::Type>, Pattern)> = Vec::new();
+        let mut bindings: Vec<MirStmt> = Vec::new();
         if let PatternKind::Constructor { name, fields, .. } = &pat.kind {
             // Qualified variant names like "Tagged.With" — strip the
             // enum prefix so the layout lookup matches the variant's
@@ -817,16 +831,18 @@ impl<'a> MirLowerer<'a> {
                             }),
                         }
                     };
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: payload_local,
-                        rvalue,
-                    }));
+                    let assign = MirStmt::dummy(MirStmtKind::Assign { dst: payload_local, rvalue });
                     let Some(binding) = binding else {
+                        self.builder.push_stmt(assign);
                         let field_checked =
                             self.ctx.variant_payload_type(scrutinee_raw.as_ref(), variant_name, j);
+                        if fields.len() == 1 {
+                            self.note_sole_part(&scrutinee_op, payload_local, field_checked.as_ref());
+                        }
                         field_tests.push((MirOperand::Local(payload_local), field_ty, field_checked, field_pat.clone()));
                         continue;
                     };
+                    bindings.push(assign);
                     self.meta_mut(binding).checked_type =
                         self.ctx.variant_payload_type(scrutinee_raw.as_ref(), variant_name, j);
                     self.locals.insert(binding.clone(), (payload_local, field_ty));
@@ -842,7 +858,7 @@ impl<'a> MirLowerer<'a> {
             if let Some(idx) = enum_layout_id {
                 if let Some(layout) = self.ctx.enum_layouts.get(idx as usize) {
                     if let Some(variant) = layout.variants.iter().find(|v| v.name == variant_name) {
-                        for (field_name, field_pat) in fields {
+                        for (field_name, _, field_pat) in fields {
                             let tested = self.nested_needs_test(field_pat);
                             let binding = match &field_pat.kind {
                                 PatternKind::Ident(b) if !tested => Some(b),
@@ -867,17 +883,16 @@ impl<'a> MirLowerer<'a> {
                                         byte_offset: Some(variant.payload_offset + field_layout.offset),
                                         access: FieldAccess::for_field(&field_ty, field_layout.size),
                                     };
-                                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                                        dst: payload_local,
-                                        rvalue,
-                                    }));
+                                    let assign = MirStmt::dummy(MirStmtKind::Assign { dst: payload_local, rvalue });
                                     let Some(binding) = binding else {
+                                        self.builder.push_stmt(assign);
                                         let field_checked = self.ctx.variant_payload_type(
                                             scrutinee_raw.as_ref(), variant_name, field_idx,
                                         );
                                         field_tests.push((MirOperand::Local(payload_local), field_ty, field_checked, field_pat.clone()));
                                         continue;
                                     };
+                                    bindings.push(assign);
                                     self.meta_mut(binding).checked_type = self.ctx.variant_payload_type(
                                         scrutinee_raw.as_ref(), variant_name, field_idx,
                                     );
@@ -918,7 +933,7 @@ impl<'a> MirLowerer<'a> {
                 }
             }
         }
-        Ok(field_tests)
+        Ok(RowParts { field_tests, bindings })
     }
 
     /// A plain name as the whole pattern is a catch-all that also *names* the
@@ -1445,7 +1460,7 @@ impl<'a> MirLowerer<'a> {
         use rask_ast::expr::PatternKind;
         let mut reads: Vec<FieldRead> = Vec::new();
         let PatternKind::Struct { fields, .. } = &pattern.kind else { return reads };
-        for (field_name, field_pat) in fields {
+        for (field_name, _, field_pat) in fields {
             let Some((field_idx, field_layout)) = self.struct_field(val_ty, field_name) else {
                 continue;
             };
@@ -1799,6 +1814,12 @@ impl<'a> MirLowerer<'a> {
     ///
     /// A guarded arm whose pattern names the whole value binds it here,
     /// once the guard has passed (`bind_whole` gave the guard a view).
+    ///
+    /// So does a guarded arm's name for a resource inside the value. The
+    /// guard read it under an unnamed local, which takes nothing: bound for
+    /// real before the guard, `Three.One(c) if c.id > 5` had taken `c` out
+    /// of the value when the guard failed, and the next arm's `Three.One(c)`
+    /// took it again, leaving the first `c` owed (#2711).
     fn lower_arm_body(&mut self, arm: &rask_ast::expr::MatchArm) -> Result<TypedOperand, LoweringError> {
         self.mark_consumed_at(arm.pattern.id);
         if let (Some(_), rask_ast::expr::PatternKind::Ident(name)) = (&arm.guard, &arm.pattern.kind) {
@@ -1807,7 +1828,33 @@ impl<'a> MirLowerer<'a> {
                 self.bind_whole(&arm.pattern, false, name, &scrutinee_op, &ty);
             }
         }
-        self.lower_expr(&arm.body)
+        if arm.guard.is_some() {
+            let mut seen = std::collections::HashSet::new();
+            for name in arm.pattern.bound_names() {
+                if !seen.insert(name) {
+                    continue;
+                }
+                let Some((read, ty)) = self.locals.get(name).cloned() else { continue };
+                if !self.builder.is_linear(read) {
+                    continue;
+                }
+                let bound = self.builder.alloc_local(name.to_string(), ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: bound,
+                    rvalue: MirRValue::Use(MirOperand::Local(read)),
+                }));
+                self.builder.hand_binding_on(read, bound);
+                if let Some(shown) = self.linear_bindings.remove(&read) {
+                    self.linear_bindings.insert(bound, shown);
+                }
+                self.locals.insert(name.to_string(), (bound, ty));
+            }
+        }
+        let lowered = self.lower_expr(&arm.body);
+        if let Some(outer) = self.arm_names.clone() {
+            self.restore_names(outer);
+        }
+        lowered
     }
 
     /// Bind `name` to the whole scrutinee, for an arm whose pattern is that
@@ -1960,6 +2007,7 @@ impl<'a> MirLowerer<'a> {
                 kind: crate::ViewKind::Field,
                 bound_out_of: None,
                 by_instance: false,
+                owed: None,
             })
         });
         let Some(held) = held else { return };
@@ -1967,8 +2015,13 @@ impl<'a> MirLowerer<'a> {
         self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
         let mut fields = Vec::new();
         self.bound_field_paths(pattern, ty, &held.path, &mut fields);
+        // A part owing a consume is followed by the linear pass, except
+        // out of a box's lent payload (`let s = *hs`), which the box still
+        // owns: as in a field read of one, it's a view.
+        let lent_payload = held.kind == crate::ViewKind::Payload;
         for (name, t) in bound {
-            if self.ctx.is_copy(&t) || self.ctx.type_defs.is_linear_value(&t) || self.ctx.is_link_type(&t) {
+            let owed = self.ctx.type_defs.is_linear_value(&t) && !(lent_payload && self.ctx.type_defs.release_loses(&t));
+            if self.ctx.is_copy(&t) || owed || self.ctx.is_link_type(&t) {
                 continue;
             }
             let Some(&(local, _)) = self.locals.get(&name) else { continue };
@@ -2026,6 +2079,22 @@ impl<'a> MirLowerer<'a> {
 
     /// Each variant's tag and whether its payload holds something owed;
     /// empty for a type with no variants.
+    /// `part` was read out of `whole` as the only payload of the variant
+    /// `whole` was tested to hold. When `whole` is a variable that must be
+    /// consumed, or such a part itself, record what `part`'s own variants
+    /// owe, so a test of `part`'s tag can prove the variable empty.
+    pub(super) fn note_sole_part(&mut self, whole: &MirOperand, part: crate::LocalId, checked: Option<&Type>) {
+        let MirOperand::Local(w) = whole else { return };
+        let Some(checked) = checked else { return };
+        if !self.builder.is_linear(*w) && !self.builder.has_part_variants(*w) {
+            return;
+        }
+        let variants = self.variant_debts(checked);
+        if !variants.is_empty() {
+            self.builder.note_part_variants(part, variants);
+        }
+    }
+
     pub(super) fn variant_debts(&self, ty: &Type) -> Vec<(u64, bool)> {
         use rask_stdlib::wrappers::{ABSENT_TAG, PRESENT_TAG};
         let linear = |t: &Type| self.ctx.type_defs.is_linear_value(t);
@@ -2142,17 +2211,26 @@ impl<'a> MirLowerer<'a> {
     /// an optional's `some`, a result's ok and err, an enum variant's
     /// resource fields.
     fn owing_payloads(&self, ty: &Type) -> Vec<crate::OwedPayload> {
-        let payload = |tag, at, ty| crate::OwedPayload { tag, at, ty };
+        let payload = |tag, at, ty, empty_tags| crate::OwedPayload { tag, at, ty, empty_tags };
         match self.ctx.type_to_mir(ty) {
-            MirType::Option(inner) => vec![payload(0, 0, *inner)],
-            MirType::Result { ok, err } => vec![payload(0, 0, *ok), payload(1, 0, *err)],
+            MirType::Option(inner) => {
+                let empty = ty.as_option().map(|t| self.empty_tags(t)).unwrap_or_default();
+                vec![payload(0, 0, *inner, empty)]
+            }
+            MirType::Result { ok, err } => {
+                let (ok_empty, err_empty) = match ty {
+                    Type::Result { ok, err } => (self.empty_tags(ok), self.empty_tags(err)),
+                    _ => (Vec::new(), Vec::new()),
+                };
+                vec![payload(0, 0, *ok, ok_empty), payload(1, 0, *err, err_empty)]
+            }
             MirType::Enum(_) => {
                 let Some((_, layout)) = self.ctx.enum_of(ty) else { return Vec::new() };
                 let mut out = Vec::new();
                 for v in &layout.variants {
                     for (at, f) in v.fields.iter().enumerate() {
                         if self.ctx.type_defs.is_linear_value(&f.ty) {
-                            out.push(payload(v.tag, at as u32, self.ctx.type_to_mir(&f.ty)));
+                            out.push(payload(v.tag, at as u32, self.ctx.type_to_mir(&f.ty), self.empty_tags(&f.ty)));
                         }
                     }
                 }
@@ -2224,7 +2302,7 @@ impl<'a> MirLowerer<'a> {
                     }
                 }
             }
-            PatternKind::Struct { name, fields, rest } => {
+            PatternKind::Struct { name, fields, rest, .. } => {
                 let named: Vec<(String, Type)> = match self.enum_variant_payload(ty, name) {
                     Some((Some(names), payload)) => names.into_iter().zip(payload).collect(),
                     Some((None, _)) => return,
@@ -2235,7 +2313,7 @@ impl<'a> MirLowerer<'a> {
                 };
                 let field_position =
                     |f: &str| DropPosition::Field { constructor: name.clone(), field: Some(f.to_string()), index: None };
-                for (field_name, pat) in fields {
+                for (field_name, _, pat) in fields {
                     let Some((_, t)) = named.iter().find(|(n, _)| n == field_name) else { continue };
                     if matches!(pat.kind, PatternKind::Wildcard) {
                         if linear(t) {
@@ -2247,7 +2325,7 @@ impl<'a> MirLowerer<'a> {
                 }
                 if *rest {
                     for (field_name, t) in &named {
-                        if linear(t) && !fields.iter().any(|(n, _)| n == field_name) {
+                        if linear(t) && !fields.iter().any(|(n, _, _)| n == field_name) {
                             push(out, field_position(field_name), t, pattern.span);
                         }
                     }
@@ -2340,7 +2418,7 @@ impl<'a> MirLowerer<'a> {
             }
             PatternKind::Struct { name, fields, .. } if self.enum_variant_payload(ty, name).is_none() => {
                 let Some(named) = self.struct_fields_of(ty) else { return };
-                for (field, pat) in fields {
+                for (field, _, pat) in fields {
                     if let Some((_, field_ty)) = named.iter().find(|(n, _)| n == field) {
                         self.bound_field_paths(pat, field_ty, &format!("{place}.{field}"), out);
                     }
@@ -2452,7 +2530,7 @@ impl<'a> MirLowerer<'a> {
                         None => return,
                     },
                 };
-                for (field_name, pat) in fields {
+                for (field_name, _, pat) in fields {
                     if let Some((_, field_ty)) = named.iter().find(|(n, _)| n == field_name) {
                         let field_mir = self.ctx.type_to_mir(field_ty);
                         self.pattern_binding_types(pat, &field_mir, field_ty, out);

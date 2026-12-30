@@ -85,38 +85,6 @@ pub(crate) fn alloc_block_for(dst: LocalId, size: u32, ty: &MirType, target: ras
 }
 
 
-/// Check if a raw Type is a niche-optimized option — `Link<T>?`.
-///
-/// One word where the value *is* the option, so it carries no tag. Ask for the
-/// sentinel, not just the fact.
-///
-/// By-name only. A generic the checker resolved names its base by `TypeId`, and
-/// a free function can't see the table — prefer
-/// `MirContext::niche_option_sentinel` wherever a context is in reach.
-pub(crate) fn is_niche_option_handle(ty: &Type) -> bool {
-    niche_option_sentinel_named(ty).is_some()
-}
-
-/// The word that means `none` for a niche option spelled by name.
-pub(crate) fn niche_option_sentinel_named(ty: &Type) -> Option<i64> {
-    let inner = ty.as_option()?;
-    if let Type::RawPtr(_) = inner {
-        return Some(rask_types::abi::RAW_PTR_NONE_SENTINEL);
-    }
-    let Type::UnresolvedGeneric { name, .. } = inner else { return None };
-    niche_sentinel_for_head(name)
-}
-
-/// The `none` word for a niche whose head name is `head`, with or without its
-/// type argument attached — a resolved generic names its base by the
-/// declaration's own spelling, `"Handle<T>"` and all.
-pub(crate) fn niche_sentinel_for_head(head: &str) -> Option<i64> {
-    match head.trim() {
-        "Link" => Some(LINK_NONE_SENTINEL),
-        _ => None,
-    }
-}
-
 /// An iterator chain recognized from AST method call nesting.
 ///
 /// vec.iter().filter(|x| pred(x)).map(|x| transform(x))
@@ -176,7 +144,7 @@ fn scalar_mutate_params(
     f.params
         .iter()
         .map(|p| {
-            if (native && p.name == "self") || !p.is_mutate {
+            if (native && p.name == "self") || !param_is_mutate(f, p, ctx) {
                 return None;
             }
             let ty = param_mir_type(p, sig, ctx)?;
@@ -196,7 +164,7 @@ fn aggregate_mutate_params(
     f.params
         .iter()
         .map(|p| {
-            if !p.is_mutate {
+            if !param_is_mutate(f, p, ctx) {
                 return false;
             }
             let Some(ty) = param_mir_type(p, sig, ctx) else { return false };
@@ -295,7 +263,7 @@ impl FuncSig {
             aggregate_mutate_params: aggregate_mutate_params(f, sig.as_ref(), ctx),
             ret_vec_elem,
             param_tys: sig_param_tys(&f.params, sig.as_ref()),
-            take_self: f.params.first().is_some_and(|p| p.name == "self" && p.is_take),
+            take_self: f.params.first().is_some_and(|p| param_is_take(f, p, ctx)),
             mutates_self: method_mutates_self(f, ctx),
             takes: take_positions(&f.params),
         }
@@ -514,7 +482,6 @@ mod empty {
     empty_of!(node_ids, std::collections::HashSet<NodeId>);
     empty_of!(folded, Folded);
     empty_of!(node_names, HashMap<NodeId, String>);
-    empty_of!(nominal_map, HashMap<String, Type>);
     empty_of!(map_key_fns, HashMap<NodeId, rask_mono::MapKeyFns>);
     empty_of!(decode_defaults, HashMap<(rask_layout::LayoutKey, String), crate::FuncId>);
     empty_of!(claim_generators, HashMap<rask_types::TypeId, crate::FuncId>);
@@ -587,6 +554,7 @@ impl<'a> MirContext<'a> {
             type_defs: &typed.types,
             target: typed.types.target(),
             mutate_self_fns: Some(&typed.mutate_self_fns),
+            take_self_fns: Some(&typed.take_self_fns),
             interface_coercions: &typed.interface_coercions,
             interface_casts: &typed.interface_casts,
             erased_try_errors: &typed.erased_try_errors,
@@ -622,8 +590,6 @@ impl<'a> MirContext<'a> {
             symbols: empty::symbols(),
             unreached_consts: empty::node_ids(),
             entry: None,
-            resource_types: empty::strings(),
-            nominal_underlying: empty::nominal_map(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
         }
     }
@@ -736,7 +702,7 @@ impl<'a> MirContext<'a> {
             let Some(rask_types::TypeDef::Interface { name, super_interfaces, .. }) = defs.get(id) else {
                 continue;
             };
-            if name == interface {
+            if defs.interface_symbol(name, Some(id)) == interface {
                 return true;
             }
             work.extend(super_interfaces.iter().cloned());
@@ -744,7 +710,52 @@ impl<'a> MirContext<'a> {
         false
     }
 
-    fn interfaces_method(&self, mut work: Vec<rask_ast::ty::TypeExpr>, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
+    fn interfaces_method(&self, work: Vec<rask_ast::ty::TypeExpr>, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
+        self.declaring_interface(work, method).map(|(name, sig, _)| (name, sig))
+    }
+
+    /// The type each parameter of `method` has as the interface named
+    /// `interface` declares it, for an argument passed through an `any`
+    /// box. A type naming one of the interface's own type parameters takes
+    /// the box's argument for it (`box_args`, as in `any Gen<i64>`). `None`
+    /// where it names a parameter of an interface further up, which the box
+    /// doesn't carry.
+    pub fn interface_param_tys(
+        &self,
+        interface: &str,
+        method: &str,
+        box_args: &[rask_types::Type],
+    ) -> Vec<Option<rask_types::Type>> {
+        let written = rask_ast::ty::TypeExpr::named(interface);
+        let Some((declarer, sig, generics)) = self.declaring_interface(vec![written], method) else {
+            return Vec::new();
+        };
+        let subst: std::collections::HashMap<&str, rask_types::Type> =
+            if declarer == interface && box_args.len() == generics.len() {
+                generics.iter().map(|g| g.name.as_str()).zip(box_args.iter().cloned()).collect()
+            } else {
+                std::collections::HashMap::new()
+            };
+        let is_param = |n: &str| generics.iter().any(|g| g.name == n);
+        sig.params
+            .iter()
+            .map(|(t, _)| {
+                if !t.mentions_type_param(&is_param) {
+                    return Some(t.clone());
+                }
+                let t = rask_check::TypeChecker::substitute_type_params(t, &subst);
+                (!t.mentions_type_param(&is_param)).then_some(t)
+            })
+            .collect()
+    }
+
+    /// `interfaces_method`, with the type parameters of the interface that
+    /// declares the method.
+    fn declaring_interface(
+        &self,
+        mut work: Vec<rask_ast::ty::TypeExpr>,
+        method: &str,
+    ) -> Option<(String, &'a rask_types::MethodSig, &'a [rask_types::InterfaceTypeParam])> {
         let defs: &'a rask_check::TypeTable = self.type_defs;
         let mut seen = std::collections::HashSet::new();
         while let Some(bound) = work.pop() {
@@ -752,11 +763,11 @@ impl<'a> MirContext<'a> {
             if !seen.insert(id) {
                 continue;
             }
-            let Some(rask_types::TypeDef::Interface { name, methods, super_interfaces, .. }) = defs.get(id) else {
+            let Some(rask_types::TypeDef::Interface { name, methods, super_interfaces, type_params, .. }) = defs.get(id) else {
                 continue;
             };
             if let Some(sig) = methods.iter().find(|m| m.name == method) {
-                return Some((name.clone(), sig));
+                return Some((defs.interface_symbol(name, Some(id)), sig, type_params.as_slice()));
             }
             work.extend(super_interfaces.iter().cloned());
         }
@@ -780,15 +791,6 @@ impl<'a> MirContext<'a> {
         self
     }
 
-    pub fn with_resource_types(mut self, types: &'a std::collections::HashSet<String>) -> Self {
-        self.resource_types = types;
-        self
-    }
-
-    pub fn with_nominal_underlying(mut self, map: &'a HashMap<String, Type>) -> Self {
-        self.nominal_underlying = map;
-        self
-    }
 
 }
 
@@ -819,6 +821,10 @@ pub struct MirContext<'a> {
     /// arrives without it is a plumbing bug, and `method_mutates_self` says so
     /// rather than quietly answering "doesn't mutate".
     pub mutate_self_fns: Option<&'a std::collections::HashSet<NodeId>>,
+    /// GC9's inferred `take self`: private methods whose plain `self` the
+    /// checker decided is given away (#2737). `None` exactly when
+    /// `mutate_self_fns` is.
+    pub take_self_fns: Option<&'a std::collections::HashSet<NodeId>>,
     pub enum_layouts: &'a [EnumLayout],
     /// Type information for each expression node from type checking
     pub node_types: NodeMap<'a, Type>,
@@ -962,15 +968,6 @@ pub struct MirContext<'a> {
     /// looks like plain arithmetic either way — so it reads what the checker
     /// settled on.
     pub operator_targets: NodeMap<'a, rask_check::OperatorTarget>,
-    /// Type names marked with `@resource` — used for resource tracking ops (C1/C2).
-    pub resource_types: &'a std::collections::HashSet<String>,
-    /// Nominal newtype name → the type it wraps, as a type string.
-    ///
-    /// `type Id = u64 implements …` has no layout of its own: it *is* a u64 with a
-    /// distinct identity, so it's transparent in MIR. Without this the name
-    /// resolved to a bare `Ptr` with nothing allocated behind it, and
-    /// construction stored through an uninitialised pointer (#445).
-    pub nominal_underlying: &'a HashMap<String, Type>,
     /// Module-level const name → the MIR type its global slot holds.
     ///
     /// Filled by `compute_const_slot_types` before any function is lowered.
@@ -1101,15 +1098,7 @@ pub static EMPTY_INFERRED_RET: std::sync::LazyLock<HashMap<NodeId, Type>> =
 impl<'a> MirContext<'a> {
     /// The element of a checked `Vec<T>`, as MIR.
     pub(crate) fn vec_elem_mir(&self, ty: &Type) -> Option<MirType> {
-        let (Some(name), Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. }) =
-            (self.generic_head(ty), ty)
-        else {
-            return None;
-        };
-        if name.trim() != "Vec" {
-            return None;
-        }
-        match args.first()? {
+        match self.lang_args(ty, rask_types::LangItem::Vec)?.first()? {
             // An unresolved inference variable is not an answer. It lowers to
             // Ptr, which is indistinguishable from a genuine `Vec<SomeStruct>`,
             // so accepting it here shadowed the fallbacks that *do* know —
@@ -1400,15 +1389,12 @@ impl<'a> MirContext<'a> {
         static EMPTY_OPERATOR_TARGETS:
             std::sync::LazyLock<HashMap<NodeId, rask_check::OperatorTarget>> =
             std::sync::LazyLock::new(HashMap::new);
-        static EMPTY_RESOURCE_TYPES: std::sync::LazyLock<std::collections::HashSet<String>> =
-            std::sync::LazyLock::new(std::collections::HashSet::new);
-        static EMPTY_NOMINAL: std::sync::LazyLock<HashMap<String, Type>> =
-            std::sync::LazyLock::new(HashMap::new);
         static EMPTY_TYPE_DEFS: std::sync::LazyLock<rask_check::TypeTable> =
             std::sync::LazyLock::new(Default::default);
         MirContext {
             struct_layouts: &[],
             mutate_self_fns: None,
+            take_self_fns: None,
             enum_layouts: &[],
             node_types: NodeMap::of(map),
             type_names: &EMPTY_TYPE_NAMES,
@@ -1459,8 +1445,6 @@ impl<'a> MirContext<'a> {
             type_params: &[],
             owner_bounds: &[],
             operator_targets: NodeMap::of(&EMPTY_OPERATOR_TARGETS),
-            resource_types: &EMPTY_RESOURCE_TYPES,
-            nominal_underlying: &EMPTY_NOMINAL,
             handle_releases: Default::default(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
             inferred_fn_ret: &EMPTY_INFERRED_RET,
@@ -1708,18 +1692,12 @@ impl<'a> MirContext<'a> {
     /// doing it at every such assignment costs nothing where the pushes already
     /// did the work.
     pub(crate) fn container_link_registration(&self, ty: &Type) -> Option<&'static str> {
-        let register = match self.generic_head(ty)?.as_str() {
-            "Vec" => "rask_link_register_vec",
-            "Map" => "rask_link_register_map",
+        let register = match crate::ContainerKind::of(ty, self.type_defs)? {
+            crate::ContainerKind::Vec => "rask_link_register_vec",
+            crate::ContainerKind::Map => "rask_link_register_map",
             _ => return None,
         };
-        let args = match ty {
-            Type::UnresolvedGeneric { args, .. } | Type::Generic { args, .. } => args,
-            _ => return None,
-        };
-        let value = args.iter().rev().find_map(|a| match a {
-            rask_types::GenericArg::Type(t) => Some(t),
-        })?;
+        let value = self.container_value(ty)?;
         // `Vec<Link<T>?>` holds edges the same as `Vec<Link<T>>`; its `none`
         // entries are skipped by the registration. So does a `Vec<Cursor>`,
         // whose elements hold links inside them (#1804): the runtime finds
@@ -1743,7 +1721,7 @@ impl<'a> MirContext<'a> {
         if self.is_link_type(bare) {
             return true;
         }
-        if self.generic_head(bare).is_some_and(|h| h == "Vec" || h == "Map") {
+        if self.container_value(bare).is_some() {
             return false;
         }
         match (bare, self.type_layout(bare)) {
@@ -1772,17 +1750,8 @@ impl<'a> MirContext<'a> {
         if self.is_link_type(bare) {
             return true;
         }
-        if let Some(head) = self.generic_head(bare) {
-            if head == "Vec" || head == "Map" {
-                let args = match bare {
-                    Type::UnresolvedGeneric { args, .. } | Type::Generic { args, .. } => args,
-                    _ => return false,
-                };
-                return args.iter().rev().find_map(|a| match a {
-                    rask_types::GenericArg::Type(t) => Some(t),
-                })
-                .is_some_and(|v| self.type_holds_link(v, depth + 1));
-            }
+        if let Some(value) = self.container_value(bare) {
+            return self.type_holds_link(value, depth + 1);
         }
         match (bare, self.type_layout(bare)) {
             (_, MirType::Struct(id)) => self
@@ -2002,23 +1971,43 @@ impl<'a> MirContext<'a> {
         }
     }
 
-    /// Is this the `Link<T>` type, however the checker happens to spell it?
-    ///
-    /// A resolved `Generic` names its base by the declaration's own spelling —
-    /// `"Link<T>"`, parameter and all — so the comparison is on the head, not
-    /// the whole string.
-    fn is_link_type(&self, ty: &Type) -> bool {
-        self.generic_head(ty).as_deref() == Some("Link")
+    /// Is this the stdlib's `Link<T>`? Asked by declaration: a program's own
+    /// `struct Link<T>` is an ordinary struct, with no niche.
+    pub(crate) fn is_link_type(&self, ty: &Type) -> bool {
+        self.type_defs.is_lang(ty, rask_types::LangItem::Link)
     }
 
-    /// The head of a generic type's name: `Link<T>` and `Link` both give `Link`.
-    fn generic_head(&self, ty: &Type) -> Option<String> {
-        let name = match ty {
-            Type::UnresolvedGeneric { name, .. } => name.clone(),
-            Type::Generic { base, .. } => self.type_names.get(base)?.clone(),
-            _ => return None,
-        };
-        Some(name.as_str().to_string())
+    /// The lang item `ty` is an instance of: `Vec` for a `Vec<i64>`. By
+    /// declaration, so a program's own `struct Rack` answers `None`.
+    pub(crate) fn lang_of(&self, ty: &Type) -> Option<rask_types::LangItem> {
+        self.type_defs.lang_of(ty)
+    }
+
+    /// The lang item the receiver of method call `node` is, as the checker
+    /// recorded it: the one thing that tells `v.modify(i, f)` on a `Vec` from
+    /// `m.modify(k, f)` on a `Map`.
+    pub(crate) fn receiver_lang(&self, node: NodeId) -> Option<rask_types::LangItem> {
+        match &*self.call_targets.get(&node)? {
+            rask_check::Callee::Method { recv, .. } => self.lang_of(recv),
+            rask_check::Callee::Free(_) => None,
+        }
+    }
+
+    /// The type arguments of an instance of `item`, or `None` when `ty` isn't
+    /// one.
+    pub(crate) fn lang_args<'t>(&self, ty: &'t Type, item: rask_types::LangItem) -> Option<&'t [rask_types::GenericArg]> {
+        self.type_defs.lang_args(ty, item)
+    }
+
+    /// The `T` of a `Vec<T>` or the `V` of a `Map<K, V>`: the value a
+    /// container holds, for questions about what lives inside it.
+    fn container_value<'t>(&self, ty: &'t Type) -> Option<&'t Type> {
+        let args = self
+            .lang_args(ty, rask_types::LangItem::Vec)
+            .or_else(|| self.lang_args(ty, rask_types::LangItem::Map))?;
+        args.iter().rev().find_map(|a| match a {
+            rask_types::GenericArg::Type(t) => Some(&**t),
+        })
     }
 
     /// `Link<T>` — the node's address, carrying `T`'s layout so a field access
@@ -2036,22 +2025,14 @@ impl<'a> MirContext<'a> {
         }
     }
 
-    /// The word that means `none` for a niche option, whichever way the type
-    /// is spelled.
-    ///
-    /// `Handle<T>?` reaches lowering two ways: still by name, and as a resolved
-    /// `Generic` naming its base by `TypeId`. Only the by-name form used to
-    /// count, so a `Vec<Handle<T>?>` was sized as a tagged option — 16 bytes
-    /// for an 8-byte element — while the push wrote the niche (#959).
+    /// The word that means `none` for a niche option: a raw pointer's or a
+    /// stdlib link's.
     pub(crate) fn niche_option_sentinel(&self, ty: &Type) -> Option<i64> {
         let inner = ty.as_option()?;
-        let head = match inner {
-            Type::RawPtr(_) => return Some(rask_types::abi::RAW_PTR_NONE_SENTINEL),
-            Type::UnresolvedGeneric { name, .. } => name.clone(),
-            Type::Generic { base, .. } => self.type_names.get(base)?.clone(),
-            _ => return None,
-        };
-        niche_sentinel_for_head(&head)
+        if let Type::RawPtr(_) = inner {
+            return Some(rask_types::abi::RAW_PTR_NONE_SENTINEL);
+        }
+        self.is_link_type(inner).then_some(LINK_NONE_SENTINEL)
     }
 
     /// The MIR type of a niche option, keeping *which* niche it is.
@@ -2062,17 +2043,11 @@ impl<'a> MirContext<'a> {
     /// field, and the rack then tried to register an edge from address -1.
     pub(crate) fn niche_option_mir_type(&self, ty: &Type) -> Option<MirType> {
         let inner = ty.as_option()?;
-        let (name, args) = match inner {
-            Type::RawPtr(_) => return Some(MirType::Option(Box::new(MirType::RawPtr))),
-            Type::UnresolvedGeneric { name, args } => (name.clone(), args),
-            Type::Generic { base, args } => (self.type_names.get(base)?.clone(), args),
-            _ => return None,
-        };
-        let payload = match name.as_str().trim() {
-            "Link" => self.link_mir_type(args.first()),
-            _ => return None,
-        };
-        Some(MirType::Option(Box::new(payload)))
+        if let Type::RawPtr(_) = inner {
+            return Some(MirType::Option(Box::new(MirType::RawPtr)));
+        }
+        let args = self.lang_args(inner, rask_types::LangItem::Link)?;
+        Some(MirType::Option(Box::new(self.link_mir_type(args.first()))))
     }
 
     /// Every layout's field types as MIR types, for codegen's walks over a
@@ -2166,14 +2141,11 @@ impl<'a> MirContext<'a> {
         if mir != MirType::Ptr {
             return mir;
         }
-        if let Some(kind) = crate::ContainerKind::of(ty, self.type_names) {
+        if let Some(kind) = crate::ContainerKind::of(ty, self.type_defs) {
             if kind == crate::ContainerKind::Rack(None) {
-                let node = match ty {
-                    Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => match args.first() {
-                        Some(rask_types::GenericArg::Type(t)) => match self.type_to_mir(t) {
-                            MirType::Struct(sid) => Some(sid),
-                            _ => None,
-                        },
+                let node = match self.lang_args(ty, rask_types::LangItem::Rack).and_then(|a| a.first()) {
+                    Some(rask_types::GenericArg::Type(t)) => match self.type_to_mir(t) {
+                        MirType::Struct(sid) => Some(sid),
                         _ => None,
                     },
                     _ => None,
@@ -2182,19 +2154,11 @@ impl<'a> MirContext<'a> {
             }
             return MirType::Container(kind);
         }
-        // A handle that frees itself, by its declaration's release.
+        // A handle that frees itself: by its declaration's release, or, for a
+        // `Shared` box, its strategy's. It is what an aggregate or a container
+        // holding one gives back when it goes (#1859).
         match ty {
-            Type::Named(id) | Type::Generic { base: id, .. } => self
-                .handle_releases
-                .get(id)
-                .and_then(|r| crate::ContainerKind::handle(r))
-                .map_or(mir, MirType::Container),
-            // A channel end or a `Shared` box has no declaration to find by
-            // id: the checker spells it. Its release is still declared (the
-            // end's `@handle(release: …)`, the box's strategy), and it is
-            // what an aggregate or a container holding one gives back when
-            // it goes (#1859).
-            Type::UnresolvedGeneric { .. } | Type::UnresolvedNamed(_) => {
+            Type::Named(_) | Type::Generic { .. } | Type::UnresolvedGeneric { .. } | Type::UnresolvedNamed(_) => {
                 rask_mono::drop_names::container_free_for(ty, self.type_names, &self.handle_releases)
                     .and_then(crate::ContainerKind::handle)
                     .map_or(mir, MirType::Container)
@@ -2231,14 +2195,6 @@ impl<'a> MirContext<'a> {
             },
             // Named types — look up in struct/enum layouts by name
             Type::UnresolvedNamed(name) => self.resolve_type_name(name),
-            // Handle<T> → packed i64 handle
-            // Link<T> → the node's address; Rack<T> → the rack's. The checker
-            // hands these over as `Generic` once the name resolves and as
-            // `UnresolvedGeneric` before that, so both spellings land here.
-            Type::UnresolvedGeneric { name, args } if name == "Link" => {
-                self.link_mir_type(args.first())
-            }
-            Type::UnresolvedGeneric { name, .. } if name == "Rack" => MirType::Ptr,
             // `Heap<T>` structurally, not through the rendered name: an inner
             // type the checker has resolved is a `Named(TypeId)`, which renders
             // as an id and leaves `resolve_type_str` nothing to look up. A
@@ -2251,10 +2207,11 @@ impl<'a> MirContext<'a> {
                 };
                 MirType::Heap(Box::new(payload))
             }
+            // Link<T> → the node's address; Rack<T> → the rack's.
             Type::Generic { args, .. } if self.is_link_type(ty) => {
                 self.link_mir_type(args.first())
             }
-            Type::Generic { .. } if self.generic_head(ty).as_deref() == Some("Rack") => {
+            Type::Generic { .. } if self.type_defs.is_lang(ty, rask_types::LangItem::Rack) => {
                 MirType::Ptr
             }
             // A sequence is the closure that drives it (SEQ36). As an empty
@@ -2638,7 +2595,11 @@ impl<'a> MirContext<'a> {
             if matches!(ty, Type::String) {
                 return true;
             }
-            match ty.head_name(self.type_names).and_then(|n| self.nominal_underlying.get(n)) {
+            let nominal = match ty {
+                Type::Named(id) | Type::Generic { base: id, .. } => self.type_defs.get_nominal_underlying(*id),
+                _ => None,
+            };
+            match nominal {
                 Some(under) => ty = under,
                 None => return false,
             }
@@ -2832,6 +2793,7 @@ pub(super) struct FreeVar {
     pub read: Option<rask_ast::NodeId>,
 }
 
+#[derive(Clone)]
 pub(crate) struct SavedName {
     name: String,
     local: Option<(LocalId, MirType)>,
@@ -2918,19 +2880,27 @@ pub struct MirLowerer<'a> {
     /// place (`BindPlace`). A whole-value write to one replaces what the
     /// storage holds, so the old value is released there.
     pub(crate) addressed_locals: std::collections::HashSet<LocalId>,
-    /// The variable the innermost `match` being lowered reads, when its
-    /// scrutinee is one: the scrutinee's node, the name, and its local. An
-    /// arm binding the whole value takes it from there (`lower_arm_body`).
     /// A guarded whole-name arm's view of the scrutinee, by arm pattern:
     /// what its guard reads before the arm binds the name (`bind_whole`).
     pub(crate) guard_views: HashMap<rask_ast::NodeId, (LocalId, MirType)>,
+    /// The variable the innermost `match` being lowered reads, when its
+    /// scrutinee is one: the scrutinee's node, the name, and its local. An
+    /// arm binding the whole value takes it from there (`lower_arm_body`).
     pub(crate) matched_var: Option<(rask_ast::NodeId, String, LocalId, MirType)>,
+    /// What the innermost `match`'s arm names meant before the match, put
+    /// back after each arm body (`lower_arm_body`). The name table is flat,
+    /// so an arm's binding otherwise outlived its arm: `Pick.B(p) => p`
+    /// left a parameter `p` naming the payload for the rest of the
+    /// function, and the next arm saw the previous arm's names (#2732).
+    pub(crate) arm_names: Option<Vec<SavedName>>,
     /// The `BindPlace` part of `addressed_locals`: storage a collection or a
     /// box owns. A closure written over one is given back there; a capture's
     /// old closure is the creating frame's to drop. For an element of a vector
     /// or map, the container too: a link stored into the element is recorded
     /// against it (`emit_link_store`).
     pub(crate) placed_locals: HashMap<LocalId, Option<stmt::ElementHolder>>,
+    /// The address each placed local sits at (`bind_place`).
+    pub(crate) place_addrs: HashMap<LocalId, LocalId>,
     /// Elements the enclosing `with` blocks of this function hold open. A
     /// nested `with` naming one of them again panics like two bindings of one
     /// `with` do (mem.borrowing/W3).
@@ -3085,6 +3055,10 @@ pub struct MirLowerer<'a> {
     /// `let` bound straight to that expression is the view under a name.
     /// The expressions whose value is a view, and the local holding it.
     expr_views: HashMap<rask_ast::NodeId, LocalId>,
+    /// `*hb` reads that end a branch of an `if`, `match` or block whose
+    /// value is bound or handed on: how the binding takes it. See
+    /// `mark_box_tails`.
+    tail_reads: HashMap<rask_ast::NodeId, TailRead>,
     /// Raw pointers whose block lowering saw made, by the local holding them.
     /// See `PtrBlock`.
     ptr_blocks: HashMap<LocalId, PtrBlock>,
@@ -3133,6 +3107,23 @@ impl<'a> MirLowerer<'a> {
     /// consumed.
     pub(crate) fn instance_is_linear(&self) -> bool {
         self.instance.as_ref().is_some_and(|i| i.linear)
+    }
+
+    /// The type parameter whose argument put a value that must be consumed
+    /// into `ty`: the one bound to `ty` itself, else the first `ty` holds.
+    /// `drop(b)` of a `Heap<B>` at `B = Tok` blames `B`, not another linear
+    /// parameter of the same copy.
+    pub(crate) fn linear_param_in(&self, ty: &Type) -> Option<(String, String)> {
+        self.instance.as_ref()?;
+        let defs = self.ctx.type_defs;
+        let mut bindings: Vec<&rask_types::TypeBinding> = self.ctx.instance_args?.0.iter().filter(|b| defs.holds_linear_value(&b.ty)).collect();
+        bindings.sort_by(|a, b| a.param.cmp(&b.param));
+        let held = ty.peel_heap();
+        bindings
+            .iter()
+            .find(|b| b.ty == *held)
+            .or_else(|| bindings.iter().find(|b| ty.contains(&|t| *t == b.ty)))
+            .map(|b| (b.param.clone(), defs.display_type_names(&b.ty).to_string()))
     }
 
     pub(crate) fn note_element_loss_record(&mut self, loss: crate::ElementLoss) {
@@ -3253,6 +3244,11 @@ impl<'a> MirLowerer<'a> {
 
     /// The name `expr`'s type dispatches under: `Vec` for a `Vec<i64>`,
     /// `Shared`, `string`, `Person`.
+    /// The lang item `expr`'s checked type is an instance of.
+    pub(crate) fn lang_of_expr(&self, expr: &Expr) -> Option<rask_types::LangItem> {
+        self.ctx.lang_of(&self.checked_type_of(expr)?)
+    }
+
     pub(crate) fn type_base_of(&self, expr: &Expr) -> Option<String> {
         let ty = self.checked_type_of(expr)?;
         MirContext::type_prefix(&ty, self.ctx.type_names).map(|p| p.trim().to_string())
@@ -3496,23 +3492,12 @@ impl<'a> MirLowerer<'a> {
         self.ctx.const_slot_types.borrow().get(name).cloned()
     }
 
-    /// Element MIR type of a checker `Vec<T>`, in either the pre-resolve
-    /// (`UnresolvedGeneric`) or resolved (`Generic`) spelling.
-    /// The name and type arguments of a possibly-generic checker type.
-    ///
-    /// `type_names` stores the *declaration* form, so a resolved `Generic` for a
-    /// Map comes back as `"Map<K, V>"`, not `"Map"`. Comparing that against a
-    /// bare name never matched, which quietly disabled the resolved-`Generic`
-    /// path entirely — only `UnresolvedGeneric`, which carries a bare name, ever
-    /// resolved. Strip the parameters before comparing.
-    pub(crate) fn generic_head<'t>(&self, ty: &'t Type) -> Option<(String, &'t Vec<rask_types::GenericArg>)> {
-        let (name, args) = match ty {
-            Type::UnresolvedGeneric { name, args } => (name.clone(), args),
-            Type::Generic { base, args } => (self.ctx.type_names.get(base)?.clone(), args),
-            _ => return None,
-        };
-        let bare = name.as_str().trim().to_string();
-        Some((bare, args))
+    /// The type arguments of a generic type, written or resolved.
+    pub(crate) fn generic_args<'t>(&self, ty: &'t Type) -> Option<&'t Vec<rask_types::GenericArg>> {
+        match ty {
+            Type::UnresolvedGeneric { args, .. } | Type::Generic { args, .. } => Some(args),
+            _ => None,
+        }
     }
 
     /// What a collection holds: the element of a `Vec`, the *value* of a
@@ -3532,23 +3517,29 @@ impl<'a> MirLowerer<'a> {
         if let Type::Array { elem, .. } = ty {
             return Some((**elem).clone());
         }
-        let (name, args) = self.generic_head(ty)?;
         // A box holding a collection is transparent here: `Shared<Map<K, V>>`
         // holds what its `Map` holds, and `self.counters.read().get(k)` asks
         // exactly that.
-        if matches!(name.as_str(), "Shared" | "Heap") {
-            let rask_types::GenericArg::Type(inner) = args.first()? else { return None };
+        // A program's own `struct Heap<T>` is no box: the built-in one is the
+        // only `Heap` the checker leaves unresolved (#2872).
+        if let Some(inner) = ty.heap_payload() {
             return self.collection_elem_type(inner);
         }
-        let arg = match name.as_str() {
-            // Iterator is here because a `for` source is often one, and it
-            // carries its element type the same way. So does `Sequence<T>` —
-            // it was simply never added, which is why `for (k, v) in self`
-            // inside `Sequence.to_map` had no element type and fell back to a
-            // word (#1046).
-            "Vec" | "Sequence" | "SequenceMut" => args.first()?,
+        if let Type::Generic { base, args } = ty {
+            if self.ctx.handle_releases.is_shared(*base) {
+                let rask_types::GenericArg::Type(inner) = args.first()? else { return None };
+                return self.collection_elem_type(inner);
+            }
+        }
+        use rask_types::LangItem;
+        let Type::Generic { args, .. } = ty else { return None };
+        let arg = match self.ctx.type_defs.lang_of(ty)? {
+            // `Sequence<T>` carries its element the way a `Vec` does; without
+            // it, `for (k, v) in self` inside `Sequence.to_map` had no element
+            // type and fell back to a word (#1046).
+            LangItem::Vec | LangItem::Sequence | LangItem::SequenceMut => args.first()?,
             // `m[k]` and `m.get(k)` yield V, not K.
-            "Map" => args.get(1)?,
+            LangItem::Map => args.get(1)?,
             _ => return None,
         };
         match arg {
@@ -3568,8 +3559,8 @@ impl<'a> MirLowerer<'a> {
     /// `vec_elem_of_checker_type` refuses one: it lowers to `Ptr`, which is
     /// indistinguishable from a real pointer-shaped type.
     pub(crate) fn map_kv_of_checker_type(&self, ty: &Type) -> Option<(MirType, MirType)> {
-        let (name, args) = self.generic_head(ty)?;
-        if name != "Map" || args.len() < 2 {
+        let args = self.ctx.lang_args(ty, rask_types::LangItem::Map)?;
+        if args.len() < 2 {
             return None;
         }
         let settled = |i: usize| match args.get(i) {
@@ -3649,6 +3640,7 @@ impl<'a> MirLowerer<'a> {
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::BindPlace { dst: local, addr }));
         self.addressed_locals.insert(local);
         self.placed_locals.insert(local, None);
+        self.place_addrs.insert(local, addr);
     }
 
     /// Read `array[at]` into `dst` for a walk over the array. An element that
@@ -3926,14 +3918,12 @@ impl<'a> MirLowerer<'a> {
     /// program otherwise treats as a plain `T` (OW5) — the rest of the family is
     /// opaque, reached through `with`. So it's the only one where a store or a
     /// read has to cross the boundary.
+    ///
+    /// The built-in box is the only `Heap` the checker leaves unresolved. Read
+    /// by name, a program's own `struct Heap<T>` in a field was boxed on store
+    /// and the box never freed (#2872).
     pub(crate) fn owned_payload(&self, ty: &rask_types::Type) -> Option<rask_types::Type> {
-        let (name, args) = self.generic_head(ty)?;
-        if name != "Heap" {
-            return None;
-        }
-        match args.first()? {
-            rask_types::GenericArg::Type(inner) => Some(inner.as_ref().clone()),
-        }
+        ty.heap_payload().cloned()
     }
 
     /// When `callee` names a local holding a function value: the local with
@@ -4036,13 +4026,13 @@ impl<'a> MirLowerer<'a> {
             return elem;
         }
         if let Some(ty) = self.ctx.lookup_raw_type(collection.id) {
-            if let Some((name, args)) = self.generic_head(&ty) {
-                if matches!(name.as_str(), "Vec" | "Sequence") {
-                    if let Some(rask_types::GenericArg::Type(inner)) = args.first() {
-                        if !matches!(**inner, Type::Var(_)) {
-                            return self.ctx.type_to_mir(inner);
-                        }
-                    }
+            let elems = self
+                .ctx
+                .lang_args(&ty, rask_types::LangItem::Vec)
+                .or_else(|| self.ctx.lang_args(&ty, rask_types::LangItem::Sequence));
+            if let Some(rask_types::GenericArg::Type(inner)) = elems.and_then(|a| a.first()) {
+                if !matches!(**inner, Type::Var(_)) {
+                    return self.ctx.type_to_mir(inner);
                 }
             }
         }
@@ -4139,15 +4129,7 @@ impl<'a> MirLowerer<'a> {
     /// answers there.
     pub(crate) fn map_value_mir(&self, receiver: &Expr) -> Option<MirType> {
         fn value_of(ty: &Type, lower: &MirLowerer<'_>) -> Option<MirType> {
-            let (name, args) = match ty {
-                Type::UnresolvedGeneric { name, args } => (name.clone(), args),
-                Type::Generic { base, args } => (lower.ctx.type_names.get(base)?.clone(), args),
-                _ => return None,
-            };
-            if name != "Map" {
-                return None;
-            }
-            match args.get(1)? {
+            match lower.ctx.lang_args(ty, rask_types::LangItem::Map)?.get(1)? {
                 rask_types::GenericArg::Type(v) => Some(lower.ctx.type_to_mir(v)),
             }
         }
@@ -5458,7 +5440,13 @@ impl<'a> MirLowerer<'a> {
             thunk_builder.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: None }));
         }
 
-        let thunk_fn = thunk_builder.finish();
+        let mut thunk_fn = thunk_builder.finish();
+        // The hook runs only on a panic, which ends resources unconsumed
+        // anyway; the frame's own copy of the body is the drop checked for
+        // a resource left in the box.
+        for d in &mut thunk_fn.hand_drops {
+            d.loses = None;
+        }
         self.synthesized_functions.push(thunk_fn);
 
         Some((thunk_id, captures))
@@ -5705,7 +5693,9 @@ impl<'a> MirLowerer<'a> {
             addressed_locals: std::collections::HashSet::new(),
             guard_views: HashMap::new(),
             matched_var: None,
+            arm_names: None,
             placed_locals: HashMap::new(),
+            place_addrs: HashMap::new(),
             open_with_elements: Vec::new(),
             assign_loan: None,
             linear_bindings: HashMap::new(),
@@ -5739,6 +5729,7 @@ impl<'a> MirLowerer<'a> {
             pending_try_step: None,
             comptime_strings: HashMap::new(),
             expr_views: HashMap::new(),
+            tail_reads: HashMap::new(),
             ptr_blocks: HashMap::new(),
         }
     }
@@ -5966,15 +5957,10 @@ impl<'a> MirLowerer<'a> {
             let mut args: Vec<&rask_types::TypeBinding> = mono.type_args.iter().collect();
             args.sort_by(|a, b| a.param.cmp(&b.param));
             let shown = |t: &Type| ctx.type_defs.display_type_names(t).to_string();
-            let linear_param = args
-                .iter()
-                .find(|b| ctx.type_defs.holds_linear_value(&b.ty))
-                .map(|b| (b.param.clone(), shown(&b.ty)));
             lowerer.instance = Some(crate::InstanceOf {
                 generic: fn_decl.name.clone(),
                 type_args: args.iter().map(|b| format!("{} = {}", b.param, shown(&b.ty))).collect::<Vec<_>>().join(", "),
-                linear: linear_param.is_some(),
-                linear_param,
+                linear: args.iter().any(|b| ctx.type_defs.holds_linear_value(&b.ty)),
                 element_losses: Vec::new(),
                 plain_params: args
                     .iter()
@@ -6038,7 +6024,9 @@ impl<'a> MirLowerer<'a> {
             // #270: a scalar `mutate` param is passed by pointer so the callee can
             // write back through it. Register the param local as a pointer; reads
             // load and writes store through it, keyed by the recorded scalar type.
-            let scalar_mutate = param.is_mutate
+            let is_take = param_is_take(fn_decl, param, ctx);
+            let is_mutate = param_is_mutate(fn_decl, param, ctx);
+            let scalar_mutate = is_mutate
                 && crate::lower::stmt::mutate_param_needs_own_pointer(
                     param.name == "self" && fn_decl.body_lives_elsewhere(),
                     &param_ty,
@@ -6050,7 +6038,7 @@ impl<'a> MirLowerer<'a> {
             let local_id = lowerer.builder.add_param(
                 param.name.clone(),
                 declared_ty,
-                rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate),
+                rask_ast::ty::ParamMode::from_flags(is_take, is_mutate),
             );
             let linear = checked_param.as_ref().is_some_and(|t| ctx.type_defs.is_linear_value(t));
             let declared_ty = ctx
@@ -6078,7 +6066,7 @@ impl<'a> MirLowerer<'a> {
             });
             let consumes_itself = param.name == "self"
                 && checked_param.as_ref().is_some_and(|t| ctx.type_defs.take_self_consumes(t));
-            if param.is_take && !consumes_itself && linear {
+            if is_take && !consumes_itself && linear {
                 let consume = checked_param.as_ref().map(|t| lowerer.owed(t, &param.name)).unwrap_or_default();
                 lowerer.builder.note_linear(local_id, consume);
                 let debts = checked_param.as_ref().map(|t| lowerer.field_debts(t, 0)).unwrap_or_default();
@@ -6087,14 +6075,14 @@ impl<'a> MirLowerer<'a> {
             if checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_local_box(t)) {
                 lowerer.builder.note_local_box(local_id);
             }
-            let own_copy = param.is_take && ctx.take_gets_own_copy(&param_ty, checked_param.as_ref());
+            let own_copy = is_take && ctx.take_gets_own_copy(&param_ty, checked_param.as_ref());
             if own_copy {
                 own_copies.push((param.name.clone(), local_id, param_ty.clone()));
             }
             lowerer.locals.insert(param.name.clone(), (local_id, local_ty));
             {
                 let meta = lowerer.local_meta.entry(param.name.clone()).or_default();
-                if param.is_mutate {
+                if is_mutate {
                     meta.assigns_through = true;
                 }
                 if scalar_mutate {
@@ -6915,7 +6903,7 @@ impl<'a> MirLowerer<'a> {
         };
         match &pattern.kind {
             PatternKind::Constructor { fields, .. } => fields.iter().any(binds),
-            PatternKind::Struct { fields, .. } => fields.iter().any(|(_, f)| binds(f)),
+            PatternKind::Struct { fields, .. } => fields.iter().any(|(_, _, f)| binds(f)),
             PatternKind::Tuple(parts) => parts.iter().any(binds),
             _ => false,
         }
@@ -7092,13 +7080,13 @@ impl<'a> MirLowerer<'a> {
                 let positional = names
                     .iter()
                     .map(|n| {
-                        fields.iter().find(|(f, _)| f == n).map_or_else(|| Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), |(_, p)| p.clone())
+                        fields.iter().find(|(f, _, _)| f == n).map_or_else(|| Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), |(_, _, p)| p.clone())
                     })
                     .collect();
                 // The same pattern, its fields in declaration order; a field it
                 // doesn't name is a `_` nothing looks up.
                 let as_constructor =
-                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional, as_type: None }, pattern.span);
+                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional, as_type: None, name_span: rask_ast::Span::new(0, 0) }, pattern.span);
                 self.emit_subpattern_test(value, ty, checked, &as_constructor, fail)
             }
             PatternKind::Ident(name) | PatternKind::Constructor { name, .. } => {
@@ -7145,6 +7133,9 @@ impl<'a> MirLowerer<'a> {
                         },
                     }));
                     let field_checked = self.ctx.variant_payload_type(checked, name, j);
+                    if field_types.len() == 1 {
+                        self.note_sole_part(value, inner, field_checked.as_ref());
+                    }
                     self.emit_subpattern_test(
                         &MirOperand::Local(inner), &field_ty, field_checked.as_ref(), field_pat, fail,
                     )?;
@@ -7165,12 +7156,12 @@ impl<'a> MirLowerer<'a> {
         value: &MirOperand,
         ty: &MirType,
         checked: Option<&Type>,
-        fields: &'p [(String, rask_ast::expr::Pattern)],
+        fields: &'p [(String, rask_ast::Span, rask_ast::expr::Pattern)],
         local_prefix: &str,
     ) -> Vec<(LocalId, MirType, Option<Type>, &'p rask_ast::expr::Pattern)> {
         let instantiated = checked.and_then(|c| self.struct_fields_of(c));
         let mut reads = Vec::new();
-        for (field_name, field_pat) in fields {
+        for (field_name, _, field_pat) in fields {
             let Some((field_idx, field_layout)) = self.struct_field(ty, field_name) else {
                 continue;
             };
@@ -7288,14 +7279,14 @@ impl<'a> MirLowerer<'a> {
                     .map(|n| {
                         fields
                             .iter()
-                            .find(|(f, _)| f == n)
-                            .map_or_else(|| Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), |(_, p)| p.clone())
+                            .find(|(f, _, _)| f == n)
+                            .map_or_else(|| Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), |(_, _, p)| p.clone())
                     })
                     .collect();
                 // The same pattern, its fields in declaration order; a field it
                 // doesn't name is a `_` nothing looks up.
                 let as_constructor =
-                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional, as_type: None }, pattern.span);
+                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional, as_type: None, name_span: rask_ast::Span::new(0, 0) }, pattern.span);
                 self.bind_pattern_fields(&as_constructor, value, payload_ty, is_niche, scrutinee_ty, checked);
             }
             // A struct or tuple pattern nested in a variant's field: read each
@@ -7477,7 +7468,7 @@ impl<'a> MirLowerer<'a> {
                 for p in fields { self.walk_pattern_constants(p, bound, seen, free); }
             }
             PatternKind::Struct { fields, .. } => {
-                for (_, p) in fields { self.walk_pattern_constants(p, bound, seen, free); }
+                for (_, _, p) in fields { self.walk_pattern_constants(p, bound, seen, free); }
             }
             PatternKind::Tuple(elems) | PatternKind::Or(elems) => {
                 for p in elems { self.walk_pattern_constants(p, bound, seen, free); }
@@ -7764,7 +7755,26 @@ impl<'a> MirLowerer<'a> {
                 self.walk_free_vars(name, bound, seen, free);
                 self.walk_free_vars(value, bound, seen, free);
             }
-            StmtKind::Discard { .. } => {}
+            // `discard v` spends the variable: the closure body must hold it
+            // to release it. Not captured, the body dropped nothing and the
+            // enclosing frame went on using `v` as if it were still there.
+            StmtKind::Discard { name, .. } => {
+                if bound.contains(name.as_str()) || seen.contains(name.as_str()) {
+                    return;
+                }
+                let Some((local_id, ty)) = self.locals.get(name) else { return };
+                if self.builder.is_const(*local_id) {
+                    return;
+                }
+                seen.insert(name.clone());
+                free.push(FreeVar {
+                    name: name.clone(),
+                    outer: *local_id,
+                    ty: ty.clone(),
+                    moves: self.ctx.move_cause(stmt.id),
+                    read: Some(stmt.id),
+                });
+            }
         }
     }
 }
@@ -7785,7 +7795,7 @@ fn collect_pattern_names(
             for p in fields { collect_pattern_names(p, names); }
         }
         PatternKind::Struct { fields, .. } => {
-            for (_, p) in fields { collect_pattern_names(p, names); }
+            for (_, _, p) in fields { collect_pattern_names(p, names); }
         }
         PatternKind::Tuple(elems) => {
             for p in elems { collect_pattern_names(p, names); }
@@ -7812,7 +7822,7 @@ fn collect_pattern_names(
 /// `Struct(SeedSpec)`. `None` for anything that isn't a Vec.
 fn vec_elem_of_type(ret_ty: Option<&TypeExpr>, ctx: &MirContext) -> Option<MirType> {
     match ret_ty? {
-        TypeExpr::Named { path, args } if path.len() == 1 && path[0] == "Vec" && args.len() == 1 => {
+        TypeExpr::Named { path, args, .. } if path.len() == 1 && path[0] == "Vec" && args.len() == 1 => {
             Some(ctx.resolve_type_expr(&args[0]))
         }
         _ => None,
@@ -7926,13 +7936,6 @@ fn stdlib_return_mir_type_known(func_name: &str, ctx: Option<&MirContext>) -> Op
     None
 }
 
-/// True if this method writes through `self`.
-///
-/// `mutate self` and `take self` are visible right here on the parameter. An
-/// *inferred* mode is not: type.gradual/GC9 lets a private method omit it and
-/// have the compiler decide from the body, and that decision happens in the type
-/// checker. It records the spans it decided for, so this reads the answer rather
-/// than walking the body again — one implementation of GC9, not two that drift.
 /// Parameter positions declared `take`, `self` excluded and not counted.
 fn take_positions(params: &[rask_ast::decl::Param]) -> Vec<usize> {
     params
@@ -7943,14 +7946,33 @@ fn take_positions(params: &[rask_ast::decl::Param]) -> Vec<usize> {
         .collect()
 }
 
+/// Is this parameter `take`? Written, or for `self` inferred by the checker
+/// (GC9: a private method that gives its receiver away, #2737).
+fn param_is_take(f: &rask_ast::decl::FnDecl, p: &rask_ast::decl::Param, ctx: &MirContext) -> bool {
+    p.is_take || (p.name == "self" && ctx.take_self_fns.is_some_and(|set| set.contains(&f.id)))
+}
+
+/// True if this method writes through `self`.
+///
+/// `mutate self` and `take self` are visible right here on the parameter. An
+/// *inferred* mode is not: type.gradual/GC9 lets a private method omit it and
+/// have the compiler decide from the body, and that decision happens in the type
+/// checker. It records the spans it decided for, so this reads the answer rather
+/// than walking the body again — one implementation of GC9, not two that drift.
 fn method_mutates_self(f: &rask_ast::decl::FnDecl, ctx: &MirContext) -> bool {
     let Some(p) = f.params.first() else { return false };
-    if p.name != "self" {
-        return false;
-    }
-    // Written in the signature — no need to ask anyone.
-    if p.is_mutate || p.is_take {
+    p.name == "self" && (param_is_take(f, p, ctx) || param_is_mutate(f, p, ctx))
+}
+
+/// Is this parameter `mutate`? Written, or for `self` inferred by the checker
+/// (GC9). An inferred one is passed and bound exactly as a written one, so
+/// `self = Pt(...)` reaches the caller's value, not a local copy (#2969).
+fn param_is_mutate(f: &rask_ast::decl::FnDecl, p: &rask_ast::decl::Param, ctx: &MirContext) -> bool {
+    if p.is_mutate {
         return true;
+    }
+    if p.name != "self" || p.is_take {
+        return false;
     }
     match ctx.mutate_self_fns {
         Some(set) => set.contains(&f.id),
@@ -8155,6 +8177,16 @@ pub(crate) enum PointerChecks {
 /// PT3 keeps the root from changing size while the pointer is in use, and if
 /// it did anyway, the pointer is outside the root's storage now and the check
 /// says so.
+/// How a value bound out of a branch takes a `*hb` that ends the branch.
+#[derive(Debug, Clone)]
+pub(crate) enum TailRead {
+    /// `let`: a view of the payload where the block keeps it.
+    View,
+    /// `mut`, an assignment or a move: the payload taken out. Carries the
+    /// variable an assignment writes into, as `lower_moved_value` takes it.
+    Move(Option<String>),
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum PtrBlock {
     Vec { root: LocalId },
@@ -8212,7 +8244,7 @@ impl std::fmt::Display for LoweringError {
                      machine word, and would silently corrupt an f64, a string or \
                      a struct.\n         \
                      A type annotation on the binding usually settles it \
-                     (`const xs: Vec<i64> = …`).\n         \
+                     (`let xs: Vec<i64> = …`).\n         \
                      Gave up in: {where_}"
                 )
             }
@@ -8262,7 +8294,7 @@ mod tests {
             id: NodeId(106),
             kind: ExprKind::Call {
                 func: Box::new(ident_expr(func)),
-                args: args.into_iter().map(|expr| CallArg { name: None, mode: ArgMode::Default, expr }).collect(),
+                args: args.into_iter().map(|expr| CallArg { name: None, mode: ArgMode::Default, expr, name_span: rask_ast::Span::new(0, 0) }).collect(),
             },
             span: sp(),
         }
@@ -8298,7 +8330,7 @@ mod tests {
                 object: Box::new(obj),
                 method: method.to_string(),
                 type_args: None,
-                args: args.into_iter().map(|expr| CallArg { name: None, mode: ArgMode::Default, expr }).collect(),
+                args: args.into_iter().map(|expr| CallArg { name: None, mode: ArgMode::Default, expr, name_span: rask_ast::Span::new(0, 0) }).collect(), method_span: rask_ast::Span::new(0, 0)
             },
             span: sp(),
         }
@@ -9229,13 +9261,12 @@ mod tests {
         let empty_try_placement = HashMap::new();
         let empty_targets = HashMap::new();
         let empty_operator_targets = HashMap::new();
-        let empty_resource_types = std::collections::HashSet::new();
-        let empty_nominal = HashMap::new();
         let empty_type_defs = rask_check::TypeTable::default();
         let ctx = MirContext {
             // No checker in a hand-built lowering unit, so there's no GC9
             // decision to read. Stated, not defaulted.
             mutate_self_fns: None,
+            take_self_fns: None,
             struct_layouts: &[],
             enum_layouts: &enum_layouts,
             node_types: NodeMap::of(&node_types),
@@ -9287,8 +9318,6 @@ mod tests {
             type_params: &[],
             owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
-            resource_types: &empty_resource_types,
-            nominal_underlying: &empty_nominal,
             handle_releases: Default::default(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
             inferred_fn_ret: &EMPTY_INFERRED_RET,
@@ -9348,13 +9377,12 @@ mod tests {
         let empty_try_placement = HashMap::new();
         let empty_targets = HashMap::new();
         let empty_operator_targets = HashMap::new();
-        let empty_resource_types = std::collections::HashSet::new();
-        let empty_nominal = HashMap::new();
         let empty_type_defs = rask_check::TypeTable::default();
         let ctx = MirContext {
             // No checker in a hand-built lowering unit, so there's no GC9
             // decision to read. Stated, not defaulted.
             mutate_self_fns: None,
+            take_self_fns: None,
             struct_layouts: &[],
             enum_layouts: &enum_layouts,
             node_types: NodeMap::of(&node_types),
@@ -9406,8 +9434,6 @@ mod tests {
             type_params: &[],
             owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
-            resource_types: &empty_resource_types,
-            nominal_underlying: &empty_nominal,
             handle_releases: Default::default(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
             inferred_fn_ret: &EMPTY_INFERRED_RET,
@@ -9474,13 +9500,12 @@ mod tests {
         let empty_try_placement = HashMap::new();
         let empty_targets = HashMap::new();
         let empty_operator_targets = HashMap::new();
-        let empty_resource_types = std::collections::HashSet::new();
-        let empty_nominal = HashMap::new();
         let empty_type_defs = rask_check::TypeTable::default();
         let ctx = MirContext {
             // No checker in a hand-built lowering unit, so there's no GC9
             // decision to read. Stated, not defaulted.
             mutate_self_fns: None,
+            take_self_fns: None,
             struct_layouts: &[],
             enum_layouts: &enum_layouts,
             node_types: NodeMap::of(&node_types),
@@ -9532,8 +9557,6 @@ mod tests {
             type_params: &[],
             owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
-            resource_types: &empty_resource_types,
-            nominal_underlying: &empty_nominal,
             handle_releases: Default::default(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
             inferred_fn_ret: &EMPTY_INFERRED_RET,

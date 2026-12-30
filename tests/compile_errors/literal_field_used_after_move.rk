@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a struct literal's later field using a value an earlier field
+// already took.
+//
+// Spec: mem.ownership
+//
+// Fields run left to right and each one is stored as it runs, so in
+// `Two(v: v, n: eat(v))` the vector is in the new `Two` before `eat` sees
+// it. An early version of #2710's fix held plain fields back until the end,
+// and these four were accepted: the later field ran first and the earlier
+// one then read what it had changed or freed.
+//
+// One marker per rejection, on the line the compiler points at.
+
+struct Two {
+    v: Vec<i64>
+    n: i64
+}
+
+struct TwoV {
+    v: Vec<i64>
+    w: Vec<i64>
+}
+
+func eat(take v: Vec<i64>) -> i64 {
+    return v.len().to<i64>()!
+}
+
+func grow(mutate v: Vec<i64>) -> i64 {
+    v.push(99)
+    return 0
+}
+
+func taken_twice() {
+    let v = Vec.from([1, 2, 3])
+    // ERROR: use of moved value: `v` [E0800]
+    let t = Two(v: v, n: eat(v))
+    println("{t.v.len()} {t.n}")
+}
+
+func same_vector_in_two_fields() {
+    let a = Vec.from([4, 5])
+    // ERROR: use of moved value: `a` [E0800]
+    let u = TwoV(v: a, w: a)
+    println("{u.v.len()} {u.w.len()}")
+}
+
+func read_after_taken() {
+    let v = Vec.from([1, 2, 3])
+    // ERROR: use of moved value: `v` [E0800]
+    let t = Two(v: v, n: v.len().to<i64>()!)
+    println("{t.v.len()} {t.n}")
+}
+
+func changed_after_taken() {
+    mut w = Vec.from([1, 2, 3])
+    // ERROR: use of moved value: `w` [E0800]
+    let u = Two(v: w, n: grow(mutate w))
+    println("{u.v.len()} {u.n}")
+}
+
+func main() {
+    taken_twice()
+    same_vector_in_two_fields()
+    read_after_taken()
+    changed_after_taken()
+}

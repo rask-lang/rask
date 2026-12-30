@@ -405,6 +405,24 @@ impl<'a> InterfaceChecker<'a> {
             });
         }
 
+        // TR2: a box satisfies a bound on its own interface, or on one it
+        // extends, when every method that bound asks for has a vtable slot:
+        // a generic body's calls on it then go through the box. An `any
+        // Connection` reaches `read_message<C: Connection>` and an `R: Reader`
+        // (#2792). A generic interface's box is left to the check below.
+        if let Type::InterfaceObject { decl: Some(boxed), args, .. } = ty {
+            if args.is_empty() {
+                if let Some(bound) = self.types.interface_decl(interface) {
+                    if interface_has_no_type_args(interface)
+                        && extends_interface(self.types, *boxed, bound, &mut Vec::new())
+                        && every_method_has_slot(self.types, bound, &mut Vec::new())
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
         if let Some(members) = numeric_interface_members(base_interface) {
             if members(ty) {
                 return Ok(());
@@ -1372,26 +1390,6 @@ impl<'a> InterfaceChecker<'a> {
     }
 
     /// Get methods available on a type.
-    /// Whether an instance with these arguments meets `m`'s `where` clause.
-    /// The clause is in the block's names for the parameters (`extend
-    /// Boxy<U> where U: Equal`), or the declaration's for a derived method,
-    /// which has no block. Not yet known while an argument is still abstract.
-    fn meets_owner_bounds(&self, m: &MethodSig, base: rask_types::TypeId, args: &[rask_types::GenericArg]) -> bool {
-        if m.owner_bounds.is_empty() {
-            return true;
-        }
-        let names = self.types.header_names(&m.owner_patterns, &m.header_params, base, args);
-        m.owner_bounds.iter().all(|(param, bounds)| {
-            let Some(t) = names.get(param) else {
-                return true;
-            };
-            is_abstract_arg(t)
-                || bounds.iter().all(|b| {
-                    InterfaceChecker::new(self.types).check_satisfies(t, b, Span::new(0, 0)).is_ok()
-                })
-        })
-    }
-
     fn get_type_methods(&self, ty: &Type) -> Vec<MethodSig> {
         let id = match ty {
             Type::Named(id) => Some(*id),
@@ -1429,7 +1427,7 @@ impl<'a> InterfaceChecker<'a> {
             methods
                 .iter()
                 .filter(|m| !settled || self.types.header_fit(m, *base, args) == crate::checker::Fit::Yes)
-                .filter(|m| self.meets_owner_bounds(m, *base, args))
+                .filter(|m| self.types.meets_block_where(m, *base, args))
                 .map(|m| {
                     // The second of two blocks declaring `to_string` files it
                     // under a name of its own; the interface asks for the
@@ -1714,7 +1712,7 @@ pub(crate) fn is_self_placeholder(ty: &Type) -> bool {
 /// parameter, or a type built from one. `(T, T)` is as unknown as `T` until
 /// `T` is: a condition checked against it would refuse `Grow<(T, T)>` inside
 /// `Grow<T>`'s own derived `eq`.
-fn is_abstract_arg(ty: &Type) -> bool {
+pub(crate) fn is_abstract_arg(ty: &Type) -> bool {
     ty.contains(&is_abstract_leaf)
 }
 
@@ -1974,15 +1972,25 @@ pub fn interface_vtable_methods(types: &TypeTable) -> std::collections::HashMap<
         .collect()
 }
 
-/// The methods of each interface that are declared `take self`, super-interfaces
-/// included, keyed by the interface's symbol as `interface_vtable_methods` is.
-/// A call through `any Interface` to one of them consumes the box.
+/// The methods of each interface that consume a box, keyed by the interface's
+/// symbol as `interface_vtable_methods` is.
 pub fn interface_take_self_methods(
     types: &TypeTable,
 ) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
     types
         .interfaces()
-        .map(|(id, name)| (types.interface_symbol(name, Some(id)), take_self_methods_of(types, id, &mut Vec::new())))
+        .map(|(id, name)| (types.interface_symbol(name, Some(id)), box_consumers(types, id)))
+        .collect()
+}
+
+/// The `take self` methods of an interface, super-interfaces included, that an
+/// `any` of it can call (TR2/TR3): a call to one through the box consumes it.
+/// TR20 asks a `@resource` interface for at least one.
+pub fn box_consumers(types: &TypeTable, id: TypeId) -> std::collections::HashSet<String> {
+    let callable = object_compatible_methods_of(types, id);
+    take_self_methods_of(types, id, &mut Vec::new())
+        .into_iter()
+        .filter(|m| callable.contains(m))
         .collect()
 }
 
@@ -2039,6 +2047,52 @@ fn object_compatible_methods_of_seen(types: &TypeTable, id: TypeId, seen: &mut V
     names
 }
 
+/// `child` is `ancestor` or extends it, through any depth of parents.
+fn extends_interface(types: &TypeTable, child: TypeId, ancestor: TypeId, seen: &mut Vec<TypeId>) -> bool {
+    if child == ancestor {
+        return true;
+    }
+    if seen.contains(&child) {
+        return false;
+    }
+    seen.push(child);
+    let Some(TypeDef::Interface { super_interfaces, .. }) = types.get(child) else {
+        return false;
+    };
+    super_interfaces.iter().any(|parent| {
+        types
+            .parent_interface(child, parent)
+            .is_some_and(|pid| extends_interface(types, pid, ancestor, seen))
+    })
+}
+
+/// Every method of the interface, its parents' included, has a vtable slot
+/// (TR2): none names `Self` and none takes type parameters of its own.
+fn every_method_has_slot(types: &TypeTable, id: TypeId, seen: &mut Vec<TypeId>) -> bool {
+    if seen.contains(&id) {
+        return true;
+    }
+    seen.push(id);
+    let Some(def @ TypeDef::Interface { methods, super_interfaces, .. }) = types.get(id) else {
+        return false;
+    };
+    let slots = def.object_compatible_method_names();
+    methods.iter().all(|m| slots.contains(&m.name))
+        && super_interfaces.iter().all(|parent| {
+            types
+                .parent_interface(id, parent)
+                .is_some_and(|pid| every_method_has_slot(types, pid, seen))
+        })
+}
+
+/// The bound is written without arguments: `Reader`, not `Render<Html>`.
+fn interface_has_no_type_args(written: &TypeExpr) -> bool {
+    match written {
+        TypeExpr::Named { args, .. } | TypeExpr::Declared { args, .. } => args.is_empty(),
+        _ => true,
+    }
+}
+
 pub fn implements_interface(
     types: &TypeTable,
     ty: &Type,
@@ -2091,6 +2145,7 @@ mod tests {
             is_duck: false,
             by_shape: false,
             local: false,
+            resource: false,
         });
         let ring = types.register_type(TypeDef::Struct {
             name: "Ring".to_string(),

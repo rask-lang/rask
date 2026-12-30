@@ -217,7 +217,25 @@ pub(crate) fn run_check(
     path: &str,
     format: Format,
 ) -> Result<rask_compiler::CheckResult, usize> {
-    let config = compiler_config(rask_compiler::CfgConfig::from_host("debug", vec![]));
+    let (output, source_files) = check_with_sources(path);
+    display_pipeline_output(&output, &source_files, format);
+
+    if output.has_errors() {
+        let err_count = output.diagnostics.iter()
+            .filter(|d| matches!(d.severity, rask_diagnostics::Severity::Error))
+            .count();
+        return Err(err_count);
+    }
+
+    Ok(output.result.unwrap())
+}
+
+/// Check `path` and return the output with the sources its diagnostics point
+/// into, for a caller that decides itself how to show them.
+pub(crate) fn check_with_sources(
+    path: &str,
+) -> (rask_compiler::PipelineOutput<rask_compiler::CheckResult>, Vec<(std::path::PathBuf, String)>) {
+    let config = compiler_config(rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]));
     let output = rask_compiler::check_file(path, &config);
 
     let source_files: Vec<(std::path::PathBuf, String)> = if !output.source_files.is_empty() {
@@ -230,17 +248,7 @@ pub(crate) fn run_check(
             Err(_) => vec![],
         }
     };
-
-    display_pipeline_output(&output, &source_files, format);
-
-    if output.has_errors() {
-        let err_count = output.diagnostics.iter()
-            .filter(|d| matches!(d.severity, rask_diagnostics::Severity::Error))
-            .count();
-        return Err(err_count);
-    }
-
-    Ok(output.result.unwrap())
+    (output, source_files)
 }
 
 fn main() {
@@ -412,7 +420,6 @@ fn main() {
                 help::print_run_help();
                 return;
             }
-            let release = cmd_args.contains(&"--release");
             let verbose = cmd_args.contains(&"--verbose") || cmd_args.contains(&"-v");
             let link_libs = extract_repeated_flag(&cmd_args, "--link-lib");
             let link_objs = extract_repeated_flag(&cmd_args, "--link-obj");
@@ -431,18 +438,16 @@ fn main() {
             if interp {
                 let mut program_args: Vec<String> = vec![file.to_string()];
                 program_args.extend(prog_args.iter().map(|s| s.to_string()));
-                commands::codegen::cmd_run_interp(file, program_args, format);
-            } else if Path::new(file).is_dir() {
-                let profile = if release {
-                    "release".to_string()
-                } else if let Some(p) = extract_flag_value(&cmd_args, "--profile") {
-                    p
+                let profile = if Path::new(file).is_dir() {
+                    commands::build::resolve_profile(Path::new(file), &requested_profile(&cmd_args))
                 } else {
-                    "debug".to_string()
+                    single_file_profile(&cmd_args)
                 };
+                commands::codegen::cmd_run_interp(file, program_args, format, &profile);
+            } else if Path::new(file).is_dir() {
                 let target = extract_flag_value(&cmd_args, "--target");
                 let opts = commands::build::BuildOptions {
-                    profile,
+                    profile: requested_profile(&cmd_args),
                     verbose,
                     target,
                     no_cache: false,
@@ -453,7 +458,7 @@ fn main() {
                 commands::run::cmd_run_project(file, run_args, opts);
             } else {
                 let native_args: Vec<String> = prog_args.iter().map(|s| s.to_string()).collect();
-                commands::run::cmd_run_native(file, native_args, format, &link_opts, release);
+                commands::run::cmd_run_native(file, native_args, format, &link_opts, &single_file_profile(&cmd_args));
             }
         }
         "compile" => {
@@ -466,7 +471,7 @@ fn main() {
                 eprintln!("{}: {} {} {}", "Usage".yellow(), output::command("rask"), output::command("compile"), output::arg("<file.rk>"));
                 process::exit(1);
             }
-            let release = cmd_args.contains(&"--release");
+            let profile = single_file_profile(&cmd_args);
             let output_path = extract_flag_value(&cmd_args, "-o");
             let target = extract_flag_value(&cmd_args, "--target");
             let link_libs = extract_repeated_flag(&cmd_args, "--link-lib");
@@ -482,9 +487,9 @@ fn main() {
                 }
             };
             if dump_mir {
-                commands::codegen::cmd_dump_mir(file, format, release, target.as_deref());
+                commands::codegen::cmd_dump_mir(file, format, &profile, target.as_deref());
             } else {
-                commands::codegen::cmd_compile(file, output_path.as_deref(), format, false, &link_opts, release, target.as_deref());
+                commands::codegen::cmd_compile(file, output_path.as_deref(), format, false, &link_opts, &profile, target.as_deref());
             }
         }
         "test" => {
@@ -555,6 +560,15 @@ fn main() {
                 }
                 commands::codegen::cmd_test_dump_mir(file, filter.as_deref(), format, target.as_deref());
                 return;
+            }
+            // A sim run repeats each test under many seeds; which run's text
+            // would be written is no question worth an answer.
+            if sim && cmd_args.contains(&"--update") {
+                eprintln!(
+                    "{}: `--update` writes `expect_text` results from a plain `rask test` run — drop `--sim`",
+                    output::error_label(),
+                );
+                process::exit(1);
             }
             // Running needs a binary for this machine, so a target only means
             // something for the MIR dump.
@@ -652,17 +666,18 @@ fn main() {
                 return;
             }
             let target = if interp { commands::run::TestTarget::Interp } else { commands::run::TestTarget::Native };
+            let update = cmd_args.contains(&"--update");
             if p.is_dir() {
                 // A package directory → single project (all files share types).
                 // Anything else → folder of standalone files; run each
                 // independently so duplicate type names across files don't collide.
                 if rask_resolve::package::is_package_root(p) {
-                    commands::run::cmd_test_project(file, filter, format, target);
+                    commands::run::cmd_test_project(file, filter, format, target, update);
                 } else {
-                    commands::run::cmd_test_files(file, filter, format, target);
+                    commands::run::cmd_test_files(file, filter, format, target, update);
                 }
             } else {
-                commands::run::cmd_test_file(file, filter, format, target);
+                commands::run::cmd_test_file(file, filter, format, target, update);
             }
         }
         "benchmark" | "bench" => {
@@ -748,15 +763,8 @@ fn main() {
                 help::print_build_help();
                 return;
             }
-            let release = cmd_args.contains(&"--release");
             let verbose = cmd_args.contains(&"--verbose") || cmd_args.contains(&"-v");
-            let profile = if release {
-                "release".to_string()
-            } else if let Some(p) = extract_flag_value(&cmd_args, "--profile") {
-                p
-            } else {
-                "debug".to_string()
-            };
+            let profile = requested_profile(&cmd_args);
             let target = extract_flag_value(&cmd_args, "--target");
             let no_cache = cmd_args.contains(&"--no-cache");
             let force = cmd_args.contains(&"--force");
@@ -983,6 +991,50 @@ fn main() {
                 commands::tools::cmd_api(file, format, show_all);
             }
         }
+        "def" | "refs" | "outline" | "rename" => {
+            let cmd = cmd_args[1];
+            if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {
+                help::print_navigate_help(cmd);
+                return;
+            }
+            let path = extract_flag_value(&cmd_args, "--path");
+            let mut skip = false;
+            let mut rest: Vec<&str> = Vec::new();
+            for a in cmd_args.iter().skip(2) {
+                if skip {
+                    skip = false;
+                    continue;
+                }
+                if *a == "--path" {
+                    skip = true;
+                } else if !a.starts_with("--") {
+                    rest.push(a);
+                }
+            }
+            let want = if cmd == "rename" { 2 } else { 1 };
+            if rest.len() != want {
+                let usage = match cmd {
+                    "def" | "refs" => "SYMBOL [--path DIR] [--json]",
+                    "outline" => "FILE [--json]",
+                    _ => "SYMBOL NEW [--path DIR] [--write] [--keep-wire]",
+                };
+                eprintln!("{}: usage: rask {cmd} {usage}", output::error_label());
+                process::exit(1);
+            }
+            match cmd {
+                "def" => commands::navigate::cmd_def(rest[0], path.as_deref(), format),
+                "refs" => commands::navigate::cmd_refs(rest[0], path.as_deref(), format),
+                "outline" => commands::navigate::cmd_outline(rest[0], format),
+                _ => commands::navigate::cmd_rename(
+                    rest[0],
+                    rest[1],
+                    path.as_deref(),
+                    cmd_args.contains(&"--write"),
+                    cmd_args.contains(&"--keep-wire"),
+                    format,
+                ),
+            }
+        }
         "lint" => {
             if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {
                 help::print_lint_help();
@@ -1091,6 +1143,35 @@ fn extract_filter(args: &[&str]) -> Option<String> {
     } else {
         None
     }
+}
+
+/// The profile `--release` or `--profile <name>` asks for; `debug` without
+/// either.
+fn requested_profile(args: &[&str]) -> String {
+    let named = extract_flag_value(args, "--profile");
+    match (args.contains(&"--release"), named) {
+        (true, Some(name)) if name != "release" => {
+            eprintln!("{}: `--release` and `--profile {}` ask for different profiles; pass one", output::error_label(), name);
+            process::exit(1);
+        }
+        (true, _) => "release".to_string(),
+        (false, Some(name)) => name,
+        (false, None) => "debug".to_string(),
+    }
+}
+
+/// The profile for a single file. A file has no manifest to declare one, so
+/// only the built-ins exist (`struct.build/PR4`).
+fn single_file_profile(args: &[&str]) -> rask_ast::Profile {
+    let name = requested_profile(args);
+    rask_ast::Profile::resolve(&name, &[]).unwrap_or_else(|_| {
+        eprintln!(
+            "{}: no profile `{}` for a single file; a file has only `debug` and `release`",
+            output::error_label(), name
+        );
+        eprintln!("{}: a profile from `[profiles]` needs the package: pass its directory", "hint".cyan());
+        process::exit(1);
+    })
 }
 
 fn extract_flag_value(args: &[&str], flag: &str) -> Option<String> {

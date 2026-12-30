@@ -40,7 +40,6 @@ struct Program<'a> {
     copy: &'a CopyLayouts,
     /// Each function's declared parameter modes, by name.
     modes: HashMap<FuncId, Vec<ParamMode>>,
-    vtables: &'a crate::vtable_layout::VtableBodies,
     /// Which bodies a call through a function value may reach.
     targets: crate::closure_targets::ClosureTargets,
     reach: crate::closure_reach::ClosureReach,
@@ -78,7 +77,7 @@ pub fn insert_frees(
             writes.remove(&f.id);
         }
     }
-    let program = Program { fields, copy, modes, vtables, targets, reach, kept, writes };
+    let program = Program { fields, copy, modes, targets, reach, kept, writes };
     for func in fns.iter_mut() {
         if func.blocks.is_empty() {
             continue;
@@ -237,17 +236,6 @@ impl Frame<'_> {
             None => self.program.reach.may_hold(func, closure).into_iter().any(mutates),
         }
     }
-
-    /// Whether an interface call's argument `i` (not counting `self`) goes to
-    /// the method: when every body the slot can land in takes it.
-    fn interface_gives(&self, object: &LocalId, method: &str, i: usize) -> bool {
-        let Some(MirType::InterfaceObject { interface_name }) = self.ty_of.get(object) else { return true };
-        let Some(bodies) = self.program.vtables.bodies(interface_name, method) else { return true };
-        bodies.iter().any(|b| match b.and_then(|b| self.program.modes.get(&b)) {
-            Some(modes) if !modes.is_empty() => modes.get(i + 1) == Some(&ParamMode::Take),
-            _ => true,
-        })
-    }
 }
 
 /// Carry what each name maps to into every name copied from it (`dst = src`,
@@ -396,6 +384,38 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     let mut empty_side: HashSet<LocalId> = HashSet::new();
     // The filled side of such a join: its payload stays where it sits.
     let mut joins_as_field: HashSet<LocalId> = HashSet::new();
+    // A join of options where one path wraps a field and another an option
+    // of its own (`if k == 0 { h.tags } else if k == 1 { made() } else {
+    // none }`): its payload is the field on some paths only. A name read out
+    // of it is still a part of the struct, so handing it on empties the
+    // field where it holds it (#2639), but its events stay with the option,
+    // which holds a value of its own on the other paths.
+    let mut wraps_some: HashSet<LocalId> = HashSet::new();
+    // A payload read out of such an option: the field it is on the paths
+    // where the option wraps it (`MovedParts::may_hold`).
+    let mut field_where_wrapped: HashMap<LocalId, Part> = HashMap::new();
+    // The fields the options joined at `dst` wrap, when every option that
+    // wraps one at an offset wraps the same one.
+    let carry_into_join = |wrapped: &mut HashMap<(LocalId, u32), LocalId>,
+                           wraps_some: &mut HashSet<LocalId>,
+                           dst: LocalId,
+                           args: &[LocalId]| {
+        let mut at_offset: HashMap<u32, Option<LocalId>> = HashMap::new();
+        for ((w, at), v) in wrapped.iter() {
+            if args.contains(w) {
+                let e = at_offset.entry(*at).or_insert(Some(*v));
+                if *e != Some(*v) {
+                    *e = None;
+                }
+            }
+        }
+        for (at, v) in at_offset {
+            if let Some(v) = v {
+                wrapped.insert((dst, at), v);
+                wraps_some.insert(dst);
+            }
+        }
+    };
     // Not `o?.f`'s own result, which is filled on its other path.
     let filled_somewhere: HashSet<LocalId> = func
         .blocks
@@ -509,6 +529,17 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     // in one block may be taken in a later-numbered one. An offset from such
     // an address is into the same slot.
     let mut ref_of: HashMap<LocalId, LocalId> = HashMap::new();
+    // Names bound by address (`with c[i] as e`, `for mutate e in c`): their
+    // slot is the element's, so `&e` is an address into the array.
+    let placed: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::BindPlace { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .collect();
     loop {
         let before = ref_of.len();
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
@@ -528,6 +559,11 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             }
             let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
             let root = match rvalue {
+                // `reset(mutate e)` writes into the array the element sits in.
+                MirRValue::Ref(src) if placed.contains(src) => match ref_of.get(src) {
+                    Some(r) => *r,
+                    None => continue,
+                },
                 MirRValue::Ref(src) if frame.named(src) => *src,
                 // `let pb = &bo` binds a copy of the address: writes through
                 // `pb` land in `bo`'s slot all the same. Only into an
@@ -554,13 +590,17 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     }
 
     // `&s` itself, not an address inside it: a call writing through one
-    // writes the whole value.
+    // writes the whole value. `&e` of a name bound by address is inside the
+    // array it was bound from: the array holds what the call stores, so
+    // counting it `e`'s too released a replaced string element twice.
     let mut whole_ref: HashMap<LocalId, LocalId> = func
         .blocks
         .iter()
         .flat_map(|b| b.statements.iter())
         .filter_map(|s| match &s.kind {
-            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(src) } if frame.named(src) => Some((*dst, *src)),
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(src) } if frame.named(src) && !placed.contains(src) => {
+                Some((*dst, *src))
+            }
             _ => None,
         })
         .collect();
@@ -784,7 +824,22 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         for (at, v) in carried {
                             wrapped.insert((*dst, at), v);
                         }
+                        // A filled side that holds a value of its own on
+                        // some paths still does once joined: `if c { x }
+                        // else { none }` after the three-way `x`. Read as
+                        // the field where it sits, `r ?? []` never took the
+                        // vector out of `r`, and it was freed with `x` too.
+                        if wraps_some.contains(&src) {
+                            wraps_some.insert(*dst);
+                        }
+                    } else if frame.kind(dst) == Some(Kind::Moves) {
+                        let srcs: Vec<LocalId> = args.iter().filter_map(|(_, op)| uses::operand_local(op)).collect();
+                        carry_into_join(&mut wrapped, &mut wraps_some, *dst, &srcs);
                     }
+                }
+                MirStmtKind::Phi { dst, args } if frame.kind(dst) == Some(Kind::Moves) => {
+                    let srcs: Vec<LocalId> = args.iter().filter_map(|(_, op)| uses::operand_local(op)).collect();
+                    carry_into_join(&mut wrapped, &mut wraps_some, *dst, &srcs);
                 }
                 MirStmtKind::Phi { .. } => {}
                 // Lowering copied the value out with references of its own
@@ -818,6 +873,9 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                                     wrapped.iter().filter(|((w, _), _)| w == src).map(|((_, at), v)| (*at, *v)).collect();
                                 for (at, v) in carried {
                                     wrapped.insert((*dst, at), v);
+                                }
+                                if wraps_some.contains(src) {
+                                    wraps_some.insert(*dst);
                                 }
                             } else {
                                 ev.push(Event::Other(*dst));
@@ -873,7 +931,8 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                                 // temporary option, nothing read them again,
                                 // so the join took the field out of `o` and
                                 // `o` was never released (#2578).
-                                if let Some(&v) = wrapped.get(&(*base, *at)) {
+                                let wraps = wrapped.get(&(*base, *at)).copied();
+                                if let Some(v) = wraps.filter(|_| !wraps_some.contains(base)) {
                                     read_from.insert(*dst, (v, 0));
                                     if let Some(&p) = parts.get(&v) {
                                         parts.insert(*dst, p);
@@ -893,6 +952,9 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                                     }
                                 } else {
                                     parts.insert(*dst, Part { root: *base, offset: *at, size, by_address });
+                                    if let Some(&p) = wraps.and_then(|v| parts.get(&v)) {
+                                        field_where_wrapped.insert(*dst, p);
+                                    }
                                 }
                             }
                         }
@@ -982,7 +1044,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         ev.push(Event::Make(d));
                     }
                 }
-                MirStmtKind::InterfaceCall { dst, interface_object, method_name, args, takes_receiver, .. } => {
+                MirStmtKind::InterfaceCall { dst, interface_object, args, takes_receiver, taken, .. } => {
                     // A `take self` method released the value; the block is
                     // left, and nothing names it after the call.
                     if *takes_receiver && frame.tracked(interface_object) {
@@ -997,10 +1059,8 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             span,
                         ));
                     }
-                    for (i, arg) in args.iter().enumerate() {
-                        if frame.interface_gives(interface_object, method_name, i) {
-                            give(arg, &mut ev, &mut before);
-                        }
+                    for (arg, _) in args.iter().zip(taken).filter(|(_, t)| **t) {
+                        give(arg, &mut ev, &mut before);
                     }
                     if let Some(d) = dst.filter(|d| frame.named(d)) {
                         ev.push(Event::Make(d));
@@ -1026,6 +1086,27 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             ev.push(Event::Other(cell));
                         }
                     }
+                }
+                // `let c = o.i` whose variable lives in a slot because a
+                // closure points at it: the address-taken rewrite turned the
+                // binding into a zeroing of the slot and a store of the whole
+                // value. The slot is the variable, so it names the value the
+                // way the binding did, and a part stays a view of `o` until it
+                // is handed on (mem.ownership/O12). Given to the slot, the
+                // part left `o` at once, and `o.i` read empty (#2644).
+                MirStmtKind::Store { addr, offset: 0, value: MirOperand::Local(v), .. }
+                    if old[..si]
+                        .iter()
+                        .rev()
+                        .find(|s| !matches!(s.kind, MirStmtKind::UnwindArm { .. }))
+                        .is_some_and(|s| matches!(s.kind, MirStmtKind::ZeroAggregate { local } if local == *addr))
+                        && frame.named(addr)
+                        && frame.kind(addr) == Some(Kind::Moves)
+                        && frame.kind(v) == Some(Kind::Moves)
+                        && frame.ty_of.get(addr) == frame.ty_of.get(v) =>
+                {
+                    ev.push(Event::Alias { dst: *addr, src: *v });
+                    copies.push((*addr, *v));
                 }
                 // A write into an aggregate's slot changes those bytes only:
                 // a copy made by `x = y` is a slot of its own (`lower_assign`),
@@ -1223,6 +1304,26 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 lent_cells.sort_by_key(|l| l.0);
                 lent_cells.dedup();
                 ev.extend(lent_cells.into_iter().map(Event::WriteThrough));
+                // A closure reaching a name bound by address (`with c[i] as
+                // e`) writes into the array it names an element of, as
+                // `reset(mutate e)` does. Missed, the array's drop landed on
+                // a stale copy and freed the replaced box twice.
+                let mut into_arrays: Vec<LocalId> = reaches
+                    .iter()
+                    .filter(|(c, _)| uses::stmt_reads(stmt, **c))
+                    .flat_map(|(_, cs)| cs.iter())
+                    .filter(|c| placed.contains(c))
+                    .filter_map(|c| ref_of.get(c).copied())
+                    .filter(|r| frame.tracked(r))
+                    .collect();
+                into_arrays.sort_by_key(|l| l.0);
+                into_arrays.dedup();
+                for root in into_arrays {
+                    ev.push(Event::Rewrite(root));
+                    if frame.by_address(&root) {
+                        ev.push(Event::WriteThrough(root));
+                    }
+                }
             }
             for s in before {
                 stmts.push(s);
@@ -1269,6 +1370,19 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     for (dst, src) in &copies {
         sources.entry(*dst).or_default().push(*src);
     }
+    // A phi is a join like a name written on several paths. Not a part, a
+    // join that holds `h.tags` on one path and a value of its own on another
+    // was handed on whole, with all of `h` (#2639).
+    let mut phi_dsts: HashSet<LocalId> = HashSet::new();
+    for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+        let MirStmtKind::Phi { dst, args } = &stmt.kind else { continue };
+        if frame.kind(dst) != Some(Kind::Moves) {
+            continue;
+        }
+        phi_dsts.insert(*dst);
+        let srcs = sources.entry(*dst).or_default();
+        srcs.extend(args.iter().filter_map(|(_, op)| uses::operand_local(op)));
+    }
     let mut conflicted: HashSet<LocalId> = HashSet::new();
     let mut plain: HashSet<LocalId> = HashSet::new();
     let mut forced = false;
@@ -1314,10 +1428,65 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             break;
         }
     }
+    // Every field a name may hold on some path: its own field read, the
+    // field an option it was read out of wraps, and what each name copied or
+    // joined into it may hold (`x?` bound as `t`, `x ?? []`, `x ?? h.tags`).
+    let mut may_hold: HashMap<LocalId, Vec<Part>> = HashMap::new();
+    for (n, p) in parts.iter().chain(field_where_wrapped.iter()) {
+        let held = may_hold.entry(*n).or_default();
+        if !held.iter().any(|q| q.same_slot(p)) {
+            held.push(*p);
+        }
+    }
+    loop {
+        let mut grew = false;
+        for (dst, srcs) in &sources {
+            let new: Vec<Part> = srcs.iter().filter_map(|s| may_hold.get(s)).flatten().copied().collect();
+            let held = may_hold.entry(*dst).or_default();
+            for p in new {
+                if !held.iter().any(|q| q.same_slot(&p)) {
+                    held.push(p);
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    // Names whose value reaches a join that may hold two different fields
+    // (`let y = x ?? g.tags`, `x` wrapping `h.tags`): which one such a join
+    // holds on a path no flag says, so a payload headed there can't keep
+    // holding its field in place (`ownership`'s `Remake`). A payload's own
+    // slot in its option is not a field of a struct.
+    let mut into_two_fields: BTreeSet<LocalId> = may_hold
+        .iter()
+        .filter(|(_, ps)| {
+            let fields: BTreeSet<(LocalId, u32)> = ps
+                .iter()
+                .map(|p| slot_of(&read_from, p.root, p.offset))
+                .filter(|(root, _)| !matches!(frame.ty_of.get(root), Some(MirType::Option(_) | MirType::Result { .. })))
+                .collect();
+            fields.len() > 1
+        })
+        .map(|(n, _)| *n)
+        .collect();
+    loop {
+        let before = into_two_fields.len();
+        for (dst, srcs) in &sources {
+            if into_two_fields.contains(dst) {
+                into_two_fields.extend(srcs.iter().copied());
+            }
+        }
+        if into_two_fields.len() == before {
+            break;
+        }
+    }
     // A rewrite splits a part from its struct only where the part has bytes
     // of its own: a copy, or a field loaded out. A field read by address is
     // the struct's own bytes, so writing through it writes the struct.
-    let copy_dsts: HashSet<LocalId> = copies.iter().map(|(dst, _)| *dst).collect();
+    // A join has bytes of its own, like a copy.
+    let copy_dsts: HashSet<LocalId> = copies.iter().map(|(dst, _)| *dst).chain(phi_dsts.iter().copied()).collect();
     for ev in all_events.iter_mut().flatten() {
         ev.retain(|e| match e {
             Event::Rewrite(n) => parts.get(n).is_some_and(|p| copy_dsts.contains(n) || !p.by_address),
@@ -1338,12 +1507,31 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         // A held capture is the outer frame's to release on a panic, as a
         // `mutate` parameter's slot is the caller's.
         caller_slots: slots.iter().chain(held_captures.iter()).chain(held_aggregates.iter()).copied().collect(),
-        moved_parts: parts
+        moved_parts: ownership::MovedParts {
+            into_two_fields,
+            may_hold: may_hold
+                .iter()
+                .map(|(n, ps)| (*n, ps.iter().map(|p| slot_of(&read_from, p.root, p.offset)).collect()))
+                .collect(),
+            slots: parts
             .iter()
             .map(|(n, p)| {
                 let (root, offset) = slot_of(&read_from, p.root, p.offset);
                 (*n, (root, offset, copy_dsts.contains(n) || !p.by_address))
             })
+            .collect(),
+        },
+        by_reference: func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::ClosureCreate { captures, .. } | MirStmtKind::EnsureHookRegister { captures, .. } => Some(captures),
+                _ => None,
+            })
+            .flatten()
+            .filter(|c| c.by_ref)
+            .map(|c| c.local_id)
             .collect(),
     };
     let mut def_count: HashMap<LocalId, usize> = HashMap::new();
@@ -1512,12 +1700,41 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             // reads of the join's payload are reads of `h.tags` where it
             // sits, so taking the field into the option here as well moved
             // it twice and freed it twice.
+            // A copy of such a join is one too: `let r = if n > 5 { made() }
+            // else { x }` copies `x` on its way into the second join, and
+            // taking the field into that copy gave all of `h` away on the
+            // path where `x` was none, so nothing freed `h`.
             let joined_with_none = |p: &LocalId| {
-                joins_as_field.contains(p)
-                    || func.blocks.iter().flat_map(|b| &b.statements).any(|s| {
-                        matches!(&s.kind, MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) }
-                            if dst == p && empty_side.contains(v))
-                    })
+                let mut seen: HashSet<LocalId> = HashSet::new();
+                let mut at = *p;
+                while seen.insert(at) {
+                    if joins_as_field.contains(&at) {
+                        return true;
+                    }
+                    let mut src = None;
+                    for s in func.blocks.iter().flat_map(|b| &b.statements) {
+                        match &s.kind {
+                            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } if *dst == at => {
+                                if empty_side.contains(v) {
+                                    return true;
+                                }
+                                src = Some(*v);
+                            }
+                            // The join itself.
+                            MirStmtKind::Phi { dst, args } if *dst == at => {
+                                if args.iter().any(|(_, op)| uses::operand_local(op).is_some_and(|a| empty_side.contains(&a))) {
+                                    return true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    match src {
+                        Some(v) => at = v,
+                        None => return false,
+                    }
+                }
+                false
             };
             for p in into.into_iter().filter(|p| parts.contains_key(p) && !joined_with_none(p)) {
                 let part = parts[&p];
@@ -1567,8 +1784,14 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
 
     // A field handed on leaves its slot empty, so the struct's drop skips it.
     let mut clears: Vec<(usize, usize, Vec<MirStmt>)> = taken;
-    for (bi, si, name, holders, guard) in &plan.moved_out {
-        let Some(&Part { root, offset, size, by_address }) = parts.get(name) else { continue };
+    for ownership::MovedOut { block: bi, at: si, name, holders, guard, unless, field } in &plan.moved_out {
+        // Emptied where the name holds the field rather than a value of its
+        // own (`part_or_own`): the field where it sits in the struct.
+        let slot = match field {
+            Some(at) => may_hold.get(name).into_iter().flatten().find(|p| slot_of(&read_from, p.root, p.offset) == *at),
+            None => parts.get(name),
+        };
+        let Some(&Part { root, offset, size, by_address }) = slot else { continue };
         let (root, offset) = slot_of(&read_from, root, offset);
         let mut copies: Vec<LocalId> =
             holders.iter().copied().filter(|h| frame.ty_of.get(h) == frame.ty_of.get(&root)).collect();
@@ -1584,6 +1807,35 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         // ahead of the statement, like any other part's: ahead of the struct's
         // release too, where a scope's end splits the field off.
         let at = if by_address && !copy_dsts.contains(name) && *si < len { si + 1 } else { *si };
+        // A name that is itself an option wrapping the field holds it only
+        // where it is `some`: on its `none` path no flag is set either, and
+        // emptying the field there left it to nobody (`v.push(x)` after `let
+        // x = if k == 0 { h.tags } else if k == 1 { made() } else { none }`).
+        let empty = match frame.ty_of.get(name) {
+            Some(MirType::Option(_)) if field.is_some() && !empty.is_empty() => {
+                let next = func.locals.iter().map(|l| l.id.0).max().map_or(0, |m| m + 1);
+                let (tag, some) = (LocalId(next), LocalId(next + 1));
+                func.locals.push(crate::MirLocal { id: tag, name: None, ty: MirType::U8, is_param: false });
+                func.locals.push(crate::MirLocal { id: some, name: None, ty: MirType::Bool, is_param: false });
+                vec![
+                    MirStmt::dummy(MirStmtKind::Assign {
+                        dst: tag,
+                        rvalue: MirRValue::EnumTag { value: MirOperand::Local(*name) },
+                    }),
+                    MirStmt::dummy(MirStmtKind::Assign {
+                        dst: some,
+                        rvalue: MirRValue::BinaryOp {
+                            op: crate::BinOp::Eq,
+                            left: MirOperand::Local(tag),
+                            right: MirOperand::Constant(crate::MirConst::Int(0)),
+                        },
+                    }),
+                    MirStmt::dummy(MirStmtKind::Guarded { flag: some, body: empty }),
+                ]
+            }
+            _ => empty,
+        };
+        let empty = guards.wrap_unless(func, unless, empty);
         clears.push((*bi, at, guards.wrap(*guard, empty)));
     }
 

@@ -83,3 +83,80 @@ test "a condition on the type parameter answers per instance" {
     assert kind(Pt(x: 1)) == "struct"
     assert kind(5) == "other"
 }
+
+// The kept branch can be what gives a local its type: `Vec.new()` learns its
+// element type only from the `push`. The rest of the program fails to check
+// without that branch, so the bodies that failed are cut down to their
+// conditions and the calls run on that (#2766).
+comptime func limit() -> i64 {
+    return 5
+}
+
+comptime func roomy() -> bool {
+    return limit() < 8
+}
+
+func typed_by_kept() -> usize {
+    mut v = Vec.new()
+    comptime if roomy() {
+        v.push(1)
+    } else {
+        let s: string = 1
+    }
+    return v.len()
+}
+
+struct Bag {
+    n: i64
+}
+
+extend Bag {
+    func fill(self) -> usize {
+        mut v = Vec.new()
+        comptime if small() {
+            v.push(self.n)
+            v.push(self.n)
+        } else {
+            let s: string = 1
+        }
+        return v.len()
+    }
+}
+
+test "the kept branch can decide a local's type" {
+    assert typed_by_kept() == 1
+    assert Bag(n: 2).fill() == 2
+    mut w = Vec.new()
+    comptime if small() {
+        w.push("a")
+    } else {
+        let s: i64 = "no"
+    }
+    assert w.len() == 1
+}
+
+func set_by_branch() -> i64 {
+    mut r = 0
+    comptime if small() {
+        r = 1
+    } else {
+        r = 2
+    }
+    return r
+}
+
+// Runs `set_by_branch`, whose own `comptime if` has to settle first: run
+// before that, it would take neither branch and return 0.
+comptime func still_zero() -> bool {
+    return set_by_branch() == 0
+}
+
+test "a condition runs a function only once its comptime ifs are settled" {
+    mut got = 0
+    comptime if still_zero() {
+        got = -1
+    } else {
+        got = set_by_branch()
+    }
+    assert got == 1
+}

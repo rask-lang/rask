@@ -32,6 +32,9 @@ pub struct Inferred {
     pub runtime_only: HashSet<FuncName>,
     pub param_needs: ParamNeeds,
     pub calls: crate::CallGraph,
+    /// Calls whose callee, or a function handed to it by name, can block
+    /// (`crate::EffectReport::pausing_calls`).
+    pub pausing_calls: HashSet<rask_ast::NodeId>,
 }
 
 /// Effects, plus the functions that can only ever run with a runtime installed.
@@ -50,7 +53,13 @@ pub fn infer_with_reach(
     let mut pass = InferPass::new(targets, c_macros);
     pass.run(program, stdlib);
     let runtime_only = pass.runtime_only();
-    Inferred { effects: pass.effects, runtime_only, param_needs: pass.param_needs, calls: pass.call_graph }
+    let pausing_calls = pass
+        .call_sites
+        .iter()
+        .filter(|(_, callee)| pass.effects.get(callee).is_some_and(|e| e.can_block()))
+        .map(|(call, _)| *call)
+        .collect();
+    Inferred { effects: pass.effects, runtime_only, param_needs: pass.param_needs, calls: pass.call_graph, pausing_calls }
 }
 
 /// Type parameters a body names as declared.
@@ -61,7 +70,7 @@ fn same_names(params: &[rask_ast::decl::TypeParam]) -> HashMap<String, String> {
 /// The type's parameters as an `extend` header names them, by position: the
 /// body of `extend Holder<U>` says `U` for what calls bind as `Holder`'s `T`.
 fn extend_params(target: &rask_ast::ty::TypeExpr, decls: &[Decl]) -> HashMap<String, String> {
-    let rask_ast::ty::TypeExpr::Named { path, args } = target else { return HashMap::new() };
+    let rask_ast::ty::TypeExpr::Named { path, args, .. } = target else { return HashMap::new() };
     let Some(name) = path.last() else { return HashMap::new() };
     let declared = decls.iter().find_map(|d| match &d.kind {
         DeclKind::Struct(s) if s.name == *name => Some(&s.type_params),
@@ -72,7 +81,7 @@ fn extend_params(target: &rask_ast::ty::TypeExpr, decls: &[Decl]) -> HashMap<Str
     args.iter()
         .zip(declared)
         .filter_map(|(arg, p)| match arg {
-            rask_ast::ty::TypeExpr::Named { path, args } if path.len() == 1 && args.is_empty() => {
+            rask_ast::ty::TypeExpr::Named { path, args, .. } if path.len() == 1 && args.is_empty() => {
                 Some((path[0].clone(), p.name.clone()))
             }
             _ => None,
@@ -99,6 +108,10 @@ struct Cx<'a> {
     imports: &'a sources::ImportedNames,
     /// Joins of tasks that borrow their frame (`crate::borrowing_joins`).
     borrowing_joins: &'a HashSet<rask_ast::NodeId>,
+    /// Each call and the function it reaches, where that is known: the
+    /// checker's method target, or a free call's name. A call through a
+    /// value, or a method call the checker didn't resolve, names none.
+    sites: &'a std::cell::RefCell<Vec<(rask_ast::NodeId, FuncName)>>,
 }
 
 struct InferPass<'t> {
@@ -113,6 +126,8 @@ struct InferPass<'t> {
     effects: EffectMap,
     /// Call graph: caller → callees.
     call_graph: HashMap<FuncName, HashSet<FuncName>>,
+    /// Every call whose callee is known, by call node.
+    call_sites: Vec<(rask_ast::NodeId, FuncName)>,
     /// CC2: the runtimes each function's own task blocks need and it doesn't
     /// install.
     direct_needs_runtime: HashMap<FuncName, Runtimes>,
@@ -149,6 +164,7 @@ impl<'t> InferPass<'t> {
             imports: sources::ImportedNames::default(),
             effects: HashMap::new(),
             call_graph: HashMap::new(),
+            call_sites: Vec::new(),
             direct_needs_runtime: HashMap::new(),
             unguarded_callees: HashMap::new(),
             unguarded_pool_callees: HashMap::new(),
@@ -281,8 +297,10 @@ impl<'t> InferPass<'t> {
             .filter(|w| matches!(w.spawn.kind, ExprKind::Spawn { target: SpawnTarget::Pool, .. }))
             .flat_map(|w| std::iter::once(w.join_call.id).chain(w.cancels.iter().map(|c| c.id)))
             .collect();
-        let cx = Cx { targets: self.targets, imports: &self.imports, borrowing_joins: &borrowing_joins };
+        let sites = std::cell::RefCell::new(std::mem::take(&mut self.call_sites));
+        let cx = Cx { targets: self.targets, imports: &self.imports, borrowing_joins: &borrowing_joins, sites: &sites };
         classify_body(body, &mut direct, &mut callees, &cx);
+        self.call_sites = sites.into_inner();
 
         self.effects.insert(qname.to_string(), direct);
 
@@ -400,19 +418,26 @@ impl<'t> InferPass<'t> {
         // the declaration, or `Room.broadcast` looks like nothing calls it and
         // becomes an entry point — which is the bug this whole walk exists to
         // avoid.
-        let resolve = |name: &str| -> Vec<&str> {
-            let suffix = format!(".{}", name);
-            self.effects
-                .keys()
-                .filter(|k| k.as_str() == name || k.ends_with(&suffix))
-                .map(|k| k.as_str())
-                .collect()
-        };
+        //
+        // So a name finds every function whose full name is it, or ends in
+        // `.` and it. Indexed once by every such tail: scanning every function
+        // per lookup made this walk grow with the square of the program, and
+        // with the stdlib in every program that was a tenth of `rask check`
+        // on a three-line file (#2828).
+        let mut by_tail: HashMap<&str, Vec<&str>> = HashMap::new();
+        for k in self.effects.keys() {
+            let k = k.as_str();
+            by_tail.entry(k).or_default().push(k);
+            for (dot, _) in k.match_indices('.') {
+                by_tail.entry(&k[dot + 1..]).or_default().push(k);
+            }
+        }
+        let resolve = |name: &str| -> &[&str] { by_tail.get(name).map_or(&[], Vec::as_slice) };
 
         let mut called: HashSet<&str> = HashSet::new();
         for callees in self.plain_callees.values().chain(self.guarded_callees.values()) {
             for c in callees {
-                called.extend(resolve(c));
+                called.extend(resolve(c).iter().copied());
             }
         }
 
@@ -425,7 +450,7 @@ impl<'t> InferPass<'t> {
                 }
                 if let Some(callees) = edges.get(&f) {
                     for c in callees {
-                        for target in resolve(c) {
+                        for &target in resolve(c) {
                             work.push(target.to_string());
                         }
                     }
@@ -445,7 +470,7 @@ impl<'t> InferPass<'t> {
             .guarded_callees
             .values()
             .flat_map(|cs| cs.iter())
-            .flat_map(|c| resolve(c))
+            .flat_map(|c| resolve(c).iter().copied())
             .collect();
         let under_runtime = reach(guarded_seeds, &all_edges);
 
@@ -473,7 +498,7 @@ impl<'t> InferPass<'t> {
                 // `@ambient`: reads ambient state (the clock, randomness) but
                 // never waits, which is a protocol engine's whole shape.
                 let says = |name: &str| e.attrs.iter().any(|a| a.is(name));
-                let effects = if let Some(body) = self.c_macros.get(&e.name) {
+                let effects = if let Some(body) = self.c_macros.get(&decl.id) {
                     if !body.calls.is_empty() {
                         self.call_graph.entry(e.name.clone()).or_default().extend(body.calls.iter().cloned());
                     }
@@ -583,6 +608,17 @@ fn classify_stmt(stmt: &Stmt, effects: &mut Effects, callees: &mut HashSet<Strin
     }
 }
 
+/// `apply(audit, k)`: a function handed to a call by name runs during that
+/// call as far as anyone reading it can tell, so the call can pause if the
+/// function can.
+fn record_handed_functions(call: rask_ast::NodeId, args: &[rask_ast::expr::CallArg], t: &Cx) {
+    for arg in args {
+        if let Some(name) = crate::function_ref(&arg.expr, t.targets, t.imports) {
+            t.sites.borrow_mut().push((call, name));
+        }
+    }
+}
+
 fn classify_expr(expr: &Expr, effects: &mut Effects, callees: &mut HashSet<String>, t: &Cx) {
     if let Some(name) = crate::function_ref(expr, t.targets, t.imports) {
         callees.insert(name);
@@ -590,8 +626,10 @@ fn classify_expr(expr: &Expr, effects: &mut Effects, callees: &mut HashSet<Strin
     match &expr.kind {
         ExprKind::Call { func, args } => {
             if let Some(name) = crate::free_callee(expr.id, func, t.targets, t.imports) {
+                t.sites.borrow_mut().push((expr.id, name.clone()));
                 callees.insert(name);
             }
+            record_handed_functions(expr.id, args, t);
             classify_expr(func, effects, callees, t);
             for arg in args {
                 classify_expr(&arg.expr, effects, callees, t);
@@ -602,6 +640,10 @@ fn classify_expr(expr: &Expr, effects: &mut Effects, callees: &mut HashSet<Strin
             let effect = t.targets.methods.get(&expr.id).map(|target| target.effect).unwrap_or_default();
             effects.union(sources::size_effects(effect));
             if !t.borrowing_joins.contains(&expr.id) {
+                if let Some(name) = crate::resolved_method(expr.id, t.targets) {
+                    t.sites.borrow_mut().push((expr.id, name));
+                }
+                record_handed_functions(expr.id, args, t);
                 for name in crate::method_callees(expr.id, object, method, t.targets, t.imports) {
                     callees.insert(name);
                 }
@@ -1105,7 +1147,7 @@ mod tests {
     /// Inference over `decls` as the program, with the real stdlib beside it,
     /// the way the compiler runs it.
     fn infer_std(decls: &[Decl], targets: &CallTargets) -> EffectMap {
-        let stdlib = rask_stdlib::StubRegistry::typecheck_decls();
+        let stdlib = rask_stdlib::StubRegistry::typecheck_decls(&rask_stdlib::Reach::everything());
         infer_with_reach(decls, &stdlib, targets, &Default::default()).effects
     }
 
@@ -1127,7 +1169,7 @@ mod tests {
                 args: args.into_iter().map(|e| CallArg {
                     name: None,
                     mode: ArgMode::Default,
-                    expr: e,
+                    expr: e, name_span: rask_ast::Span::new(0, 0)
                 }).collect(),
             },
             span: sp(),
@@ -1141,7 +1183,7 @@ mod tests {
                 object: Box::new(ident(obj)),
                 method: method.into(),
                 type_args: None,
-                args: vec![],
+                args: vec![], method_span: rask_ast::Span::new(0, 0)
             },
             span: sp(),
         }
@@ -1157,7 +1199,7 @@ mod tests {
                     kind: ExprKind::Field {
                         object: Box::new(ident(obj)),
                         field: field.into(),
-                        reflected: false, type_args: Vec::new(),
+                        reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0)
                     },
                     span: sp(),
                 }),

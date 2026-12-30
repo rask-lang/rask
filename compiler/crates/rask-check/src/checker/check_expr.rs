@@ -596,7 +596,7 @@ impl TypeChecker {
         // where the fat pointer goes, and the first call through it read a
         // vtable out of the struct.
         for (node, slot, value, package) in std::mem::take(&mut self.pending_interface_coercions) {
-            self.note_interface_coercion_node(node, false, &slot, &value, package);
+            self.note_interface_coercion_node(node, false, &slot, &value, package, true);
         }
         let pending = std::mem::take(&mut self.pending_interface_elem_coercions);
         for (node, is_any_cast, recv_ty, arg_ty, package) in pending {
@@ -604,7 +604,7 @@ impl TypeChecker {
             for elem in Self::interface_object_type_args(&self.ctx.apply(&recv_ty)) {
                 let Type::InterfaceObject { ref interface_name, decl, ref args } = elem else { continue };
                 if crate::interfaces::implements_interface_object(&self.types, &applied, interface_name, decl, &args) {
-                    self.note_interface_coercion_node(node, is_any_cast, &elem, &arg_ty, package.clone());
+                    self.note_interface_coercion_node(node, is_any_cast, &elem, &arg_ty, package.clone(), true);
                 }
             }
         }
@@ -612,7 +612,7 @@ impl TypeChecker {
 
     pub(super) fn note_interface_coercion(&mut self, expr: &Expr, expected: &Type, found: &Type) {
         let package = self.boxing_package(expr.span);
-        self.note_interface_coercion_node(expr.id, Self::is_any_cast(expr), expected, found, package)
+        self.note_interface_coercion_node(expr.id, Self::is_any_cast(expr), expected, found, package, false)
     }
 
     /// The package whose code boxes a value at `span`, when the build has a
@@ -628,6 +628,7 @@ impl TypeChecker {
         expected: &Type,
         found: &Type,
         package: Option<String>,
+        settled: bool,
     ) {
         // `let b: (any Shape)? = Sq { … }` boxes the value, then wraps the box.
         // Only the box is a coercion; the wrap is the ordinary one any `T?`
@@ -638,7 +639,7 @@ impl TypeChecker {
         let expected = self.ctx.apply(expected);
         if let Some(inner) = expected.as_option() {
             if self.ctx.apply(found).as_option().is_none() {
-                self.note_interface_coercion_node(node, is_any_cast, inner, found, package);
+                self.note_interface_coercion_node(node, is_any_cast, inner, found, package, settled);
             }
             return;
         }
@@ -666,14 +667,23 @@ impl TypeChecker {
         //
         // A value that doesn't implement the interface is either the other branch or
         // a type error reported elsewhere; boxing it is wrong either way (#764).
-        // Anything still unresolved keeps the old behaviour — `implements_interface`
-        // can't answer for a variable, and refusing on "don't know" would drop
-        // boxes the checker had accepted.
+        // A value whose type isn't known yet is asked again once solving has
+        // settled it: in the stdlib `return HttpError.Tls(e)` is still a
+        // variable at the `return`, and a function returning
+        // `(any Connection) or HttpError` boxed the error as a connection
+        // ("vtable method HttpError.set_timeout"). Still unknown after
+        // solving, it keeps the box: `implements_interface` can't answer for
+        // a variable, and refusing on "don't know" would drop boxes the
+        // checker had accepted.
         let resolved = self.ctx.apply(found);
         let undecided = matches!(
             resolved,
             Type::Var(_) | Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. }
         );
+        if undecided && !settled {
+            self.pending_interface_coercions.push((node, expected.clone(), found.clone(), package));
+            return;
+        }
         if !undecided
             && !crate::interfaces::implements_interface_object(&self.types, &resolved, interface_name, *decl, &args)
         {
@@ -708,7 +718,10 @@ impl TypeChecker {
             };
             let Some(target) = decl.or_else(|| interface_id(interface_name)) else { return false };
             return bounds.iter().any(|b| {
-                let Some(id) = b.name().and_then(|n| interface_id(&n)) else { return false };
+                // `interface_decl`, not the bound's name: `io.Reader` joins to
+                // a name no type is filed under, and a bound written through
+                // its module never boxed.
+                let Some(id) = self.types.interface_decl(b) else { return false };
                 let same_args = b.args().len() == args.len()
                     && b.args().iter().zip(args).all(|(w, a)| {
                         super::parse_type::resolve_type_expr(w, &self.types).is_ok_and(|t| &t == a)
@@ -995,7 +1008,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_method_call_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::MethodCall { object, method, args, type_args } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::MethodCall { object, method, args, type_args, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let ty = self
                 .check_method_call(expr.id, object, method, args, type_args.as_deref(), expr.span);
@@ -1790,7 +1803,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_struct_lit_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, reflected } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, reflected, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         // `T(comptime for f in reflect.fields<T>() { (f.name): v })`: the
         // fields the loops write are known once template expansion unrolls
         // them, and the recheck after it checks the literal in full. Until
@@ -2319,7 +2332,7 @@ impl TypeChecker {
                     if let Some(return_ty) = &self.current_return_type {
                         let resolved_ret = self.ctx.apply(return_ty);
                         if self.accumulate_errors {
-                            self.inferred_errors.push(*err.clone());
+                            self.inferred_errors.push((*err.clone(), expr.span));
                         } else if let Type::Result { err: ret_err, .. } = &resolved_ret {
                             let (err, ret_err) = (err.clone(), ret_err.clone());
                             self.propagate_try_error(expr.id, &err, &ret_err, expr.span);
@@ -2370,7 +2383,7 @@ impl TypeChecker {
                                 };
                                 let _ = self.unify(&inner_ty, &result_ty, expr.span);
                                 if self.accumulate_errors {
-                                    self.inferred_errors.push(err_ty);
+                                    self.inferred_errors.push((err_ty, expr.span));
                                 } else {
                                     let ret_err = ret_err.clone();
                                     self.propagate_try_error(expr.id, &err_ty, &ret_err, expr.span);
@@ -2388,7 +2401,7 @@ impl TypeChecker {
                                 };
                                 let _ = self.unify(&inner_ty, &inner_result, expr.span);
                                 if self.accumulate_errors {
-                                    self.inferred_errors.push(err_ty.clone());
+                                    self.inferred_errors.push((err_ty.clone(), expr.span));
                                 }
                                 let ret_ok = self.ctx.fresh_var();
                                 let ret_result = Type::Result {
@@ -3244,21 +3257,11 @@ impl TypeChecker {
                     ExprKind::MethodCall { method, .. }
                         if matches!(method.as_str(), "read" | "write" | "staged")
                 );
-                let unwraps = |name: &str| {
-                    !names_a_lock && name == "Shared"
-                };
-                let inner_of = |args: &[GenericArg]| match args.first() {
-                    Some(GenericArg::Type(inner)) => Some((**inner).clone()),
-                    _ => None,
-                };
-                let unwrapped = match &source_ty {
-                    Type::Generic { base, args } if !args.is_empty() => {
-                        let base_name = self.types.type_name(*base);
-                        unwraps(&base_name).then(|| inner_of(args)).flatten()
-                    }
-                    Type::UnresolvedGeneric { name, args } if !args.is_empty() => {
-                        unwraps(name).then(|| inner_of(args)).flatten()
-                    }
+                let unwrapped = match self.types.shared_args(&source_ty) {
+                    Some(args) if !names_a_lock => match args.first() {
+                        Some(GenericArg::Type(inner)) => Some((**inner).clone()),
+                        _ => None,
+                    },
                     _ => None,
                 };
                 let is_box = unwrapped.is_some();
@@ -3297,6 +3300,16 @@ impl TypeChecker {
                             span: binding.source.span,
                         });
                     }
+                    // ST1: the working copy is a clone taken at entry. A
+                    // payload that can't be cloned (a rack, a file, a
+                    // resource) would be shared by the copy, and the commit
+                    // frees the original under it.
+                    self.pending_staged.push(super::PendingStaged {
+                        name: Self::source_text_for(recv).unwrap_or_else(|| "shared".to_string()),
+                        payload: elem_ty.clone(),
+                        bounds: self.current_type_param_bounds.clone(),
+                        span: binding.source.span,
+                    });
                 }
                 // W9 (tool.warnings, W0907): two or more fields of the
                 // locked value written without staging. Checked here rather
@@ -3325,6 +3338,17 @@ impl TypeChecker {
                     }
                     _ => false,
                 };
+                if lock_on_shared {
+                    if let ExprKind::MethodCall { object, .. } = &binding.source.kind {
+                        let strategy = self
+                            .node_types
+                            .get(&object.id)
+                            .map(|t| self.shared_strategy_name(&self.resolve_named(&self.ctx.apply(t))));
+                        if strategy.as_deref() != Some("Local") {
+                            self.lock_withs.insert(expr.id);
+                        }
+                    }
+                }
                 if !indexes && !is_box && !lock_on_shared {
                     match &binding.source.kind {
                         ExprKind::MethodCall { object, method, args, .. } => {
@@ -3596,7 +3620,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_optional_field_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::OptionalField { object, field } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::OptionalField { object, field, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
             let inferred = self.infer_expr(object);
             let obj_ty = self.ctx.apply(&inferred);
@@ -3758,7 +3782,7 @@ impl TypeChecker {
             return;
         }
         if self.accumulate_errors {
-            self.inferred_errors.push(err.clone());
+            self.inferred_errors.push((err.clone(), span));
             return;
         }
         let Some(return_ty) = self.current_return_type.clone() else { return };
@@ -4021,11 +4045,12 @@ impl TypeChecker {
                 // std.fmt/D3/D4 on `print(x)` comes from the desugar pass, which
                 // rewrites each argument to `x.to_string()` — the same shape
                 // `{x}` becomes. Nothing to check here (#772).
+                if name == "expect_text" {
+                    self.check_expect_text_call(args, span);
+                    return Type::Unit;
+                }
                 for arg in args {
-                    let ty = self.infer_expr(&arg.expr);
-                    if name == "drop" {
-                        self.pending_element_uses.push((span, ty, "drop".to_string()));
-                    }
+                    self.infer_expr(&arg.expr);
                 }
                 // What the declaration in `builtins.rk` says it returns: a
                 // `@noreturn` one (`panic`, `exit`) never comes back.
@@ -4098,8 +4123,10 @@ impl TypeChecker {
                 .resolutions
                 .get(&func.id)
                 .and_then(|&sym| self.resolved.symbols.get(sym))
-                .filter(|sym| matches!(sym.kind, SymbolKind::ExternFunction { .. }))
-                .and_then(|sym| self.c_macros.get(&sym.name))
+                .and_then(|sym| match sym.kind {
+                    SymbolKind::ExternFunction { decl, .. } => self.c_macros.get(&decl),
+                    _ => None,
+                })
                 .cloned();
             if let Some(def) = def {
                 return self.check_c_macro_call(call_id, &def, args, span);
@@ -4412,10 +4439,8 @@ impl TypeChecker {
                 for arg in args { self.infer_expr(&arg.expr); }
                 match self.types.get(type_id) {
                     Some(TypeDef::Struct { name, fields, .. }) => {
-                        // As written: a program `Color` shadowing the
-                        // stdlib's carries a `Color#N` symbol in the table.
                         let (name, fields) = (
-                            self.types.written_name(name).to_string(),
+                            name.clone(),
                             fields.iter().map(|(f, _)| f.clone()).collect(),
                         );
                         self.errors.push(TypeError::TypeCalledAsFunction {
@@ -4427,7 +4452,7 @@ impl TypeChecker {
                         Type::Error
                     }
                     Some(TypeDef::Enum { name, .. }) => {
-                        let name = self.types.written_name(name).to_string();
+                        let name = name.clone();
                         self.errors.push(TypeError::TypeCalledAsFunction {
                             name,
                             kind: "an enum".to_string(),
@@ -4536,10 +4561,36 @@ impl TypeChecker {
         }
     }
 
+    /// `expect_text(text)` or `expect_text(text, "…")` (std.testing/T21,
+    /// T24): a string, then a literal the test runner can rewrite.
+    fn check_expect_text_call(&mut self, args: &[rask_ast::expr::CallArg], span: Span) {
+        if args.is_empty() || args.len() > 2 {
+            self.errors.push(TypeError::ArityMismatch { expected: 2, found: args.len(), span });
+        }
+        if let Some(text) = args.first() {
+            let ty = self.infer_expr(&text.expr);
+            if let Err(e) = self.unify(&Type::String, &ty, text.expr.span) {
+                self.errors.push(e);
+            }
+        }
+        if let Some(expected) = args.get(1) {
+            if !matches!(expected.expr.kind, ExprKind::String(_)) {
+                self.errors.push(TypeError::ExpectTextMisuse {
+                    why: super::errors::ExpectTextMisuse::NotLiteral,
+                    span: expected.expr.span,
+                });
+            }
+            self.infer_expr(&expected.expr);
+        }
+        for extra in args.iter().skip(2) {
+            self.infer_expr(&extra.expr);
+        }
+    }
+
     pub(super) fn is_builtin_function(&self, name: &str) -> bool {
         matches!(name, "println" | "print" | "panic" | "todo" | "unreachable"
             | "assert" | "debug" | "format"
-            | "skip" | "expect_fail" | "drop")
+            | "skip" | "expect_fail" | "expect_text" | "drop")
     }
 
 
@@ -5367,7 +5418,15 @@ impl TypeChecker {
             // so `let fs = Vec.new()` used to land here and answer "no method
             // `len` found for type `fs`".
             let shadowed = type_args.is_empty() && self.local_shadows_namespace(spelled);
+            // A program type of a stdlib type's name is the program's: the
+            // stub registry answers by spelling, so `Wide<4>.Full(…)` on a
+            // program `enum Wide<comptime N>` was checked as a call on the
+            // stdlib's `Wide<T>` and its payload never seen (#2650), and
+            // `Rack.new<Pair>()` on a program `struct Rack<T>` built the
+            // stdlib's rack and read its fields at the wrong offsets (#2872).
+            let program_type = aliased.is_none() && module.is_none() && self.types.program_declares(spelled);
             if !shadowed
+                && !program_type
                 // `Heap` is in this list rather than in the stub registry
                 // because it has no `extend Heap` block to be in: allocation is
                 // the `Heap(expr)` operator and reading is `*ptr`, so it
@@ -5383,14 +5442,15 @@ impl TypeChecker {
                     || rask_stdlib::StubRegistry::load().get_type(base_name).is_some())
             {
                 let base_name = base_name.to_string();
-                return Some(self.static_call_on_stdlib_type(call_id, None, &base_name, type_args, object.span, method, args, span));
+                let declared = aliased.is_some().then(|| self.types.alias_target_id(spelled)).flatten();
+                return Some(self.static_call_on_stdlib_type(call_id, declared, &base_name, type_args, object.span, method, args, span));
             }
         }
 
         // A template copy's `Vec<T>.new()` names `Vec` by declaration; its
         // methods resolve by name all the same (#2369).
         if let ExprKind::Type(TypeExpr::Declared { name, args: type_args, .. }) = &object.kind {
-            if Self::resolved_by_name(name) {
+            if Self::resolved_by_name(name) && !self.types.program_declares(name) {
                 return Some(self.static_call_on_stdlib_type(call_id, None, name, type_args, object.span, method, args, span));
             }
         }
@@ -5460,11 +5520,45 @@ impl TypeChecker {
                 // bare `Named(type_id)` dropped them, so the value never matched
                 // a declared `void or GrowError<Item>` — the error branch of a
                 // generic error type was unwritable (#666).
+                // Written ones (`Shape<4>.Full(…)`) fill the parameters
+                // instead, so the payload slot is known before the argument
+                // is checked: an array literal then fills a `Lanes<f32, N>`
+                // payload as it does with the type annotated (#2650).
                 let params = self.enum_type_params(type_id);
+                let written = object.written_type_args().to_vec();
                 let (instantiated, result_ty) = if params.is_empty() {
-                    (self.instantiate_type_vars(&field_types), Type::Named(type_id))
+                    // `Shape<i64>.Circle(…)` on an enum with no parameters:
+                    // resolving the written type reports the count (E0885).
+                    // Resolved by declaration id, so a package-qualified
+                    // receiver (`liba.Plain<i64>.A`) is checked too.
+                    let result_ty = match written.is_empty() {
+                        false => {
+                            let written_ty = TypeExpr::Declared {
+                                id: type_id.0,
+                                name: self.types.type_name(type_id),
+                                args: written.clone(),
+                            };
+                            match self.resolve_written(&written_ty, object.span) {
+                                Some(Type::Named(id)) if id == type_id => Type::Named(type_id),
+                                _ => Type::Error,
+                            }
+                        }
+                        _ => Type::Named(type_id),
+                    };
+                    (self.instantiate_type_vars(&field_types), result_ty)
                 } else {
-                    let fresh: Vec<Type> = params.iter().map(|_| self.ctx.fresh_var()).collect();
+                    let fresh: Vec<Type> = match written.is_empty() {
+                        false => {
+                            match self.static_receiver(type_id, &written, object.span) {
+                                Some(Type::Generic { args, .. }) if args.len() == params.len() => args
+                                    .into_iter()
+                                    .map(|GenericArg::Type(t)| *t)
+                                    .collect(),
+                                _ => params.iter().map(|_| Type::Error).collect(),
+                            }
+                        }
+                        _ => params.iter().map(|_| self.ctx.fresh_var()).collect(),
+                    };
                     let subst: std::collections::HashMap<&str, Type> = params
                         .iter()
                         .map(|p| p.as_str())
@@ -5549,7 +5643,7 @@ impl TypeChecker {
         let declared = declared_id
             .or_else(|| self.types.get_type_id(base_name).filter(|_| !Self::resolved_by_name(base_name)))
             .map(|id| {
-                self.static_receiver(id, base_name, type_args, object_span)
+                self.static_receiver(id, type_args, object_span)
                     .unwrap_or(Type::Named(id))
             });
         let obj_ty = if let Some(receiver) = declared {
@@ -5704,7 +5798,7 @@ impl TypeChecker {
                 if let Some(kind) = self.lookup_binding_kind(var_name) {
                     self.pending_self_mutations.push(super::PendingSelfMutation {
                         root: var_name.to_string(),
-                        ty: recv_ty,
+                        ty: recv_ty.clone(),
                         kind,
                         method: method.to_string(),
                         span: object.span,
@@ -5749,7 +5843,18 @@ impl TypeChecker {
             }
 
 
-            self.push_borrow(var_name.to_string(), mode, object.span);
+            let call = super::borrow::LendingCall {
+                id: call_id,
+                span,
+                receiver_ty: recv_ty.clone(),
+                method: method.to_string(),
+                args: args
+                    .iter()
+                    .filter(|a| !matches!(a.expr.kind, ExprKind::Closure { .. }))
+                    .map(|a| (a.expr.id, a.expr.span))
+                    .collect(),
+            };
+            self.push_borrow(var_name.to_string(), mode, object.span, call);
         }
 
         let obj_ty_raw = match self.inferred_receiver.take() {
@@ -5795,7 +5900,7 @@ impl TypeChecker {
                 if self.lookup_local(name).is_none() =>
             {
                 let id = *id;
-                self.static_receiver(id, name, object.written_type_args(), object.span)
+                self.static_receiver(id, object.written_type_args(), object.span)
                     .unwrap_or(obj_ty)
             }
             _ => obj_ty,
@@ -6010,7 +6115,7 @@ impl TypeChecker {
     /// element type with no method call. Anything else goes through the method
     /// as before, with the range handed over rather than inferred twice.
     pub(super) fn infer_loop_iterable(&mut self, iter: &Expr) -> (Type, bool) {
-        let ExprKind::MethodCall { object, method, args, type_args: None } = &iter.kind else {
+        let ExprKind::MethodCall { object, method, args, type_args: None, .. } = &iter.kind else {
             return (self.infer_expr(iter), false);
         };
         if method != "step" || args.len() != 1 || !matches!(object.kind, ExprKind::Range { .. }) {
@@ -6803,6 +6908,7 @@ impl TypeChecker {
     fn path_type_id(&self, e: &Expr) -> Option<rask_types::TypeId> {
         match &e.kind {
             ExprKind::Ident(n) => self.types.get_type_id(n),
+            ExprKind::GenericName { name, .. } if self.lookup_local(name).is_none() => self.types.get_type_id(name),
             ExprKind::Type(TypeExpr::Declared { id, .. }) => Some(rask_types::TypeId(*id)),
             ExprKind::Field { object, field, .. } => {
                 if let Some(id) = self.module_member_type(object, field) {
@@ -7613,7 +7719,7 @@ impl TypeChecker {
                 }
             }
             PatternKind::Struct { fields, .. } => {
-                for (_, f) in fields {
+                for (_, _, f) in fields {
                     self.reject_pattern_hiding_constant(f);
                 }
             }
@@ -7712,7 +7818,7 @@ impl TypeChecker {
                     PatternKind::Struct { fields: given, .. } => Some(
                         fields
                             .iter()
-                            .map(|(f, _)| given.iter().find(|(g, _)| g == f).map_or(&WILDCARD, |(_, p)| p))
+                            .map(|(f, _)| given.iter().find(|(g, _, _)| g == f).map_or(&WILDCARD, |(_, _, p)| p))
                             .collect(),
                     ),
                     _ => None,
@@ -7839,7 +7945,7 @@ impl TypeChecker {
                         match declared {
                             Some(declared) if declared.len() == n => declared
                                 .iter()
-                                .map(|f| given.iter().find(|(g, _)| g == f).map_or(&WILDCARD, |(_, p)| p))
+                                .map(|f| given.iter().find(|(g, _, _)| g == f).map_or(&WILDCARD, |(_, _, p)| p))
                                 .collect(),
                             _ => vec![&WILDCARD; n],
                         }
@@ -8133,7 +8239,6 @@ impl TypeChecker {
     fn static_receiver(
         &mut self,
         id: rask_types::TypeId,
-        name: &str,
         written: &[TypeExpr],
         span: Span,
     ) -> Option<Type> {
@@ -8149,7 +8254,10 @@ impl TypeChecker {
             return Some(Type::Generic { base: id, args });
         }
         Some(
-            self.resolve_written(&TypeExpr::generic(name, written.to_vec()), span)
+            self.resolve_written(
+                &TypeExpr::Declared { id: id.0, name: self.types.type_name(id), args: written.to_vec() },
+                span,
+            )
                 .unwrap_or(Type::Error),
         )
     }
@@ -8157,7 +8265,7 @@ impl TypeChecker {
     /// The stdlib types whose static methods `resolve_method` matches by their
     /// bare name (`Type::UnresolvedNamed("Vec")`).
     fn resolved_by_name(name: &str) -> bool {
-        matches!(name, "Vec" | "Map" | "Rack" | "Random" | "Thread" | "ThreadPool" | "Shared" | "Channel" | "Atomic" | "Heap")
+        matches!(name, "Vec" | "Map" | "Rack" | "Random" | "Thread" | "ThreadPool" | "Channel" | "Atomic" | "Heap")
     }
 
     /// A stdlib static method's parameter types, one per parameter, `None`
@@ -8385,7 +8493,7 @@ impl TypeChecker {
     ///
     /// Callers guard on `type_is_shared` first; anything unreadable lands on the
     /// default, which is the safe side of both rules that read this.
-    fn shared_strategy_name(&self, ty: &Type) -> String {
+    pub(super) fn shared_strategy_name(&self, ty: &Type) -> String {
         let args = match ty {
             Type::UnresolvedGeneric { args, .. } | Type::Generic { args, .. } => args.as_slice(),
             _ => return "Readers".to_string(),
@@ -9210,6 +9318,11 @@ impl TypeChecker {
             Type::Var(_) | Type::Error | Type::Never => ContainerElem::Deferred,
             // A name with no arguments carries no element type; the body pins it.
             Type::UnresolvedNamed(_) => ContainerElem::Deferred,
+            // A `Heap<C>` is walked through its payload, written `*hp`. The
+            // loop took it for a user generic and ran zero times over a
+            // `Heap<Vec<i64>>`, or crashed lowering over a `Heap<Rack<N>>`
+            // (#2892). Method calls don't see through a box either.
+            _ if ty.heap_payload().is_some() => ContainerElem::NotIterable,
             Type::Generic { .. } | Type::UnresolvedGeneric { .. } => {
                 // Each of these yields its first argument, and each arrives in
                 // either spelling: written (`UnresolvedGeneric`) or resolved to
@@ -9226,7 +9339,7 @@ impl TypeChecker {
                 // (#620). A `Sequence<T>` yields `T`, which MIR has known since
                 // #1046.
                 if self.types.is_lang(ty, rask_types::LangItem::Range)
-                    || matches!(self.generic_name_of(ty).as_deref(), Some("Sequence") | Some("SequenceMut"))
+                    || matches!(self.types.builtin_generic_name(ty).as_deref(), Some("Sequence" | "SequenceMut"))
                 {
                     return arg(0).map_or(ContainerElem::Deferred, ContainerElem::Known);
                 }
@@ -9239,10 +9352,7 @@ impl TypeChecker {
                     },
                     // A rack iterates its links.
                     Some("Rack") => match arg(0) {
-                        Some(node) => ContainerElem::Known(Type::UnresolvedGeneric {
-                            name: "Link".to_string(),
-                            args: vec![GenericArg::Type(Box::new(node))],
-                        }),
+                        Some(node) => ContainerElem::Known(self.stdlib_ty("Link", vec![node])),
                         None => ContainerElem::Deferred,
                     },
                     // A channel end isn't a sequence. There's no cursor to
@@ -9252,8 +9362,14 @@ impl TypeChecker {
                     // died in lowering with a type error about the element
                     // (#1067).
                     _ if self.channel_element_type(ty).is_some() => ContainerElem::NotIterable,
-                    // A user generic may implement the iterator protocol, and
-                    // its element type isn't readable from here.
+                    // A program's own generic type has nothing to walk: there
+                    // is no iterator interface to implement (type.sequence),
+                    // only methods that return a `Sequence<T>`. Left to the
+                    // body, `for x in bag` passed the checker and crashed
+                    // lowering (#2893).
+                    _ if matches!(ty, Type::Generic { base, .. } if !self.types.declared_in_stdlib(*base)) => {
+                        ContainerElem::NotIterable
+                    }
                     _ => ContainerElem::Deferred,
                 }
             }
@@ -9261,27 +9377,10 @@ impl TypeChecker {
         }
     }
 
-    /// The head name of a generic type, whatever spelling it's in.
-    /// `generic_base_name` only answers for the six container names it knows.
-    fn generic_name_of(&self, ty: &Type) -> Option<String> {
-        match ty {
-            Type::UnresolvedGeneric { name, .. } => Some(name.clone()),
-            Type::Generic { base, .. } => Some(self.types.type_name(*base)),
-            _ => None,
-        }
-    }
-
     pub(super) fn generic_base_name(&self, ty: &Type) -> Option<&'static str> {
         const NAMES: [&str; 4] = ["Vec", "Map", "Rack", "Link"];
-        match ty {
-            Type::UnresolvedGeneric { name, .. } => {
-                NAMES.iter().copied().find(|n| *n == name)
-            }
-            Type::Generic { base, .. } => NAMES.iter().copied().find(|n| {
-                self.types.get_type_id(n).map_or(false, |id| id == *base)
-            }),
-            _ => None,
-        }
+        let name = self.types.builtin_generic_name(ty)?;
+        NAMES.iter().copied().find(|n| *n == name)
     }
 
     /// #310: validate deferred index sites. Runs after constraint solving but
@@ -9351,14 +9450,16 @@ impl TypeChecker {
         if self.types.is_channel_end(ty) {
             return true;
         }
+        if self.is_shared_box(ty) {
+            return true;
+        }
         let name = match ty {
             Type::Named(id) | Type::Generic { base: id, .. } => self.types.type_name(*id),
             Type::UnresolvedNamed(n) => n.clone(),
             Type::UnresolvedGeneric { name, .. } => name.clone(),
             _ => return false,
         };
-        name.starts_with("Atomic")
-            || matches!(name.as_str(), "Shared" | "Channel")
+        name.starts_with("Atomic") || name == "Channel"
     }
 
     pub(super) fn validate_pending_mutations(&mut self) {
@@ -9612,8 +9713,7 @@ pub(super) enum ContainerElem {
     /// The element type, read off the container.
     Known(Type),
     /// A container whose element type isn't readable here but which the body
-    /// legitimately pins — a bare `Range`, a type variable, a user generic that
-    /// may implement the iterator protocol.
+    /// legitimately pins — a bare `Range` or a type variable.
     Deferred,
     /// Resolved to something no `for` loop can walk.
     NotIterable,
@@ -10370,3 +10470,4 @@ pub(super) fn module_members(module: &str) -> Vec<String> {
     available.dedup();
     available
 }
+

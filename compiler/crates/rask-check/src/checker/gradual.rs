@@ -56,6 +56,10 @@ pub(super) struct Gradual {
     current: Option<usize>,
     /// Functions checked as written because no call reached them (GC17).
     kept: HashSet<SymbolId>,
+    /// Generic functions with an untyped parameter that nothing calls, by
+    /// declaration: their bodies wait until every call is settled
+    /// (`check_uncalled_generics`).
+    uncalled_generics: HashSet<NodeId>,
     /// The methods among `fns`, by symbol: where each was declared.
     homes: HashMap<SymbolId, Home>,
     /// A method checked per call, by its declaration.
@@ -217,7 +221,91 @@ fn checked_per_call(f: &FnDecl) -> bool {
     untyped && !generic && !f.is_pub && !f.is_comptime && f.abi.is_none() && !f.body_lives_elsewhere()
 }
 
+/// Every expression's node in a declaration.
+fn expr_nodes(decl: &Decl) -> HashSet<NodeId> {
+    struct Nodes(HashSet<NodeId>);
+    impl<'a> rask_ast::visit::Visit<'a> for Nodes {
+        fn expr(&mut self, e: &'a rask_ast::expr::Expr) -> bool {
+            self.0.insert(e.id);
+            true
+        }
+    }
+    let mut nodes = Nodes(HashSet::new());
+    rask_ast::visit::visit_decl(decl, &mut nodes);
+    nodes.0
+}
+
 impl TypeChecker {
+    /// GC17 for a generic function. One with an untyped parameter is checked
+    /// once rather than per call, so no copy tells an uncalled one apart, and
+    /// `let n = x` with nothing calling it was "couldn't work out the type of
+    /// `n`" (#2831). Uncalled means named only inside the bodies of uncalled
+    /// functions, its own included, so two that call each other and nothing
+    /// else are both uncalled. A public one may be called from another
+    /// package.
+    pub(super) fn collect_uncalled_generics(&mut self, decls: &[Decl]) {
+        let mut candidates: HashMap<SymbolId, (NodeId, HashSet<NodeId>)> = HashMap::new();
+        for decl in decls {
+            let DeclKind::Fn(f) = &decl.kind else { continue };
+            let untyped = f.params.iter().any(|p| p.name != "self" && p.ty.is_none());
+            let generic =
+                !f.type_params.is_empty() || !rask_ast::type_params::signature_type_param_names(f).is_empty();
+            if !untyped || !generic || f.is_pub || f.is_comptime || f.abi.is_some() || f.body_lives_elsewhere() {
+                continue;
+            }
+            let Some(&sym) = self.resolved.decl_symbols.get(&decl.id) else { continue };
+            candidates.insert(sym, (decl.id, expr_nodes(decl)));
+        }
+        loop {
+            let named_elsewhere: Vec<SymbolId> = candidates
+                .keys()
+                .copied()
+                .filter(|&sym| {
+                    self.resolved
+                        .resolutions
+                        .iter()
+                        .any(|(node, s)| *s == sym && !candidates.values().any(|(_, body)| body.contains(node)))
+                })
+                .collect();
+            if named_elsewhere.is_empty() {
+                break;
+            }
+            for sym in named_elsewhere {
+                candidates.remove(&sym);
+            }
+        }
+        self.gradual.uncalled_generics = candidates.into_values().map(|(id, _)| id).collect();
+    }
+
+    pub(super) fn is_uncalled_generic(&self, decl: &Decl) -> bool {
+        self.gradual.uncalled_generics.contains(&decl.id)
+    }
+
+    /// The bodies `collect_uncalled_generics` held back, checked as
+    /// `check_uncalled` checks a function checked per call: last, with an
+    /// error type for each untyped parameter, making no copies of what they
+    /// call. Checked earlier, the error type went through a call into a
+    /// called generic's one variable for that parameter, and its body lost
+    /// the type every real call gave it.
+    pub(super) fn check_uncalled_generics(&mut self, decls: &[Decl]) {
+        let held: Vec<&Decl> = decls.iter().filter(|d| self.gradual.uncalled_generics.contains(&d.id)).collect();
+        for decl in held {
+            let DeclKind::Fn(f) = &decl.kind else { unreachable!("functions only") };
+            if let Some((params, _)) = self.inferred_fn_types.get_mut(&f.id) {
+                let untyped: HashSet<&str> =
+                    f.params.iter().filter(|p| p.ty.is_none()).map(|p| p.name.as_str()).collect();
+                for (name, ty) in params.iter_mut() {
+                    if untyped.contains(name.as_str()) {
+                        *ty = Type::Error;
+                    }
+                }
+            }
+            let was_probing = std::mem::replace(&mut self.gradual.probing, true);
+            self.in_code_at(decl.span, |this| this.check_decl(decl));
+            self.gradual.probing = was_probing;
+        }
+    }
+
     /// Record which of the program's functions are checked per call.
     pub(super) fn collect_gradual_fns(&mut self, decls: &[Decl]) {
         for decl in decls {
@@ -760,6 +848,9 @@ impl TypeChecker {
             if let Some(&s) = self.resolved.statement_symbols.get(&old) {
                 self.resolved.statement_symbols.insert(new, s);
             }
+            if let Some(r) = self.resolved.pattern_bindings.get(&old).cloned() {
+                self.resolved.pattern_bindings.insert(new, r);
+            }
             if self.resolved.patterns_hiding_constants.contains(&old) {
                 self.resolved.patterns_hiding_constants.insert(new);
             }
@@ -769,6 +860,14 @@ impl TypeChecker {
         }
         if let Some(link) = self.resolved.link_symbols.get(&original_id).cloned() {
             self.resolved.link_symbols.insert(decl.id, link);
+        }
+        // GC9: a method inferred to take its receiver takes it in every copy.
+        // check_fn and lowering look the mode up by the function's id, and
+        // the copy's is new (#2950).
+        if let (DeclKind::Fn(copy), DeclKind::Fn(original)) = (&decl.kind, &self.gradual.fns[&of].kind) {
+            if self.take_self_fns.contains(&original.id) {
+                self.take_self_fns.insert(copy.id);
+            }
         }
 
         // GC23: a copy made at a caller's `T` is generic over that `T`, with

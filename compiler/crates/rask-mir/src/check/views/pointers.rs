@@ -15,7 +15,9 @@
 //! - PT2: a pointer leaving for somewhere that outlives what it points into
 //!   (a return, a caller's place, a task that may outlive the call);
 //! - PT3: a pointer used after what it points into changed size, moved, was
-//!   replaced or went out of scope;
+//!   replaced or went out of scope. A pointer made by `&x` points at `x`'s
+//!   slot instead ([`Pointee::At`]), which survives replacement and growth
+//!   and dies only when `x` moves or its block ends;
 //! - PT4: a write through a pointer into a place a `with` block or a
 //!   `for mutate` loop holds;
 //! - PT8: `init` of a value that owns something through a pointer made by
@@ -33,8 +35,18 @@ use crate::analysis::{cfg, uses};
 use crate::{BlockId, LocalId, MirOperand, MirRValue, MirStmt, MirStmtKind, MirTerminatorKind, MirType};
 
 /// For each function with a body, the parameters (by position, the
-/// receiver first) that what it returns can point into.
-pub type PointerReturns = HashMap<FuncId, BTreeSet<usize>>;
+/// receiver first) that what it returns can point into, and how.
+pub type PointerReturns = HashMap<FuncId, BTreeSet<(usize, Via)>>;
+
+/// How a returned pointer relates to the argument it came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Via {
+    /// Into the argument's own storage or wherever it points: `xs.as_ptr()`.
+    Storage,
+    /// Only wherever the argument's pointers point: `ident(p)` handing `p`
+    /// back points where `p` does, not into `p`.
+    Passed,
+}
 
 /// For each function with a body, the parameters whose raw pointer it
 /// stores a new one over (`self.base = realloc(…)`).
@@ -51,13 +63,38 @@ pub(super) struct Known<'a> {
     pub fields: &'a crate::FieldTypes,
 }
 
-/// Can a value of this type hold a raw pointer somewhere inside it.
-fn may_hold(ty: Option<&MirType>) -> bool {
-    ty.is_none_or(|ty| {
-        !(ty.is_int_like()
-            || ty.is_float()
-            || matches!(ty, MirType::Void | MirType::Bool | MirType::Char | MirType::Ptr | MirType::Buffer | MirType::SimdVector { .. }))
-    })
+/// Can a value of this type hold a raw pointer, or a handle a pointer can
+/// reach through, somewhere inside it. Aggregates hold one when a part
+/// does: a `@copies` struct of two `i64`s or a payload-free enum is plain
+/// bytes.
+fn may_hold(ty: Option<&MirType>, fields: &crate::FieldTypes) -> bool {
+    ty.is_none_or(|ty| holds(ty, fields, &mut BTreeSet::new()))
+}
+
+fn holds(ty: &MirType, fields: &crate::FieldTypes, seen: &mut BTreeSet<(bool, u32)>) -> bool {
+    match ty {
+        _ if ty.is_int_like() || ty.is_float() => false,
+        MirType::Void | MirType::Bool | MirType::Char | MirType::Ptr | MirType::Buffer | MirType::SimdVector { .. } => false,
+        MirType::Struct(id) => match fields.structs.get(id.id as usize) {
+            Some(parts) => seen.insert((false, id.id)) && parts.iter().any(|t| holds(t, fields, seen)),
+            None => true,
+        },
+        MirType::Enum(id) => match fields.variants.get(id.id as usize) {
+            Some(variants) => seen.insert((true, id.id)) && variants.iter().flatten().any(|t| holds(t, fields, seen)),
+            None => true,
+        },
+        MirType::Option(t) | MirType::Array { elem: t, .. } => holds(t, fields, seen),
+        MirType::Result { ok, err } => holds(ok, fields, seen) || holds(err, fields, seen),
+        MirType::Tuple(ts) | MirType::Union(ts) => ts.iter().any(|t| holds(t, fields, seen)),
+        _ => true,
+    }
+}
+
+/// Can a value of this type be the address `&x` made. Lowering's own
+/// addresses (`Ptr`) can; a number read through one can't, so `*q` with
+/// `q = &n` is just an `i64`.
+fn may_be_slot(ty: Option<&MirType>) -> bool {
+    ty.is_none_or(|ty| matches!(ty, MirType::Ptr))
 }
 
 /// Has a value of this type storage of its own a pointer can point into.
@@ -74,33 +111,74 @@ fn is_dummy(s: Span) -> bool {
     s.start == 0 && s.end == 0
 }
 
+/// What a pointer reaches in a variable `x`, which decides what loses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Pointee {
+    /// Storage `x` owns or is: lost when `x` changes size, is replaced,
+    /// moves or ends.
+    Into(LocalId),
+    /// `x`'s own slot, by `&x` or `&x.field`: it stays put through `x = v`
+    /// and growth, so only a move or the end of `x`'s block loses it
+    /// (mem.unsafe/PT1). The slot always holds a value, unlike a vector's
+    /// spare capacity.
+    At(LocalId),
+    /// An element of collection `x`, by `&e` with `e` a loop item or a
+    /// `with` binding: lost as storage `x` owns is, though it is an address
+    /// like a slot.
+    Elem(LocalId),
+    /// `x`'s value read through its slot (`*p` with `p = &x`): the same
+    /// handle `x` holds, so growing it grows `x`, and replacing or moving
+    /// `x` leaves it stale.
+    Is(LocalId),
+    /// Wherever parameter `x`'s pointers point on entry: the caller's
+    /// memory, which nothing here loses. It only tells the caller that what
+    /// the function returns points where the argument did.
+    Arg(LocalId),
+}
+
+impl Pointee {
+    fn var(self) -> LocalId {
+        match self {
+            Pointee::Into(x) | Pointee::At(x) | Pointee::Elem(x) | Pointee::Is(x) | Pointee::Arg(x) => x,
+        }
+    }
+
+    fn lost_by(self, x: LocalId, loss: &PointerLoss) -> bool {
+        let slot = matches!(loss, PointerLoss::Moved | PointerLoss::OutOfScope);
+        match self {
+            Pointee::Into(y) | Pointee::Elem(y) => y == x,
+            Pointee::At(y) => y == x && slot,
+            Pointee::Is(y) => y == x && !matches!(loss, PointerLoss::Resized { .. }),
+            Pointee::Arg(_) => false,
+        }
+    }
+}
+
+type Pointees = BTreeSet<Pointee>;
+
+/// The variables of this frame a set of pointees reaches, whatever the
+/// kind. A parameter's own pointees are the caller's memory.
+fn vars(s: &Pointees) -> impl Iterator<Item = LocalId> + '_ {
+    s.iter().filter(|p| !matches!(p, Pointee::Arg(_))).map(|p| p.var())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct State {
-    /// The variables each local's pointers point into.
-    into: BTreeMap<LocalId, BTreeSet<LocalId>>,
+    /// What each local's pointers point at.
+    into: BTreeMap<LocalId, Pointees>,
     /// The locals whose pointers point at something that has gone.
     dead: BTreeMap<LocalId, (LocalId, PointerLoss, Span)>,
-    /// The variables whose own storage each local's pointer points at:
-    /// made by `&x` and copied, never stepped. Unlike `into`, which also
-    /// holds a vector a pointer reaches the buffer of (spare capacity holds
-    /// nothing), the storage here always holds a value.
-    at: BTreeMap<LocalId, BTreeSet<LocalId>>,
 }
 
 impl State {
     fn join(&mut self, other: &State) -> bool {
-        let size = |s: &State| {
-            (s.into.values().map(BTreeSet::len).sum::<usize>(), s.dead.len(), s.at.values().map(BTreeSet::len).sum::<usize>())
-        };
+        let size = |s: &State| (s.into.values().map(BTreeSet::len).sum::<usize>(), s.dead.len());
         let before = size(self);
         for (k, v) in &other.into {
             self.into.entry(*k).or_default().extend(v.iter().copied());
         }
         for (k, v) in &other.dead {
             self.dead.entry(*k).or_insert_with(|| v.clone());
-        }
-        for (k, v) in &other.at {
-            self.at.entry(*k).or_default().extend(v.iter().copied());
         }
         before != size(self)
     }
@@ -109,10 +187,10 @@ impl State {
 /// One mistake the walk over a body found.
 enum Event {
     Used { ptr: LocalId, at: Span },
-    Write { into: BTreeSet<LocalId>, at: (BlockId, usize), span: Span },
+    Write { into: Pointees, at: (BlockId, usize), span: Span },
     InitOverLive { pointee: LocalId, at: Span },
-    Stored { param: LocalId, into: BTreeSet<LocalId>, at: Span },
-    Returned { into: BTreeSet<LocalId>, at: Span },
+    Stored { param: LocalId, to: Pointees, at: Span },
+    Returned { to: Pointees, at: Span },
 }
 
 struct Walk<'f, 'a> {
@@ -131,7 +209,7 @@ impl<'f, 'a> Walk<'f, 'a> {
     fn new(frame: &'f Frame<'a>, known: &'f Known<'f>) -> Self {
         let func = frame.func;
         let mut lenders = HashMap::new();
-        let bindings = func.holds.iter().filter_map(|h| h.binding.as_ref().map(|(l, _)| (*l, h.source)));
+        let bindings = func.holds.iter().flat_map(|h| h.bindings.iter().map(|(l, _)| (*l, h.source)));
         let items = func.loop_items.iter().map(|i| (i.local, i.source));
         for (l, source) in bindings.chain(items) {
             let source = frame.place(source).root;
@@ -181,19 +259,66 @@ impl<'f, 'a> Walk<'f, 'a> {
         self.named(r).then_some(r)
     }
 
-    /// What `l`'s pointers point into, including those of the variable it
-    /// was read out of.
-    fn of(&self, state: &State, l: LocalId) -> BTreeSet<LocalId> {
-        if !may_hold(self.ty(l)) {
-            return BTreeSet::new();
+    /// What `&x` points at: `x`'s slot, or, when `x` is an element (a loop
+    /// item, a `with` binding), the collection's storage it sits in, which
+    /// moves when the collection grows.
+    fn addr_of(&self, x: LocalId) -> Option<Pointee> {
+        let r = self.frame.region(x).map(|r| r.root).unwrap_or_else(|| self.frame.place(x).root);
+        let lent = self.lenders.contains_key(&x) || self.lenders.contains_key(&r) || self.frame.containers.contains_key(&x);
+        self.root(x).map(|r| if lent { Pointee::Elem(r) } else { Pointee::At(r) })
+    }
+
+    /// The parameters whose caller's memory `l`'s pointers reach.
+    fn callers(&self, state: &State, l: LocalId) -> Vec<LocalId> {
+        self.of(state, l)
+            .into_iter()
+            .filter_map(|p| match p {
+                Pointee::Arg(q) => Some(q),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A pointer stored through `p` (`*pp = &y`, `pp.replace(&y)`): each
+    /// variable whose slot `p` points at now points where `from` does, and
+    /// a caller's memory reached through a parameter keeps it.
+    fn store_through(&self, state: &mut State, p: LocalId, from: &Pointees, at: Span, report: &mut impl FnMut(Event)) {
+        let slots = self.slots(state, p);
+        for q in self.callers(state, p) {
+            report(Event::Stored { param: q, to: from.clone(), at });
         }
+        let one = slots.len() == 1;
+        for x in slots {
+            if !may_hold(self.ty(x), self.known.fields) {
+                continue;
+            }
+            if one {
+                state.dead.remove(&x);
+                state.into.remove(&x);
+            }
+            if !from.is_empty() {
+                state.into.entry(x).or_default().extend(from.iter().copied());
+            }
+        }
+    }
+
+    /// What `l`'s pointers point at, including those of the variable it
+    /// was read out of. A type that can't hold a raw pointer keeps only a
+    /// slot `&x` made: lowering's own addresses (`Ptr`) point into nothing
+    /// the program can lose.
+    fn of(&self, state: &State, l: LocalId) -> Pointees {
         let mut s = state.into.get(&l).cloned().unwrap_or_default();
+        if !may_hold(self.ty(l), self.known.fields) {
+            let slot = may_be_slot(self.ty(l));
+            s.retain(|p| slot && matches!(p, Pointee::At(_) | Pointee::Elem(_)));
+            return s;
+        }
         if let Some(r) = self.root(l).filter(|r| *r != l) {
             s.extend(state.into.get(&r).into_iter().flatten().copied());
             // A resource owns what its raw pointer points at (mem.unsafe/UT4),
             // so a pointer read out of one points into it.
             if matches!(self.ty(l), Some(MirType::RawPtr)) && self.owns_pointee(r) {
-                s.insert(r);
+                s.insert(Pointee::Into(r));
             }
         }
         s
@@ -218,34 +343,92 @@ impl<'f, 'a> Walk<'f, 'a> {
         }
     }
 
+    /// Is `l` a `mutate` parameter lowering passes as a pointer to the
+    /// caller's variable (a scalar or a handle).
+    fn mutate_slot(&self, l: LocalId) -> bool {
+        let f = self.frame.func;
+        matches!(self.ty(l), Some(MirType::Ptr))
+            && f.params.iter().position(|q| q.id == l).and_then(|i| f.param_modes.get(i)) == Some(&ParamMode::Mutate)
+    }
+
     fn owns_pointee(&self, l: LocalId) -> bool {
         let f = self.frame.func;
         f.linear_locals.contains_key(&l) || f.declared_params.iter().any(|p| p.local == l && p.linear)
     }
 
-    fn op_of(&self, state: &State, op: &MirOperand) -> BTreeSet<LocalId> {
+    fn op_of(&self, state: &State, op: &MirOperand) -> Pointees {
         uses::operand_local(op).map(|l| self.of(state, l)).unwrap_or_default()
     }
 
     /// What a pointer made from argument `a` can point into: the pointers
-    /// it holds, and its own storage.
-    fn through_arg(&self, state: &State, a: LocalId) -> BTreeSet<LocalId> {
-        let mut s = self.of(state, a);
+    /// it holds, and its own storage. A pointer made from `x`'s value read
+    /// through `&x` (`(*p).as_ptr()`) points into `x`.
+    fn through_arg(&self, state: &State, a: LocalId) -> Pointees {
+        let mut s: Pointees = self
+            .of(state, a)
+            .into_iter()
+            .map(|p| match p {
+                Pointee::Is(x) => Pointee::Into(x),
+                p => p,
+            })
+            .collect();
         if has_storage(self.ty(a)) {
-            s.extend(self.root(a));
+            s.extend(self.root(a).map(Pointee::Into));
         }
         s
     }
 
+    /// What a pointer handed back from argument `a` points into: only the
+    /// pointers `a` holds.
+    fn passed_arg(&self, state: &State, a: LocalId) -> Pointees {
+        self.of(state, a)
+            .into_iter()
+            .map(|p| match p {
+                Pointee::Is(x) => Pointee::Into(x),
+                p => p,
+            })
+            .collect()
+    }
+
+    /// The variables whose value `l` is, read through their slot.
+    fn read_through(&self, state: &State, l: LocalId) -> Vec<LocalId> {
+        self.of(state, l)
+            .into_iter()
+            .filter_map(|p| match p {
+                Pointee::Is(x) => Some(x),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The variables whose slot `l` points at.
+    fn slots(&self, state: &State, l: LocalId) -> Vec<LocalId> {
+        self.of(state, l)
+            .into_iter()
+            .filter_map(|p| match p {
+                Pointee::At(x) => Some(x),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// What the pointer a call answers can point into.
-    fn answered(&self, state: &State, callee: &crate::FunctionRef, args: &[MirOperand]) -> BTreeSet<LocalId> {
+    fn answered(&self, state: &State, callee: &crate::FunctionRef, args: &[MirOperand]) -> Pointees {
         let locals = args.iter().enumerate().filter_map(|(j, a)| Some((j, uses::operand_local(a)?)));
         if callee.func_id().is_some_and(|id| self.known.bodies.contains(&id)) {
-            let Some(from) = callee.func_id().and_then(|id| self.known.returns.get(&id)) else { return BTreeSet::new() };
-            return locals.filter(|(j, _)| from.contains(j)).flat_map(|(_, a)| self.through_arg(state, a)).collect();
+            let Some(from) = callee.func_id().and_then(|id| self.known.returns.get(&id)) else { return Pointees::new() };
+            let mut s = Pointees::new();
+            for (j, a) in locals {
+                if from.contains(&(j, Via::Storage)) {
+                    s.extend(self.through_arg(state, a));
+                } else if from.contains(&(j, Via::Passed)) {
+                    s.extend(self.passed_arg(state, a));
+                }
+            }
+            return s;
         }
         if callee.is_extern() || !callee.points_into_args {
-            return BTreeSet::new();
+            return Pointees::new();
         }
         locals
             .filter(|(j, _)| !keeps_arg(self.known.modes, callee, *j))
@@ -254,9 +437,22 @@ impl<'f, 'a> Walk<'f, 'a> {
     }
 
     fn kill(&self, state: &mut State, pointee: LocalId, loss: PointerLoss, at: Span) {
-        let victims: Vec<LocalId> = state.into.iter().filter(|(_, s)| s.contains(&pointee)).map(|(l, _)| *l).collect();
+        let victims: Vec<LocalId> = state
+            .into
+            .iter()
+            .filter(|(_, s)| s.iter().any(|p| p.lost_by(pointee, &loss)))
+            .map(|(l, _)| *l)
+            .collect();
         for l in victims {
             state.dead.insert(l, (pointee, loss.clone(), at));
+        }
+    }
+
+    /// A write through `p` replaces the value of each variable whose slot
+    /// it points at: what pointed into the old value is gone.
+    fn replace_through(&self, state: &mut State, p: LocalId, at: Span) {
+        for x in self.slots(state, p) {
+            self.kill(state, x, PointerLoss::Replaced, at);
         }
     }
 
@@ -278,7 +474,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         // can't hold one out of it (`h.n` beside a dead `h.p`) isn't one.
         let reads_part = match &stmt.kind {
             MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), .. } }
-                if !may_hold(self.ty(*dst)) =>
+                if !may_hold(self.ty(*dst), self.known.fields) =>
             {
                 Some(*b)
             }
@@ -293,9 +489,17 @@ impl<'f, 'a> Walk<'f, 'a> {
             }
         }
 
-        // What changes or ends a variable a pointer points into.
+        // What changes or ends a variable a pointer points into. Growing
+        // `x`'s value read through `&x` grows `x`.
         for (r, word, via) in frame.resizes(stmt, self.known.replaces) {
-            self.kill(state, r.root, PointerLoss::Resized { operation: word, via: via.map(|v| v.name(self.known.modes)) }, stmt.span);
+            let via = via.map(|v| v.name(self.known.modes));
+            let through = self.read_through(state, r.root);
+            if !through.is_empty() {
+                report(Event::Write { into: through.iter().map(|x| Pointee::Is(*x)).collect(), at: pos, span: stmt.span });
+            }
+            for x in std::iter::once(r.root).chain(through) {
+                self.kill(state, x, PointerLoss::Resized { operation: word, via: via.clone() }, stmt.span);
+            }
         }
         // A resource handed a new block (`a.grow()` reallocating `a.base`)
         // freed or moved the old one.
@@ -322,13 +526,35 @@ impl<'f, 'a> Walk<'f, 'a> {
                     self.kill(state, *dst, PointerLoss::Replaced, stmt.span);
                 }
             }
+            // `b.items = v` frees the old `items`: what pointed into it is
+            // gone. A pointer at `b`'s slot (`&b.items`) still holds.
+            MirStmtKind::Store { addr, value: MirOperand::Local(v), .. }
+                if !matches!(self.ty(frame.place(*addr).root), Some(MirType::RawPtr))
+                    && self.ty(*v).is_some_and(|t| crate::frees::owns(t, self.known.fields)) =>
+            {
+                if let Some(r) = self.root(*addr) {
+                    self.kill(state, r, PointerLoss::Replaced, stmt.span);
+                }
+            }
+            // `*hb = v` replaces the payload a box owns: what was read out
+            // of it through a pointer to `hb` (`(*(*p)).v`) was freed, as
+            // `hb = v` frees what was read out of a plain struct.
+            MirStmtKind::Store { addr, field: None, .. }
+                if self.named(*addr) && matches!(self.ty(*addr), Some(MirType::Heap(_))) =>
+            {
+                self.kill(state, *addr, PointerLoss::Replaced, stmt.span);
+            }
             _ => {}
         }
 
         // Where the statement's result points.
-        let set = |state: &mut State, dst: LocalId, from: BTreeSet<LocalId>| {
+        let set = |state: &mut State, dst: LocalId, mut from: Pointees| {
             state.dead.remove(&dst);
-            if from.is_empty() || !may_hold(self.ty(dst)) {
+            if !may_hold(self.ty(dst), self.known.fields) {
+                let slot = may_be_slot(self.ty(dst));
+                from.retain(|p| slot && matches!(p, Pointee::At(_) | Pointee::Elem(_)));
+            }
+            if from.is_empty() {
                 state.into.remove(&dst);
             } else {
                 state.into.insert(dst, from);
@@ -336,39 +562,42 @@ impl<'f, 'a> Walk<'f, 'a> {
         };
         match &stmt.kind {
             MirStmtKind::Assign { dst, rvalue } => {
-                let at = match rvalue {
-                    MirRValue::Ref(x) => self.root(*x).into_iter().collect(),
-                    MirRValue::Use(MirOperand::Local(s)) => state.at.get(s).cloned().unwrap_or_default(),
+                let from = match rvalue {
+                    MirRValue::Ref(x) => self.addr_of(*x).into_iter().collect(),
+                    // `&n` on a `mutate` parameter passed by address is
+                    // the parameter's pointer: it points at the caller's slot.
+                    MirRValue::Use(MirOperand::Local(p)) if self.mutate_slot(*p) => [Pointee::At(*p)].into(),
+                    MirRValue::Use(op) => self.op_of(state, op),
+                    MirRValue::Field { base, .. } => self.op_of(state, base),
+                    // What's read through `&x` is `x`'s value, holding what
+                    // `x` holds.
+                    MirRValue::Deref(op) => uses::operand_local(op)
+                        .map(|p| {
+                            let mut s = self.of(state, p);
+                            for x in self.slots(state, p) {
+                                s.insert(Pointee::Is(x));
+                                s.extend(state.into.get(&x).into_iter().flatten().copied());
+                            }
+                            s
+                        })
+                        .unwrap_or_default(),
                     // `&o.field` lowers to the address `o` holds plus the
-                    // field's offset: it points into `o`.
+                    // field's offset: it points at `o`'s slot.
                     MirRValue::BinaryOp {
                         op: crate::BinOp::Add,
                         left: MirOperand::Local(base),
                         right: MirOperand::Constant(_),
                     } if matches!(self.ty(*base), Some(MirType::Struct(_) | MirType::Tuple(_))) => {
-                        self.root(*base).into_iter().collect()
+                        self.addr_of(*base).into_iter().collect()
                     }
-                    // `&p.field` with `p` a pointer: the pointer's address
-                    // plus the offset, into what `p` points at. (`p.add(n)`
-                    // is a runtime call, not this.)
-                    MirRValue::BinaryOp {
-                        op: crate::BinOp::Add,
-                        left: MirOperand::Local(base),
-                        right: MirOperand::Constant(_),
-                    } if matches!(self.ty(*base), Some(MirType::Ptr | MirType::RawPtr)) => {
-                        state.at.get(base).cloned().unwrap_or_default()
+                    // A pointer plus an offset (`&p.field`, `&v[i]`) points
+                    // where the pointer does, a slot included.
+                    MirRValue::BinaryOp { op: crate::BinOp::Add | crate::BinOp::Sub, left, right } => {
+                        let mut s = self.op_of(state, left);
+                        s.extend(self.op_of(state, right));
+                        s
                     }
-                    _ => BTreeSet::new(),
-                };
-                if at.is_empty() {
-                    state.at.remove(dst);
-                } else {
-                    state.at.insert(*dst, at);
-                }
-                let from = match rvalue {
-                    MirRValue::Use(op) => self.op_of(state, op),
-                    MirRValue::Field { base, .. } => self.op_of(state, base),
-                    _ => BTreeSet::new(),
+                    _ => Pointees::new(),
                 };
                 set(state, *dst, from);
             }
@@ -380,10 +609,13 @@ impl<'f, 'a> Walk<'f, 'a> {
                 let root = frame.place(*addr).root;
                 if matches!(self.ty(root), Some(MirType::RawPtr)) {
                     report(Event::Write { into: self.of(state, root), at: pos, span: stmt.span });
+                    self.replace_through(state, root, stmt.span);
+                    let from = self.op_of(state, value);
+                    self.store_through(state, root, &from, stmt.span, report);
                 } else {
                     let from = self.op_of(state, value);
                     if func.params.iter().any(|p| p.id == root) {
-                        report(Event::Stored { param: root, into: from.clone(), at: stmt.span });
+                        report(Event::Stored { param: root, to: from.clone(), at: stmt.span });
                     }
                     if !from.is_empty() {
                         state.into.entry(root).or_default().extend(from);
@@ -401,11 +633,14 @@ impl<'f, 'a> Walk<'f, 'a> {
                         if callee.fills_pointee() {
                             // A variable that owns nothing (a byte buffer cast
                             // to `*string`) has nothing to leak.
-                            let owning = |x: &&LocalId| self.ty(**x).is_none_or(|t| crate::frees::owns(t, self.known.fields));
-                            if let Some(x) = state.at.get(&p).and_then(|s| s.iter().find(owning)) {
-                                report(Event::InitOverLive { pointee: *x, at: stmt.span });
+                            let owning = |x: &LocalId| self.ty(*x).is_none_or(|t| crate::frees::owns(t, self.known.fields));
+                            if let Some(x) = self.slots(state, p).into_iter().find(owning) {
+                                report(Event::InitOverLive { pointee: x, at: stmt.span });
                             }
                         }
+                        self.replace_through(state, p, stmt.span);
+                        let from = args.get(1).map(|v| self.op_of(state, v)).unwrap_or_default();
+                        self.store_through(state, p, &from, stmt.span, report);
                     }
                 }
                 if let Some(d) = dst {
@@ -417,7 +652,7 @@ impl<'f, 'a> Walk<'f, 'a> {
                     set(state, *d, from);
                 }
                 // `ptrs.push(p)`: the receiver keeps what it was handed.
-                let kept: BTreeSet<LocalId> = args
+                let kept: Pointees = args
                     .iter()
                     .enumerate()
                     .filter(|(j, _)| *j > 0 && keeps_arg(self.known.modes, callee, *j))
@@ -426,6 +661,11 @@ impl<'f, 'a> Walk<'f, 'a> {
                 if let (Some(MirOperand::Local(recv)), false) = (args.first(), kept.is_empty()) {
                     if !keeps_arg(self.known.modes, callee, 0) {
                         let to = self.root(*recv).unwrap_or(*recv);
+                        // `out.push(&y)` on a `mutate` parameter hands the
+                        // caller the pointer.
+                        if func.params.iter().any(|p| p.id == to) {
+                            report(Event::Stored { param: to, to: kept.clone(), at: stmt.span });
+                        }
                         state.into.entry(to).or_default().extend(kept);
                     }
                 }
@@ -435,11 +675,25 @@ impl<'f, 'a> Walk<'f, 'a> {
     }
 
     /// Run the body to a fixed point, then once more reporting what it finds.
+    /// Each parameter that can hold a pointer points where the caller's
+    /// argument does.
+    fn on_entry(&self) -> State {
+        let into = self
+            .frame
+            .func
+            .params
+            .iter()
+            .filter(|p| may_hold(Some(&p.ty), self.known.fields))
+            .map(|p| (p.id, Pointees::from([Pointee::Arg(p.id)])))
+            .collect();
+        State { into, ..State::default() }
+    }
+
     fn run(&self, report: &mut impl FnMut(Event)) {
         let func = self.frame.func;
         let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
         let mut entry: Vec<Option<State>> = vec![None; func.blocks.len()];
-        entry[index[&func.entry_block]] = Some(State::default());
+        entry[index[&func.entry_block]] = Some(self.on_entry());
         let mut work = vec![func.entry_block];
         let through = |bi: usize, state: &mut State, report: &mut dyn FnMut(Event)| {
             let block = &func.blocks[bi];
@@ -472,7 +726,7 @@ impl<'f, 'a> Walk<'f, 'a> {
             let Some(mut state) = entry[bi].clone() else { continue };
             through(bi, &mut state, report);
             if let MirTerminatorKind::Return { value: Some(op) } = &block.terminator.kind {
-                report(Event::Returned { into: self.op_of(&state, op), at: block.terminator.span });
+                report(Event::Returned { to: self.op_of(&state, op), at: block.terminator.span });
             }
         }
     }
@@ -511,25 +765,32 @@ pub(super) fn stores_of(frames: &[Frame], known: &Known) -> PointerStores {
 /// settles on what some path actually returns.
 pub(super) fn returns_of(frames: &[Frame], known: &Known) -> PointerReturns {
     let mut returns = PointerReturns::new();
-    let frames: Vec<&Frame> = frames.iter().filter(|f| may_hold(Some(&f.func.ret_ty))).collect();
+    let frames: Vec<&Frame> = frames.iter().filter(|f| may_hold(Some(&f.func.ret_ty), known.fields)).collect();
     loop {
         let mut changed = false;
         for frame in &frames {
             let known = Known { returns: &returns, ..*known };
             let walk = Walk::new(frame, &known);
-            let mut from = BTreeSet::new();
+            let mut from = Pointees::new();
             walk.run(&mut |e| {
-                if let Event::Returned { into, .. } = e {
-                    from.extend(into);
+                if let Event::Returned { to, .. } = e {
+                    from.extend(to);
                 }
             });
-            let params: BTreeSet<usize> = frame
+            let params: BTreeSet<(usize, Via)> = frame
                 .func
                 .params
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| from.contains(&p.id))
-                .map(|(i, _)| i)
+                .filter_map(|(i, p)| {
+                    let storage = from.iter().any(|q| !matches!(q, Pointee::Arg(_)) && q.var() == p.id);
+                    let passed = from.contains(&Pointee::Arg(p.id));
+                    match (storage, passed) {
+                        (true, _) => Some((i, Via::Storage)),
+                        (false, true) => Some((i, Via::Passed)),
+                        _ => None,
+                    }
+                })
                 .collect();
             if !params.is_empty() && returns.get(&frame.func.id) != Some(&params) {
                 returns.insert(frame.func.id, params);
@@ -566,13 +827,24 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
             None => walk.named(l),
         }
     };
+    // A parameter's own slot is this frame's unless it's `mutate`, whose slot
+    // is the caller's: a borrowed one may be a copy, and which it is is the
+    // ABI's business, not the program's (PT2).
+    let lost = |p: &Pointee| match *p {
+        Pointee::At(l) => match func.params.iter().position(|q| q.id == l) {
+            Some(i) => !captured.contains(&l) && func.param_modes.get(i) != Some(&ParamMode::Mutate),
+            None => dies(l),
+        },
+        Pointee::Into(l) | Pointee::Elem(l) | Pointee::Is(l) => dies(l),
+        Pointee::Arg(_) => false,
+    };
     let name = |l: LocalId| frame.name_of(l).unwrap_or_else(|| "a value".to_string());
     // The binding a temporary was read out of names it in a message.
     let shown = |l: LocalId| frame.name_of(l).or_else(|| walk.root(l).and_then(|r| frame.name_of(r)));
     let held: Vec<(&crate::Hold, LocalId, HashSet<(BlockId, usize)>)> = func
         .holds
         .iter()
-        .filter(|h| h.binding.is_some())
+        .filter(|h| !h.bindings.is_empty())
         .map(|h| (h, frame.place(h.source).root, h.body.iter().copied().collect()))
         .collect();
 
@@ -586,7 +858,7 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
         Event::Used { ptr, at } => dead_at_use.push((ptr, at)),
         Event::Write { into, at, span } => {
             for (hold, root, body) in &held {
-                if into.contains(root) && body.contains(&at) {
+                if vars(&into).any(|x| x == *root) && body.contains(&at) {
                     found.push(Finding::PointerWriteUnderView {
                         pointee: hold.collection.clone(),
                         holder_span: hold.at,
@@ -598,16 +870,16 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
             }
         }
         Event::InitOverLive { pointee, at } => found.push(Finding::InitOverLive { pointee: name(pointee), at }),
-        Event::Stored { param, into, at } => {
+        Event::Stored { param, to, at } => {
             let i = func.params.iter().position(|p| p.id == param);
             let taken = i.is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Take));
-            if let (false, Some(p)) = (taken, into.into_iter().find(|p| dies(*p))) {
-                found.push(Finding::PointerEscapes { pointee: name(p), into: PointerSink::Place(name(param)), at });
+            if let (false, Some(p)) = (taken, to.iter().find(|p| lost(p))) {
+                found.push(Finding::PointerEscapes { pointee: name(p.var()), into: PointerSink::Place(name(param)), at });
             }
         }
-        Event::Returned { into, at } => {
-            if let Some(p) = into.into_iter().find(|p| dies(*p)) {
-                found.push(Finding::PointerEscapes { pointee: name(p), into: PointerSink::Return, at });
+        Event::Returned { to, at } => {
+            if let Some(p) = to.iter().find(|p| lost(p)) {
+                found.push(Finding::PointerEscapes { pointee: name(p.var()), into: PointerSink::Return, at });
             }
         }
     });
@@ -653,7 +925,7 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
     for task in &func.carrying_tasks {
         let Some((body, captures, state)) = walk.closure_at(task.closure) else { continue };
         for c in captures {
-            let Some(p) = walk.of(&state, c.local_id).into_iter().next() else { continue };
+            let Some(p) = vars(&walk.of(&state, c.local_id)).next() else { continue };
             let at = capture_uses.get(&body).and_then(|u| u.get(&c.offset)).copied().unwrap_or(task.at);
             found.push(Finding::PointerEscapes {
                 pointee: name(p),
@@ -699,7 +971,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         let func = self.frame.func;
         let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
         let mut entry: Vec<Option<State>> = vec![None; func.blocks.len()];
-        entry[index[&func.entry_block]] = Some(State::default());
+        entry[index[&func.entry_block]] = Some(self.on_entry());
         let mut work = vec![func.entry_block];
         while let Some(b) = work.pop() {
             let bi = index[&b];

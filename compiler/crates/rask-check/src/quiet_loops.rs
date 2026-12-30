@@ -28,7 +28,8 @@ use crate::TypedProgram;
 /// How deep a closure literal called from a closure literal is followed.
 const MAX_DEPTH: u32 = 8;
 
-/// The source expression of every quiet `for` over links in `bodies`.
+/// The source expression of every quiet `for` over links, or over a rack,
+/// in `bodies`.
 pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> HashSet<NodeId> {
     let mut pass = Pass::new(typed);
     for decls in bodies {
@@ -352,7 +353,12 @@ impl<'a> Visit<'a> for Pass<'a> {
                 }
             }
             StmtKind::For { iter, body, .. } => {
-                if self.ty(iter).is_some_and(|t| self.holds_link(t)) && self.quiet(body, 0) {
+                // `for n in rack` walks the rack's links too. Left out, every
+                // read-only rack loop registered its snapshot with the rack:
+                // a write, so two tasks reading one rack corrupted it, and a
+                // loop cost seven times as much (#2871).
+                let walks_links = |t: &Type| self.holds_link(t) || self.typed.types.is_rack(t);
+                if self.ty(iter).is_some_and(walks_links) && self.quiet(body, 0) {
                     self.out.insert(iter.id);
                 }
             }

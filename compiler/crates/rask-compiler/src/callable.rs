@@ -13,7 +13,7 @@
 use rask_ast::decl::DeclKind;
 use rask_miri::{Allowed, Limits, Stop};
 
-use crate::emit::{BackEnd, BuildMode, Entry};
+use crate::emit::{BackEnd, Entry};
 use crate::CheckResult;
 
 /// Interpreted frames deep a call may go.
@@ -58,7 +58,7 @@ impl Callable {
         let folded = rask_mir::Folded::default();
         let sources = crate::source_map(&result.source_files);
         let input = BackEnd { mono: &mono, typed: &result.typed, decls: &decls, folded: &folded, package_modules: &modules, sources: &sources };
-        let (interp, emitted) = crate::emit::emit_interp(&input, &Entry::Comptime, BuildMode::Debug);
+        let (interp, emitted) = crate::emit::emit_interp(&input, &Entry::Comptime, &rask_ast::Profile::debug());
         let mut errors: Vec<String> = emitted
             .diagnostics
             .iter()

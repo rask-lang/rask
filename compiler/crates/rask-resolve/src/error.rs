@@ -118,6 +118,10 @@ impl ResolveError {
         }
     }
 
+    pub fn undeclared_dependency(importer: String, name: String, span: Span) -> Self {
+        Self { kind: ResolveErrorKind::UndeclaredDependency { importer, name }, span }
+    }
+
     pub fn unknown_package(path: Vec<String>, span: Span) -> Self {
         Self {
             kind: ResolveErrorKind::UnknownPackage { path },
@@ -161,6 +165,10 @@ impl ResolveError {
             kind: ResolveErrorKind::NoSuchPackageMember { package, member, suggestion },
             span,
         }
+    }
+
+    pub fn not_in_c_header(alias: String, member: String, skipped: Option<String>, span: Span) -> Self {
+        Self { kind: ResolveErrorKind::NotInCHeader { alias, member, skipped }, span }
     }
 
     pub fn shadows_module(name: String, module: String, imported_at: Span, span: Span) -> Self {
@@ -227,6 +235,25 @@ pub enum ResolveErrorKind {
     #[error("`{name}` is only bound where the test held")]
     ReadInElse { name: String },
 
+    /// In a file without main(), a const a declaration reads stays at module
+    /// level and has its value before any statement runs, so it can't read
+    /// a variable a statement binds (struct.modules/PS4).
+    #[error("const `{konst}` reads `{name}`, which the script sets")]
+    ConstReadsScriptVariable { name: String, konst: String, reader: rask_ast::decl::ConstReader },
+
+    /// In a file without main(), a statement binds the name of a const a
+    /// declaration reads. The const isn't in the script's source order, so
+    /// the script would read its own variable after it (struct.modules/PS4).
+    #[error("the script binds `{konst}`, the name of a module-level const")]
+    ScriptRebindsKeptConst { konst: String, reader: rask_ast::decl::ConstReader },
+
+    /// A branch reads a name its condition bound inside an expression-form
+    /// `unsafe`: `if unsafe p.q? as q { use(q) }`. `unsafe e` means
+    /// `unsafe { e }`, so the `unsafe` takes the whole test and the name ends
+    /// with it.
+    #[error("`{name}` is bound inside the `unsafe`, so it ends there")]
+    BoundInsideUnsafe { name: String, unsafe_span: Span, test: UnsafeTest },
+
     /// Two tests (or two benchmarks) in one file with one name. The name is
     /// how a test is picked: `-f`, the runner's report, sim's replay line.
     #[error("two {kind}s named \"{name}\"")]
@@ -275,6 +302,11 @@ pub enum ResolveErrorKind {
     #[error("unknown package: `{}`", if path.is_empty() { "<empty>".to_string() } else { path.join(".") })]
     UnknownPackage { path: Vec<String> },
 
+    /// Dependency `importer` imports dependency `name`, which its own
+    /// manifest doesn't declare (struct.build/D3b).
+    #[error("`{importer}` imports `{name}`, which its rask.toml doesn't declare")]
+    UndeclaredDependency { importer: String, name: String },
+
     #[error("`{name}` is a `scope \"{scope}\"` dependency and this build doesn't link it")]
     ScopedDependencyUse { name: String, scope: String },
 
@@ -306,4 +338,23 @@ pub enum ResolveErrorKind {
         member: String,
         suggestion: Option<String>,
     },
+
+    /// `c.member` where the imported C header's translation has no such name,
+    /// and why it was skipped, when it was.
+    #[error("`{alias}.{member}` isn't in the imported header")]
+    NotInCHeader {
+        alias: String,
+        member: String,
+        skipped: Option<String>,
+    },
+}
+
+/// The kind of test whose binding an expression-form `unsafe` swallowed,
+/// which decides the fix: `(unsafe …)? as x` or `(unsafe …) is P(x)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsafeTest {
+    /// `e? as x`
+    Present,
+    /// `e is P(x)`
+    Pattern,
 }

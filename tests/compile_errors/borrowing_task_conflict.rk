@@ -51,6 +51,40 @@ func both(f: func(), g: func()) {
     h.join()!
 }
 
+// Builds a new closure on every call, but it calls `f`, which both sides
+// may share.
+func twice(f: func()) -> func() {
+    return || {
+        f()
+        f()
+    }
+}
+
+func through_a_made_closure(f: func()) {
+    // ERROR: `twice(f)` carries `f`, so both sides may run the same closure [E0961]
+    let t = ThreadPool.spawn(requires_pool: false) { twice(f)() }
+    twice(f)()
+    t.join()!
+}
+
+// `counter` builds a new closure on every call, but this one call's closure
+// is held in `c` and run on both sides, so both bump the same `n`.
+func counter() -> func() -> i64 {
+    mut n = 0
+    return || {
+        n += 1
+        return n
+    }
+}
+
+func one_made_closure_on_both_sides() {
+    let c = counter()
+    let t = ThreadPool.spawn(requires_pool: false) { c() }
+    // ERROR: one call's closure, run in the task and beside it [E0961]
+    c()
+    t.join()!
+}
+
 func through_a_field(h: Holder) {
     // ERROR: reached through a field, the same closure twice [E0961]
     let t = ThreadPool.spawn(requires_pool: false) { (h.f)() }
@@ -122,6 +156,29 @@ func main() {
     let h16 = ThreadPool.spawn(requires_pool: false) { run_it(pulse) }
     run_it(pulse)
     h16.join()!
+    // Calling a function value reads it, so replacing it beside a task that
+    // calls it frees the closure the task is running.
+    mut made = counter()
+    // ERROR: the task calls `made` while the frame replaces it [E0960]
+    let h17 = ThreadPool.spawn(requires_pool: false) { made() }
+    made = counter()
+    println("{h17.join()!} {made()}")
+    mut lit = || { println("a") }
+    // ERROR: the task calls `lit` while the frame replaces it [E0960]
+    let h18 = ThreadPool.spawn(requires_pool: false) { run_it(lit) }
+    lit = || { println("b") }
+    h18.join()!
+    // The other way round: the task replaces what the frame calls.
+    mut known = || { println("c") }
+    // ERROR: the frame calls `known` while the task replaces it [E0960]
+    let h19 = ThreadPool.spawn(requires_pool: false) { known = || { println("d") } }
+    known()
+    h19.join()!
+    let gone = Vec.from([1, 2])
+    // ERROR: `discard` frees `gone` while the task reads it (#2955) [E0960]
+    let h20 = ThreadPool.spawn(requires_pool: false) { gone.len() }
+    discard gone
+    println("{h20.join()!}")
 
     let tick = || { count += 1 }
     // ERROR: one closure that writes `count`, run twice at once [E0964]
@@ -148,6 +205,10 @@ func main() {
     let h12 = ThreadPool.spawn(requires_pool: false) { p.x = v.len().to<i64>()! }
     p.y = v.len().to<i64>()!
     h12.join()!
+    // `chars()` builds each side its own closure from a string (#2813).
+    let h30 = ThreadPool.spawn(requires_pool: false) { "bb".chars().count() }
+    println("{"cc".chars().count()}")
+    println("{h30.join()!}")
     let h13 = ThreadPool.spawn(requires_pool: false) { n1.hp + n2.hp }
     println("{v.len()}")
     println("{h13.join()!}")

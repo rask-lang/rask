@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `Plain` takes no type arguments, written through a package-qualified
+// receiver or not (#2650).
+import liba
+
+func main() {
+    let q = liba.Plain<i64>.A(1)
+    match q {
+        liba.Plain.A(n) => println("{n}")
+        liba.Plain.B => println("b")
+    }
+}

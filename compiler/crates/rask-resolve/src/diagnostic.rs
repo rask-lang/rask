@@ -128,6 +128,55 @@ impl ToDiagnostic for crate::ResolveError {
                     .with_why("the else branch runs when the test failed, so the name it would have bound has no value there")
             }
 
+            ConstReadsScriptVariable { name, konst, reader } => {
+                use rask_ast::decl::ConstReader;
+                let (who, fix) = match reader {
+                    ConstReader::Function(d) => (
+                        format!("`{d}` reads `{konst}`"),
+                        format!("pass `{name}` to `{d}` as an argument, or compute `{konst}` without it"),
+                    ),
+                    ConstReader::Declaration(Some(d)) => (
+                        format!("`{d}` reads `{konst}`"),
+                        format!("compute `{konst}` without `{name}`"),
+                    ),
+                    ConstReader::Declaration(None) => (
+                        format!("a declaration reads `{konst}`"),
+                        format!("compute `{konst}` without `{name}`"),
+                    ),
+                    ConstReader::Const(c) => (
+                        format!("const `{c}` reads `{konst}`, and a declaration reads `{c}`"),
+                        format!("compute `{konst}` without `{name}`"),
+                    ),
+                };
+                Diagnostic::error(format!("const `{konst}` reads `{name}`, which the script sets"))
+                    .with_code("E0234")
+                    .with_primary(self.span, format!("{who}, so `{konst}` has its value before the script runs"))
+                    .with_fix(fix)
+                    .with_why("in a file without main(), a const only the script reads runs in source order with the statements around it; one a declaration reads has its value before any statement runs")
+            }
+
+            ScriptRebindsKeptConst { konst, reader } => {
+                let who = reader.describe();
+                Diagnostic::error(format!("the script binds `{konst}`, the name of a const {who} reads"))
+                    .with_code("E0235")
+                    .with_primary(self.span, format!("{who} reads this const, so it stays at module level"))
+                    .with_fix(format!("rename the const or the script's `{konst}`"))
+                    .with_why("in a file without main(), a const a declaration reads has its value before the script runs, so a statement after it would read the script's variable, not the const")
+            }
+
+            BoundInsideUnsafe { name, unsafe_span, test } => {
+                let fixed = match test {
+                    crate::error::UnsafeTest::Present => format!("`(unsafe …)? as {name}`"),
+                    crate::error::UnsafeTest::Pattern => "`(unsafe …) is …`".to_string(),
+                };
+                Diagnostic::error(format!("`{name}` is bound inside the `unsafe`, so it ends there"))
+                    .with_code("E1032")
+                    .with_primary(self.span, format!("`{name}` isn't visible here"))
+                    .with_secondary(*unsafe_span, format!("this `unsafe` covers the whole test, the binding of `{name}` included"))
+                    .with_fix(format!("put the `unsafe` and the value it reads in parentheses, so the binding is outside it: {fixed}"))
+                    .with_why("`unsafe e` means `unsafe { e }`, so it takes everything after it, the binding too, and a name bound inside a block ends with the block")
+            }
+
             DuplicateTest { kind, name, previous } => {
                 Diagnostic::error(format!("two {kind}s named \"{name}\""))
                     .with_code("E0217")
@@ -249,6 +298,14 @@ impl ToDiagnostic for crate::ResolveError {
                     .with_why("imported packages must exist in the project or be declared as dependencies")
             }
 
+            UndeclaredDependency { importer, name } => {
+                Diagnostic::error(format!("`{importer}` imports `{name}`, which its rask.toml doesn't declare"))
+                    .with_code("E0233")
+                    .with_primary(self.span, format!("`{name}` is not a dependency of `{importer}`"))
+                    .with_fix(format!("add `{name}` under `[dependencies]` in `{importer}`'s rask.toml"))
+                    .with_why(format!("a package imports only what its own manifest declares, so whether `{importer}` builds doesn't depend on what the program using it depends on [struct.build/D3b]"))
+            }
+
             ScopedDependencyUse { name, scope } => {
                 let keeps_it = if scope == "dev" {
                     "a debug build or `rask test`"
@@ -353,9 +410,9 @@ impl ToDiagnostic for crate::ResolveError {
                 ))
                 .with_code("E0213")
                 .with_primary(self.span, format!("declared here as `{}`", current))
-                // The earlier declaration is usually in the stdlib, and a span
-                // from another file renders as a blank line against this one —
-                // so name the signature rather than pointing at it.
+                // The earlier declaration is usually in another package, and a
+                // span from another file renders as a blank line against this
+                // one — so name the signature rather than pointing at it.
                 .with_note(format!("already declared as `{}`", previous))
                 .with_help(format!(
                     "match the existing declaration, or drop this one — `{}` is already in scope",
@@ -364,10 +421,8 @@ impl ToDiagnostic for crate::ResolveError {
                 .with_fix(previous.clone())
                 .with_why(
                     "an `extern` name is a single symbol in the linked program, so two \
-                     signatures for it can't both be right. The stdlib declares some C \
-                     functions itself — std.fs declares `strlen` — and a second declaration \
-                     used to replace it silently, which left the stdlib's own calls checked \
-                     against the wrong signature",
+                     signatures for it can't both be right: calls through one of them \
+                     would pass the wrong arguments",
                 )
             }
 
@@ -460,6 +515,18 @@ impl ToDiagnostic for crate::ResolveError {
                     None => d.with_help(format!(
                         "check the spelling against `{}`'s public declarations",
                         package
+                    )),
+                }
+            }
+            NotInCHeader { alias, member, skipped } => {
+                let d = Diagnostic::error(format!("`{}.{}` isn't in the imported header", alias, member))
+                    .with_code("E0231")
+                    .with_primary(self.span, "not translated");
+                match skipped {
+                    Some(why) => d.with_note(format!("`{}` was skipped: {}", member, why)),
+                    None => d.with_note(format!(
+                        "no declaration named `{}`; `rask bindc` shows what the header translates to",
+                        member
                     )),
                 }
             }

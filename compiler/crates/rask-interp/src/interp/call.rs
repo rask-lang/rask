@@ -198,7 +198,7 @@ impl Interpreter {
             // An argument that isn't one (a temporary) gets storage of its
             // own, since nobody can see what is written there. Either way the
             // binding is borrowed, which a closure built here has to know (CM3).
-            if param.is_mutate {
+            if self.param_is_mutate(func, param) {
                 let cell = lent.get(i).cloned().flatten().unwrap_or_else(|| crate::env::slot(arg));
                 self.env.define_lent(param.name.clone(), cell);
                 continue;
@@ -232,8 +232,10 @@ impl Interpreter {
             }
             _ => {}
         }
-        for param in func.params.iter().filter(|p| p.is_mutate) {
-            if let Some(v) = self.env.get(&param.name) {
+        let mutate_params: Vec<&str> =
+            func.params.iter().filter(|p| self.param_is_mutate(func, p)).map(|p| p.name.as_str()).collect();
+        for name in mutate_params {
+            if let Some(v) = self.env.get(name) {
                 self.hand_resources_to_caller(&v, caller_depth);
             }
         }
@@ -480,6 +482,13 @@ impl Interpreter {
 
     /// Report a panic that fired during unwind and was contained (E3). The first
     /// panic remains the task's panic; this one goes to stderr and continues.
+    /// Is this parameter `mutate`? Written, or a bare `self` the checker
+    /// inferred as `mutate` (GC9), which binds the same way.
+    fn param_is_mutate(&self, func: &FnDecl, param: &rask_ast::decl::Param) -> bool {
+        param.is_mutate
+            || (param.name == "self" && !param.is_take && self.mutate_self_fns.contains(&func.id))
+    }
+
     fn report_secondary_panic(&self, diag: &RuntimeDiagnostic) {
         let msg = match &diag.error {
             RuntimeError::Panic(m) => m.clone(),
@@ -562,7 +571,7 @@ fn binding_name(kind: &StmtKind) -> Option<&str> {
 pub(super) fn result_sides(ty: &TypeExpr) -> Option<(&TypeExpr, &TypeExpr)> {
     match ty {
         TypeExpr::Result { ok, err } => Some((ok, err)),
-        TypeExpr::Named { path, args } if path.len() == 1 && path[0] == "Result" => match args.as_slice() {
+        TypeExpr::Named { path, args, .. } if path.len() == 1 && path[0] == "Result" => match args.as_slice() {
             [ok, err] => Some((ok, err)),
             _ => None,
         },
@@ -575,7 +584,7 @@ pub(super) fn result_sides(ty: &TypeExpr) -> Option<(&TypeExpr, &TypeExpr)> {
 pub(super) fn optional_depth(ty: &TypeExpr) -> usize {
     match ty {
         TypeExpr::Optional(inner) => 1 + optional_depth(inner),
-        TypeExpr::Named { path, args } if path.len() == 1 && path[0] == "Option" && args.len() == 1 => {
+        TypeExpr::Named { path, args, .. } if path.len() == 1 && path[0] == "Option" && args.len() == 1 => {
             1 + optional_depth(&args[0])
         }
         // `T or none` is `T?` (type.optionals/OPT1): the parser reads it as a

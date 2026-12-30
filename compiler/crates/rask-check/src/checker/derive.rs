@@ -91,12 +91,20 @@ impl TypeChecker {
                 self.derived_written.insert(id);
             }
             let program_type = !matches!(self.types.declared_by(id), TypeOwner::Stdlib);
-            self.derive_span = self.types.declared_at(id).filter(|_| program_type).unwrap_or(SP);
+            // A stdlib type's derived methods carry its stdlib span too. The
+            // passes that skip the stdlib unless something reaches it go by
+            // span, so with the empty span every one of them (~450) was rooted,
+            // lowered and ownership-checked on every `rask check` (#2828).
+            self.derive_span = self.types.declared_at(id).unwrap_or(SP);
             let derived = |methods: &[rask_types::MethodSig], name: &str| {
                 methods.iter().any(|m| m.name == name && m.origin == rask_types::MethodOrigin::Structural)
             };
             let mut written = Vec::new();
             let mut params: &[String] = &[];
+            // The derived bodies name the type in code (`Cat.Black`,
+            // `Cat { .. }`), so they use the symbol: the written name can
+            // belong to another type in scope.
+            let symbol = self.types.type_name(id);
             match &def {
                 // A generic type's methods are written once over its
                 // parameters and instantiated like hand-written ones. Its
@@ -108,7 +116,7 @@ impl TypeChecker {
                 // written `clone`, native copied the value in place and freed
                 // the source before reading the vector it was deep-copying
                 // (#1434).
-                TypeDef::Struct { name, type_params, fields, methods, .. }
+                TypeDef::Struct { type_params, fields, methods, .. }
                     if !type_params.is_empty() =>
                 {
                     params = type_params;
@@ -127,35 +135,35 @@ impl TypeChecker {
                             written.extend(self.compare_family(methods, body));
                         }
                         if derived(methods, "clone") {
-                            let body = self.struct_clone(name, fields, params);
+                            let body = self.struct_clone(&symbol, fields, params);
                             written.push(self.method("clone", false, "Self", body));
                         }
                     }
                 }
-                TypeDef::Enum { name, type_params, variants, methods, .. }
+                TypeDef::Enum { type_params, variants, methods, .. }
                     if !type_params.is_empty() =>
                 {
                     params = type_params;
                     if !variants.is_empty() {
                         if derived(methods, "eq") {
-                            let body = self.enum_eq(id, name, variants);
+                            let body = self.enum_eq(id, &symbol, variants);
                             written.push(self.method("eq", true, "bool", body));
                         }
                         if derived(methods, "hash") {
-                            let body = self.enum_hash(id, name, variants);
+                            let body = self.enum_hash(id, &symbol, variants);
                             written.push(self.method("hash", false, "u64", body));
                         }
                         if variants.iter().any(|(_, tys)| !tys.is_empty()) && derived(methods, "compare") {
-                            let body = self.enum_compare(id, name, variants);
+                            let body = self.enum_compare(id, &symbol, variants);
                             written.extend(self.compare_family(methods, body));
                         }
                         if derived(methods, "clone") {
-                            let body = self.enum_clone(id, name, variants, params);
+                            let body = self.enum_clone(id, &symbol, variants, params);
                             written.push(self.method("clone", false, "Self", body));
                         }
                     }
                 }
-                TypeDef::Struct { name, fields, methods, .. } => {
+                TypeDef::Struct { fields, methods, .. } => {
                     let has_body = program_type || !fields.is_empty();
                     if has_body && derived(methods, "eq") {
                         let body = self.struct_eq(fields);
@@ -170,31 +178,31 @@ impl TypeChecker {
                         written.extend(self.compare_family(methods, body));
                     }
                     if has_body && derived(methods, "clone") {
-                        let body = self.struct_clone(name, fields, &[]);
+                        let body = self.struct_clone(&symbol, fields, &[]);
                         written.push(self.method("clone", false, "Self", body));
                     }
                 }
-                TypeDef::Enum { name, variants, methods, .. } => {
+                TypeDef::Enum { variants, methods, .. } => {
                     if variants.is_empty() {
                         continue;
                     }
                     if derived(methods, "eq") {
-                        let body = self.enum_eq(id, name, variants);
+                        let body = self.enum_eq(id, &symbol, variants);
                         written.push(self.method("eq", true, "bool", body));
                     }
                     if derived(methods, "hash") {
-                        let body = self.enum_hash(id, name, variants);
+                        let body = self.enum_hash(id, &symbol, variants);
                         written.push(self.method("hash", false, "u64", body));
                     }
                     // A fieldless enum compares its tags in place; with
                     // payloads there's more to compare, and nothing else
                     // writes it (#1774).
                     if variants.iter().any(|(_, tys)| !tys.is_empty()) && derived(methods, "compare") {
-                        let body = self.enum_compare(id, name, variants);
+                        let body = self.enum_compare(id, &symbol, variants);
                         written.extend(self.compare_family(methods, body));
                     }
                     if derived(methods, "clone") {
-                        let body = self.enum_clone(id, name, variants, &[]);
+                        let body = self.enum_clone(id, &symbol, variants, &[]);
                         written.push(self.method("clone", false, "Self", body));
                     }
                 }
@@ -528,7 +536,7 @@ impl TypeChecker {
             .iter()
             .map(|(f, ty)| {
                 let v = self.path("self", f);
-                rask_ast::expr::FieldInit { name: f.clone(), value: self.clone_of(v, ty, params, &mut body) }
+                rask_ast::expr::FieldInit { name: f.clone(), value: self.clone_of(v, ty, params, &mut body), name_span: rask_ast::Span::new(0, 0) }
             })
             .collect();
         let lit = self.expr(ExprKind::StructLit {
@@ -538,7 +546,7 @@ impl TypeChecker {
             spread: None,
             comptime_fields: Vec::new(),
             declared: None,
-            reflected: Vec::new(),
+            reflected: Vec::new(), name_span: rask_ast::Span::new(0, 0)
         });
         body.push(self.ret(lit));
         body
@@ -1128,11 +1136,11 @@ impl TypeChecker {
                 return self.expr(ExprKind::StructLit {
                     name,
                     type_args,
-                    fields: vec![rask_ast::expr::FieldInit { name: "value".to_string(), value }],
+                    fields: vec![rask_ast::expr::FieldInit { name: "value".to_string(), value, name_span: rask_ast::Span::new(0, 0) }],
                     spread: None,
                     comptime_fields: Vec::new(),
                     declared: None,
-                    reflected: Vec::new(),
+                    reflected: Vec::new(), name_span: rask_ast::Span::new(0, 0)
                 });
             }
         }
@@ -1544,7 +1552,7 @@ impl TypeChecker {
             for field in &fields {
                 self.pattern_targets.insert(field.id, rask_types::PatternTarget::Binding);
             }
-            self.pat(PatternKind::Constructor { name: path.to_string(), fields, as_type: None })
+            self.pat(PatternKind::Constructor { name: path.to_string(), fields, as_type: None, name_span: rask_ast::Span::new(0, 0) })
         };
         self.pattern_targets.insert(
             pattern.id,
@@ -1559,7 +1567,7 @@ impl TypeChecker {
             self.pat(PatternKind::Ident(path.to_string()))
         } else {
             let fields: Vec<Pattern> = (0..n).map(|_| self.pat(PatternKind::Wildcard)).collect();
-            self.pat(PatternKind::Constructor { name: path.to_string(), fields, as_type: None })
+            self.pat(PatternKind::Constructor { name: path.to_string(), fields, as_type: None, name_span: rask_ast::Span::new(0, 0) })
         };
         self.pattern_targets.insert(
             pattern.id,
@@ -1596,7 +1604,7 @@ impl TypeChecker {
     }
 
     fn field(&mut self, object: Expr, name: &str) -> Expr {
-        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string(), reflected: false, type_args: Vec::new() })
+        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string(), reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0) })
     }
 
     /// An operator in its desugared form, marked as one.
@@ -1616,7 +1624,7 @@ impl TypeChecker {
             object: Box::new(object),
             method: method.to_string(),
             type_args: None,
-            args: args.into_iter().map(|e| CallArg { name: None, mode: ArgMode::Default, expr: e }).collect(),
+            args: args.into_iter().map(|e| CallArg { name: None, mode: ArgMode::Default, expr: e, name_span: rask_ast::Span::new(0, 0) }).collect(), method_span: rask_ast::Span::new(0, 0)
         })
     }
 
@@ -1630,7 +1638,7 @@ impl TypeChecker {
         }
         self.expr(ExprKind::Call {
             func: Box::new(callee),
-            args: args.into_iter().map(|e| CallArg { name: None, mode: ArgMode::Default, expr: e }).collect(),
+            args: args.into_iter().map(|e| CallArg { name: None, mode: ArgMode::Default, expr: e, name_span: rask_ast::Span::new(0, 0) }).collect(),
         })
     }
 

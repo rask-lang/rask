@@ -31,15 +31,16 @@ pub fn is_unary_operator(method: &str) -> bool {
     operator_interface(method).is_some_and(is_unary_operator_interface)
 }
 
-/// What one operand contributes to a conformance key — the spelling a header
-/// would have written. `None` for a type no conformance can name: a tuple, a
-/// closure, an inference variable still settling.
-pub fn conformance_spelling(ty: &Type, types: &super::TypeTable) -> Option<String> {
+/// What one operand contributes to a conformance key, keyed the way a
+/// header's argument is (`TypeTable::applied_key_for`). `None` for a type no
+/// conformance can name: a tuple, a closure, an inference variable still
+/// settling.
+fn conformance_arg(ty: &Type, types: &super::TypeTable) -> Option<TypeExpr> {
     match ty {
-        Type::Named(id) | Type::Generic { base: id, .. } => Some(types.type_name(*id)),
-        Type::UnresolvedNamed(name) => Some(name.clone()),
-        Type::UnresolvedGeneric { name, .. } => Some(name.clone()),
-        _ => super::type_table::primitive_spelling(ty).map(str::to_string),
+        Type::Named(id) | Type::Generic { base: id, .. } => Some(types.key_arg(*id)),
+        Type::UnresolvedNamed(name) => Some(TypeExpr::named(name.clone())),
+        Type::UnresolvedGeneric { name, .. } => Some(TypeExpr::named(name.clone())),
+        _ => super::type_table::primitive_spelling(ty).map(TypeExpr::named),
     }
 }
 
@@ -175,10 +176,10 @@ impl TypeChecker {
                     _ => PairOutcome::Defer,
                 };
             }
-            let Some(spelling) = conformance_spelling(&rhs, &self.types) else {
+            let Some(arg) = conformance_arg(&rhs, &self.types) else {
                 return PairOutcome::NotAnOperator;
             };
-            TypeExpr::generic(interface_base, vec![TypeExpr::named(spelling)])
+            TypeExpr::generic(interface_base, vec![arg])
         };
 
         if !self.types.declares_conformance_to_at(recv, self_id, iface.clone(), &applied) {
@@ -270,8 +271,8 @@ impl TypeChecker {
         {
             return Ok(None);
         }
-        let Some(spelling) = conformance_spelling(&rhs, &self.types) else { return Ok(None) };
-        let applied = TypeExpr::generic(interface_base, vec![TypeExpr::named(spelling)]);
+        let Some(arg) = conformance_arg(&rhs, &self.types) else { return Ok(None) };
+        let applied = TypeExpr::generic(interface_base, vec![arg]);
 
         let mut found: Vec<Type> = Vec::new();
         // The program's own interface of this name first, then the stdlib's,
@@ -397,15 +398,13 @@ impl TypeChecker {
         // both names as the header wrote them (`conformance_method_name`):
         // `Duration`, not the `Duration#57` a program type sharing a stdlib
         // type's name is minted.
-        let minted = self.types.type_name(self_id);
-        let self_name = self.types.written_name(&minted).to_string();
-        let applied_base = self.types.interface_name(applied);
-        let written_rhs = applied
-            .args()
-            .first()
-            .and_then(TypeExpr::name)
-            .map(|r| self.types.written_name(&r).to_string());
-        let rhs = rask_stdlib::operators::filed_rhs(&self_name, &applied_base, written_rhs.as_deref());
+        // Whether the method is filed with a right-hand side depends on
+        // which operator it is, not on what `applied`'s name resolves to
+        // here: a program's own `interface Sub` would answer to that name.
+        let Some(interface_base) = operator_interface(method) else { return PairOutcome::NotAnOperator };
+        let self_name = self.types.written_type_name(self_id);
+        let written_rhs = applied.args().first().and_then(|a| self.types.written_arg_name(a));
+        let rhs = rask_stdlib::operators::filed_rhs(&self_name, interface_base, written_rhs.as_deref());
         let filed = rhs
             .as_ref()
             .map(|r| format!("{}${}", method, r))

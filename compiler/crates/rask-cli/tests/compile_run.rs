@@ -957,6 +957,29 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// A refused hand-on of a borrowed part is one error: the value went on,
+/// wrongly, so the leak checks don't also ask for the drop (#2542).
+#[test]
+fn a_refused_hand_on_is_not_also_a_leak() {
+    let (failed, out) = compile_error_output("refused_hand_on_not_leaked.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[").count(), 2, "{out}");
+    assert!(out.contains("error[E0899]") && out.contains("error[E0835]"), "{out}");
+}
+
+/// The capture clash names the holder the code goes on to use, the same one
+/// every run: it was picked in hash order, so `run` and `s2` alternated
+/// (#2606). Hash order changes per process, so check several runs.
+#[test]
+fn a_capture_clash_names_the_holder_used_later() {
+    for _ in 0..6 {
+        let (failed, out) = compile_error_output("sequence_holds_mutate_receiver.rk");
+        assert!(failed, "{out}");
+        assert!(out.contains("captured for writing by `run`"), "{out}");
+        assert!(!out.contains("captured for writing by `s2`"), "{out}");
+    }
+}
+
 /// A generic written out per instance reports a mistake every instance
 /// makes once, naming the instances (#2812).
 #[test]
@@ -1108,6 +1131,212 @@ fn raw_pointer_null_checks_follow_build_mode_and_attributes() {
     assert!(!panicked(&release_plain, "null pointer"), "{release_plain:?}");
     let debug_unchecked = run(false, &["a", "b", "c"]);
     assert!(!panicked(&debug_unchecked, "null pointer"), "{debug_unchecked:?}");
+    // Through a field of the pointee: the address read is past null (#2785).
+    let field_method = run(false, &["a", "b", "c", "d"]);
+    assert!(panicked(&field_method, "null pointer read"), "{field_method:?}");
+    let field_write = run(false, &["a", "b", "c", "d", "e"]);
+    assert!(panicked(&field_write, "null pointer write"), "{field_write:?}");
+}
+
+/// struct.build/PR1-PR4: a profile from the root's `[profiles]` builds into
+/// `build/<name>/` with its own keys over its parent's. `release-safe` keeps
+/// the pointer checks a release drops; `tiny` inherits that and strips the
+/// binary. `cfg.debug` follows the base, `cfg.profile` the name.
+#[test]
+fn declared_profiles_build_with_their_settings() {
+    let rask = rask_binary();
+    let dir = std::env::temp_dir()
+        .join(format!("rask_profiles_{}_{}", std::process::id(), next_tmp_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("rask.toml"),
+        "schema = \"rask-package@3\"\n\n[package]\nname = \"prof\"\nversion = \"0.1.0\"\n\
+         description = \"profiles\"\nlicense = \"MIT\"\n\n\
+         [profiles.release-safe]\ninherits = \"release\"\nchecks = true\n\n\
+         [profiles.tiny]\ninherits = \"release-safe\"\nopt-level = \"size\"\nstrip = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.rk"),
+        "func read(p: *i64) -> i64 {\n    return unsafe { *p }\n}\n\n\
+         func main() {\n\
+         \x20   comptime if cfg.debug {\n        println(\"debug base\")\n    } else {\n        println(\"release base\")\n    }\n\
+         \x20   comptime if cfg.profile == \"tiny\" {\n        println(\"named tiny\")\n    }\n\
+         \x20   let zero: i64 = 0\n\
+         \x20   let null: *i64 = unsafe transmute(zero)\n\
+         \x20   println(\"{read(null)}\")\n}\n",
+    )
+    .unwrap();
+
+    let build = |profile: &str| {
+        let out = Command::new(&rask)
+            .args(["build", "--profile", profile])
+            .arg(&dir)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("rask build");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), text)
+    };
+    let run = |profile: &str| {
+        let ran = Command::new(dir.join("build").join(profile).join("prof")).output().expect("run");
+        format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr))
+    };
+    // Section names, from the ELF section header string table. Enough to
+    // tell whether the link kept `.symtab` and `.debug_info`.
+    #[cfg(target_os = "linux")]
+    let sections = |profile: &str| {
+        let bytes = std::fs::read(dir.join("build").join(profile).join("prof")).unwrap();
+        let has = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
+        (has(b"\0.symtab\0"), has(b"\0.debug_info\0"))
+    };
+
+    for profile in ["release", "release-safe", "tiny"] {
+        let (ok, text) = build(profile);
+        assert!(ok, "--profile {profile} failed:\n{text}");
+    }
+    let safe = run("release-safe");
+    assert!(safe.contains("release base"), "{safe}");
+    assert!(safe.contains("null pointer read"), "checks = true keeps the check:\n{safe}");
+    assert!(!run("release").contains("null pointer read"), "release drops it");
+    let tiny = run("tiny");
+    assert!(tiny.contains("named tiny"), "{tiny}");
+    assert!(tiny.contains("null pointer read"), "inherited from release-safe:\n{tiny}");
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(sections("release-safe"), (true, false), "symbols kept, no DWARF");
+        assert_eq!(sections("tiny"), (false, false), "strip = true");
+    }
+
+    let (ok, text) = build("ghost");
+    assert!(!ok);
+    assert!(text.contains("no profile `ghost`; pick one of `debug`, `release`, `release-safe`, `tiny`"), "{text}");
+
+    // A broken profile fails every build, used or not.
+    std::fs::write(
+        dir.join("rask.toml"),
+        "schema = \"rask-package@3\"\n\n[package]\nname = \"prof\"\nversion = \"0.1.0\"\n\
+         description = \"profiles\"\nlicense = \"MIT\"\n\n\
+         [profiles.a]\ninherits = \"b\"\n\n[profiles.b]\ninherits = \"a\"\n\n\
+         [profiles.release]\ninherits = \"debug\"\n",
+    )
+    .unwrap();
+    let (ok, text) = build("debug");
+    assert!(!ok);
+    assert!(text.contains("profiles inherit from each other in a circle"), "{text}");
+    assert!(text.contains("`release` is built in and inherits from nothing"), "{text}");
+
+    // A single file has no manifest, so only the built-ins.
+    let single = Command::new(&rask)
+        .args(["run", "--profile", "tiny"])
+        .arg(dir.join("main.rk"))
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("rask run");
+    let text = String::from_utf8_lossy(&single.stderr);
+    assert!(!single.status.success());
+    assert!(text.contains("no profile `tiny` for a single file"), "{text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A release build drops `test` blocks (`std.testing/T1`), including after a
+/// build script writes `.rk-gen/` and the packages are discovered again, on
+/// the script's first run and when its cached result is reused (#2905).
+#[test]
+fn release_build_with_a_build_script_drops_test_blocks() {
+    let rask = rask_binary();
+    let dir = std::env::temp_dir()
+        .join(format!("rask_gen_release_{}_{}", std::process::id(), next_tmp_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("rask.toml"),
+        "schema = \"rask-package@3\"\n\n[package]\nname = \"gen\"\nversion = \"0.1.0\"\n\
+         description = \"generated source\"\nlicense = \"MIT\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("build.rk"),
+        "func build(ctx: BuildContext) -> void or Error {\n\
+         \x20   try ctx.write_source(\"answer.rk\", \"func answer() -> i64 \\{ return 42 \\}\\n\")\n\
+         \x20   return\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.rk"),
+        "func main() {\n    println(\"{answer()}\")\n}\n\n\
+         test \"only a debug build compiles this\" {\n    let wrong: i64 = \"text\"\n}\n",
+    )
+    .unwrap();
+
+    for pass in ["first", "cached"] {
+        let out = Command::new(&rask)
+            .args(["build", "--release"])
+            .arg(&dir)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("rask build");
+        assert!(
+            out.status.success(),
+            "{pass} release build:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let ran = Command::new(dir.join("build").join("release").join("gen")).output().expect("run");
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "42\n", "{pass}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `rask run --interp` builds under the same profile a native run does: a
+/// package's declared profiles, the built-ins for a single file (#2906).
+#[test]
+fn interp_run_follows_the_profile() {
+    let rask = rask_binary();
+    let dir = std::env::temp_dir()
+        .join(format!("rask_interp_profile_{}_{}", std::process::id(), next_tmp_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("rask.toml"),
+        "schema = \"rask-package@3\"\n\n[package]\nname = \"ip\"\nversion = \"0.1.0\"\n\
+         description = \"interp profile\"\nlicense = \"MIT\"\n\n\
+         [profiles.fast]\ninherits = \"release\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.rk"),
+        "func main() {\n\
+         \x20   comptime if cfg.debug {\n        println(\"debug\")\n    } else {\n        println(\"release\")\n    }\n\
+         \x20   comptime if cfg.profile == \"fast\" {\n        println(\"named fast\")\n    }\n}\n",
+    )
+    .unwrap();
+
+    let run = |target: &std::path::Path, args: &[&str]| {
+        let out = Command::new(&rask)
+            .args(["run", "--interp"])
+            .args(args)
+            .arg(target)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("rask run --interp");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), text)
+    };
+
+    let (ok, text) = run(&dir.join("main.rk"), &["--release"]);
+    assert!(ok && text.contains("release") && !text.contains("debug"), "single file, --release:\n{text}");
+    let (ok, text) = run(&dir.join("main.rk"), &[]);
+    assert!(ok && text.contains("debug"), "single file:\n{text}");
+    let (ok, text) = run(&dir, &["--profile", "fast"]);
+    assert!(ok && text.contains("release\nnamed fast"), "package, --profile fast:\n{text}");
+    let (ok, text) = run(&dir, &["--profile", "ghost"]);
+    assert!(!ok && text.contains("no profile `ghost`"), "package, unknown profile:\n{text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// mem.unsafe/PT7: a pointer from `as_ptr()` on a local `Vec`, `string` or
@@ -1216,6 +1445,18 @@ fn a_field_default_that_does_io_is_rejected() {
     assert!(!out.contains("__decode_default"), "the generated name leaked into the message: {out}");
 }
 
+/// #2801: a generic copy with two resource parameters blames each lost value
+/// on the parameter that put it there, not on the first linear one.
+#[test]
+fn a_lost_resource_names_the_type_parameter_it_came_from() {
+    let (failed, out) = compile_error_output("generic_frees_resource.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("`pair_kill` frees a `Heap`, and this call puts `B` = `Tok` in it"), "{out}");
+    assert!(out.contains("`pair_kill` frees a `Heap`, and this call puts `A` = `Tik` in it"), "{out}");
+    assert!(out.contains("`pair_toss` drops elements with `discard`, and this call gives it `B` = `Tok`"), "{out}");
+    assert!(out.contains("`pair_toss` drops elements with `discard`, and this call gives it `A` = `Tik`"), "{out}");
+}
+
 /// A compile-time call reading a run-time variable names it. It used to say
 /// the code "can't be built to run on its own", with no hint which name.
 #[test]
@@ -1226,6 +1467,9 @@ fn a_comptime_value_reading_a_runtime_variable_names_it() {
     assert!(out.contains("`base` only has a value at run time"), "{out}");
     assert!(out.contains("`base` is declared here"), "{out}");
     assert!(!out.contains("`y`"), "a `let` inside the block is known while compiling: {out}");
+    // #2693: a local named like a module const is the local, not the const.
+    assert_eq!(out.matches("`DEBUG` only has a value at run time").count(), 3, "{out}");
+    assert!(out.contains("`N` only has a value at run time"), "{out}");
 }
 
 /// #1552: a compile-time value is computed while compiling or the program
@@ -3138,6 +3382,30 @@ fn error_resource_unconsumed_in_test_body() {
     );
 }
 
+// A `??` whose fallback settles only in the retry of deferred calls (#2817).
+#[test]
+fn run_coalesce_late_fallback() {
+    let (out, code) = compile_and_run("coalesce_late_fallback.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "2");
+}
+
+// A call that builds a new closure from a string, like `chars()`, gives
+// each side of a task its own (#2813).
+#[test]
+fn run_task_beside_fresh_sequences() {
+    let (out, code) = compile_and_run("task_fresh_sequences.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "2 2");
+}
+
+#[test]
+fn run_tasks_on_separate_counters() {
+    let (out, code) = compile_and_run("task_separate_counters.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "3 3");
+}
+
 // conc.sync/SH7. `Shared.local` is the opt-out — no lock at all — and this rule
 // is what makes it safe to reach for: taking one to a second task doesn't
 // compile. The default and both explicit locks pass, so the test also pins down
@@ -3957,6 +4225,20 @@ fn check_output_with(source: &str, flags: &[&str]) -> String {
     format!("{}{}", stdout, stderr)
 }
 
+// A mistake elsewhere in the program used to stop the branch a `comptime
+// func` call drops from being dropped, so its errors were reported on top
+// of the real one (#2766). Now only the real one is.
+#[test]
+fn comptime_call_drops_branch_despite_other_error() {
+    let out = check_output(
+        "comptime func small() -> bool {\n    return true\n}\n\n\
+         func other() -> i64 {\n    return \"oops\"\n}\n\n\
+         func main() {\n    comptime if small() {\n        println(\"small\")\n    } else {\n        let s: string = 1\n    }\n}\n",
+    );
+    assert!(out.contains("Check FAILED: 1 error"), "{out}");
+    assert!(out.contains(":6:5"), "the error is the one in `other`: {out}");
+}
+
 // E1015 names where an instance was made (#2567). A function value makes
 // one with no call: the label goes on the name, not on whatever call came
 // before it. A call inside a generic body that renders the same type
@@ -4667,6 +4949,38 @@ func main() {
 }
 "#);
     assert!(ok, "should type-check: {}", out);
+}
+
+// A libc header's declarations are the header's, whatever else is in the
+// build. fs.rk used to declare `strlen -> usize` and `fclose(*u8)` itself, and
+// those replaced the header's when fs was imported: `c.strlen` changed type
+// and `c.fclose(fp)` refused the header's own `FILE *` (#2984).
+#[test]
+fn c_import_type_does_not_depend_on_stdlib_imports() {
+    for prelude in ["", "import fs\n"] {
+        let rask = rask_binary();
+        let tmp = std::env::temp_dir().join(format!("rask_cstrlen_{}_{}.rk", std::process::id(), next_tmp_id()));
+        let source = format!(
+            "import c \"stdio.h\"\nimport c \"string.h\"\n{prelude}\n\
+             func main() {{\n\
+             \x20   let s = \"hello\".to_cstring()!\n\
+             \x20   let n: c_size = unsafe c.strlen(s.as_ptr())\n\
+             \x20   let m: usize = n.wrap<usize>()\n\
+             \x20   let back: c_size = m.wrap<c_size>()\n\
+             \x20   let fp = unsafe c.fopen(s.as_ptr(), \"r\".to_cstring()!.as_ptr())\n\
+             \x20   if fp != none {{\n\
+             \x20       unsafe c.fclose(fp)\n\
+             \x20   }}\n\
+             \x20   println(\"{{m}} {{back}}\")\n\
+             }}\n"
+        );
+        std::fs::write(&tmp, &source).unwrap();
+        let out = Command::new(&rask).arg("run").arg(&tmp).output().expect("failed to run rask run");
+        let _ = std::fs::remove_file(&tmp);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "with {prelude:?}: {text}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "5 5", "with {prelude:?}: {text}");
+    }
 }
 
 // CI3: a C call needs `unsafe`, reached through the namespace or not.
@@ -6545,6 +6859,193 @@ fn panic_reports_the_line_it_happened_on() {
                 "{backend}: line {not_want} is the call site, not where it failed:\n{out}"
             );
         }
+    }
+}
+
+const PANIC_IN_A_STDLIB_BODY_SRC: &str = r#"func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let fine = v.modify_many([0, 1], |mutate parts: Vec<i64>| parts.len())
+    let r = v.modify_many([0, 0], |mutate parts: Vec<i64>| parts.len())
+    print("{fine ?? 0} {r ?? 0}")
+}
+"#;
+
+/// A panic inside a stdlib function written in Rask names the user's call
+/// into it. The stdlib source has no file to name, so it printed a bare
+/// `panic: modify_many: index 0 appears twice` (#2880). The earlier call at
+/// line 5 returns normally and must not be the line reported.
+#[test]
+fn panic_in_a_stdlib_body_names_the_users_call() {
+    for interp in [false, true] {
+        let backend = if interp { "interp" } else { "native" };
+        let out = run_rask_run_source(PANIC_IN_A_STDLIB_BODY_SRC, interp);
+        assert!(
+            out.contains("panic at") && out.contains(":6: modify_many: index 0 appears twice"),
+            "{backend}: expected the panic at line 6, the second modify_many:\n{out}"
+        );
+    }
+}
+
+/// Each program panics inside the stdlib at the line named, after an earlier
+/// stdlib call on another line stored a location of its own.
+const STDLIB_PANICS_AFTER_ANOTHER_CALL: &[(&str, &str, &str)] = &[
+    // `to_vec` is inlined into `main` and runs the closure `zip_with` built;
+    // the panic is in that closure. It reported line 8, the `modify_many`
+    // before it, because nothing at line 10 stored a location.
+    ("inlined stdlib code running a stdlib closure", r#"func main() {
+    mut a: Vec<i64> = Vec.new()
+    a.push(1)
+    a.push(2)
+    mut b: Vec<i64> = Vec.new()
+    b.push(1)
+    let w = a.wide().zip_with(b.wide(), |x: i64, y: i64| x + y)
+    let fine = a.modify_many([0, 1], |mutate parts: Vec<i64>| parts.len())
+    print("{fine ?? 0}\n")
+    let out = w.to_vec()
+    print("{out.len()}\n")
+}
+"#, ":10: zip_with: lane counts differ"),
+    // The callback calls the stdlib at line 6 and returns; `modify_many`
+    // then panics. Line 6 was reported, the callback's call.
+    ("a callback calling the stdlib", r#"func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let r = v.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        let w = parts.wide()
+        parts.push(9)
+        return 0
+    })
+    print("{r ?? 0}\n")
+}
+"#, ":5: modify_many: the callback resized its Vec from 2 to 3"),
+    // The same with a runtime call in the callback, which stores its line
+    // for its own panics.
+    ("a callback calling the runtime", r#"func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let r = v.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        parts.push(3)
+        let x = parts[0]
+        return x
+    })
+    print("{r ?? 0}\n")
+}
+"#, ":5: modify_many: the callback resized its Vec from 2 to 3"),
+    // A task run in place panics inside a stdlib callback of its own and
+    // is caught at the join. The panic skipped that call's restore, so the
+    // outer `modify_many` named line 12, inside the finished task.
+    ("a caught panic in a task run in place", r#"import thread.ThreadPool
+import async.JoinError
+func main() {
+    mut outer: Vec<i64> = Vec.new()
+    outer.push(1)
+    outer.push(2)
+    let r = outer.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        let h = ThreadPool.spawn(requires_pool: false) {
+            mut v: Vec<i64> = Vec.new()
+            v.push(1)
+            v.push(2)
+            let q = v.modify_many([0, 1], |mutate p: Vec<i64>| {
+                panic("inner")
+                return 0
+            })
+            print("{q ?? 0}\n")
+        }
+        if h.join() is JoinError as e {
+            print("task failed: {e}\n")
+        }
+        parts.push(3)
+        return 0
+    })
+    print("{r ?? 0}\n")
+}
+"#, ":7: modify_many: the callback resized its Vec from 2 to 3"),
+    // A loop in a callback runs a sequence the stdlib built, whose closure
+    // divides by zero. It named line 7, the `modify_many` the loop is a
+    // callback of, not the loop.
+    ("a stdlib closure called from a callback", r#"func main() {
+    mut zs: Vec<i64> = Vec.new()
+    zs.push(0)
+    zs.push(1)
+    let z = zs[0]
+    let r = (0..10).step(z - z)
+    let s = zs.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        mut n = 0
+        for x in r.map(|x: i64| x + 1) {
+            n = n + x
+        }
+        return n
+    })
+    print("{s ?? 0}\n")
+}
+"#, ":9: division by zero"),
+];
+
+#[test]
+fn a_stdlib_panic_names_the_call_it_came_from() {
+    for (what, src, want) in STDLIB_PANICS_AFTER_ANOTHER_CALL {
+        for interp in [false, true] {
+            let backend = if interp { "interp" } else { "native" };
+            let out = run_rask_run_source(src, interp);
+            assert!(out.contains("panic at") && out.contains(want), "{backend}, {what}: expected `{want}`:\n{out}");
+        }
+    }
+}
+
+/// A call into a stdlib body that returned leaves no line behind. Line 7
+/// made one and returned; the full `push` at line 9 stores no location of
+/// its own and reported line 7.
+const STDLIB_CALL_THAT_RETURNED_SRC: &str = r#"func main() {
+    mut v: Vec<i64> = Vec.fixed(1)
+    v.push(1)
+    mut w: Vec<i64> = Vec.new()
+    w.push(1)
+    w.push(2)
+    let r = w.contains(3)
+    print("{r}\n")
+    v.push(2)
+}
+"#;
+
+/// A test whose stdlib callback panicked left its call as the site, and the
+/// next test's division by zero in a stdlib closure named line 5 of the
+/// first test.
+const STDLIB_PANIC_IN_AN_EARLIER_TEST_SRC: &str = r#"test "a callback panics" {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let r = v.modify_many([0, 1], |mutate parts: Vec<i64>| {
+        panic("callback")
+        return 0
+    })
+    check (r ?? 0) == 0
+}
+
+test "a range with step zero" {
+    mut zs: Vec<i64> = Vec.new()
+    zs.push(0)
+    let z = zs[0]
+    let r = (0..10).step(z - z)
+    mut n = 0
+    for x in r.map(|x: i64| x + 1) {
+        n = n + x
+    }
+    check n == 0
+}
+"#;
+
+#[test]
+fn a_finished_stdlib_call_is_not_named_later() {
+    for interp in [false, true] {
+        let backend = if interp { "interp" } else { "native" };
+        let out = run_rask_run_source(STDLIB_CALL_THAT_RETURNED_SRC, interp);
+        assert!(out.contains("push failed") && !out.contains(":7:"), "{backend}: line 7 returned:\n{out}");
+        let out = run_rask_test_source(STDLIB_PANIC_IN_AN_EARLIER_TEST_SRC, interp);
+        assert!(out.contains(":18: division by zero") && !out.contains(":5: division"), "{backend}: expected the second test's loop:\n{out}");
     }
 }
 
@@ -8510,13 +9011,14 @@ fn error_closure_consumes_borrowed_capture() {
 }
 
 // The carrying side of the same rule: a returned closure and one a `take`
-// keeps (#1318). Each consumption is one E0891 or E0907, and the legal shapes
+// keeps (#1318), and one that gives away a variant's payload (#2396). Each
+// consumption is one E0891 or E0907, and the legal shapes
 // beside them stay clean.
 #[test]
 fn error_carrying_closure_consumes_capture() {
     let (failed, out) = compile_error_output("closure_consumes_capture.rk");
     assert!(failed, "{}", out);
-    assert_eq!(out.matches("error[E0891]").count(), 3, "{}", out);
+    assert_eq!(out.matches("error[E0891]").count(), 4, "{}", out);
     assert_eq!(out.matches("error[E0907]").count(), 1, "{}", out);
     assert!(out.contains("`b.clone()`"), "a non-linear capture can offer a copy: {}", out);
 }
@@ -8652,6 +9154,11 @@ fn error_field_view_stored_says_why_it_stays() {
         "`push` takes `bags[0].items`, which `bags` still holds",
         "`push` takes `items`, which `h` still holds",
         "hand on a copy: `items.clone()`",
+        // #2658: the whole written place, not the first field on its path.
+        "`h.u.v` and `n.v` would be the same `Vec<i64>`",
+        "`h.u.v = n.v.clone()`",
+        "`*hv` and `src.v` would be the same `Vec<i64>`",
+        "`*hv = src.v.clone()`",
     ] {
         assert!(out.contains(said), "should say {said:?}: {out}");
     }
@@ -9999,7 +10506,7 @@ fn a_macro_call_c_would_reject_is_refused_first() {
     let (text, ok) = check_in_fixtures("c_macro_refused.rk");
     assert!(!ok, "{text}");
     assert!(text.contains("`Mine` is declared in Rask, so C has no name for it"), "{text}");
-    assert!(text.contains("a call to `twice` handing its argument 1 a `c.Surf *` where it takes a `int`"), "{text}");
+    assert!(text.contains("a call to `twice` handing its argument 1 a `Surf *` where it takes a `int`"), "{text}");
 }
 
 /// A macro that reads memory is refused outside `unsafe`.
@@ -11627,6 +12134,33 @@ fn sub_packages_keep_apart_and_keep_their_private_names() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A method's inferred `self` mode (GC9) belongs to the type its block
+/// declares, as that block's package names it. Inference looked the type up
+/// by bare name, so a sub-package's `Bag.add` that pushes made the program's
+/// own reading `Bag.add` a `mutate self`, refused on a `let`; and a program
+/// `Bag` hid the sub-package's from it, so the sub-package's `let` was
+/// written through (#2949's fix, found by review).
+#[test]
+fn inferred_self_modes_keep_to_their_own_package() {
+    let pa = "public struct Bag {\n    public items: Vec<string>\n\n    func add(self) {\n        self.items.push(\"x\")\n    }\n}\n\npublic func run() -> usize {\n    mut b = Bag(items: Vec.new())\n    b.add()\n    b.add()\n    return b.items.len()\n}\n";
+    let dir = temp_project(
+        "self_mode_namesake",
+        &[
+            ("pa/a.rk", pa),
+            ("main.rk", "import pa\n\nstruct Bag {\n    items: Vec<string>\n\n    func add(self) -> usize {\n        return self.items.len()\n    }\n}\n\nfunc main() {\n    let b = Bag(items: Vec.new())\n    println(\"{b.add()} {pa.run()}\")\n}\n"),
+        ],
+    );
+    for mode in ["--native", "--interp"] {
+        let (out, ok) = run_project(mode, &dir);
+        assert!(ok && out.contains("0 2"), "{mode}:\n{out}");
+    }
+    std::fs::write(dir.join("pa/a.rk"), pa.replace("mut b", "let b")).unwrap();
+    std::fs::write(dir.join("main.rk"), "import pa\n\nstruct Bag {\n    n: i64\n}\n\nfunc main() {\n    println(\"{pa.run()}\")\n}\n").unwrap();
+    let (out, ok) = run_project("--native", &dir);
+    assert!(!ok && out.matches("E0302").count() == 2, "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A name a package doesn't export is refused where it's written, naming
 /// the package and the nearest export. It used to fall through to method
 /// lookup and surface as "couldn't work out the type", or name the internal
@@ -12366,4 +12900,60 @@ fn whole_vector_ops_reach_codegen_whole() {
     assert!(mir.contains("lanes<F32 x 8>(Binary(Mul)"), "{mir}");
     assert!(mir.contains("lanes<I32 x 4>(Binary(BitAnd)"), "{mir}");
     assert!(!mir.contains("Binary(Add)"), "a checked `+` became a LaneOp:\n{mir}");
+}
+
+/// mem.racks/RK16: a `for n in rack` whose body can't delete walks the
+/// rack's links without registering the snapshot with the rack. Registering
+/// writes to the rack, so two tasks reading one rack corrupted it, and a
+/// read-only loop cost seven times as much (#2871). The race doesn't show up
+/// reliably in a test; the MIR does.
+#[test]
+fn a_read_only_rack_loop_registers_nothing() {
+    let out = Command::new(rask_binary())
+        .arg("mir")
+        .arg(fixture("read_only_rack_loop_mir.rk"))
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask mir");
+    let mir = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{mir}{}", String::from_utf8_lossy(&out.stderr));
+    let body = |name: &str| {
+        let start = mir.find(&format!(" {name}(")).unwrap_or_else(|| panic!("no `{name}` in:\n{mir}"));
+        let rest = &mir[start..];
+        rest[..rest[1..].find("\nfunc ").map_or(rest.len(), |i| i + 1)].to_string()
+    };
+    assert!(!body("walk").contains("rask_link_register_vec"), "{}", body("walk"));
+    // `prune`'s loop may be inlined into `main`; it registers wherever it is.
+    assert!(mir.contains("rask_link_register_vec"), "the deleting loop registered nothing:\n{mir}");
+}
+
+/// A script's const read from a function is a module const; one read only
+/// by the script's statements runs in source order (#2820).
+#[test]
+fn a_script_const_is_visible_to_functions() {
+    for mode in ["--interp", "--native"] {
+        let (out, err, code) = run_capture(mode, "script_const_read_by_function.rk");
+        assert_eq!((out.as_str(), code), ("3 6 5\n", 0), "{mode}: {err}");
+    }
+}
+
+#[test]
+fn a_name_like_a_script_const_reads_nothing() {
+    for mode in ["--interp", "--native"] {
+        let (out, err, code) = run_capture(mode, "script_const_names_that_read_nothing.rk");
+        assert_eq!(
+            (out.as_str(), code),
+            ("first\ninit\n1 6 5 9 3 2 0 5\nlimit 3\n", 0),
+            "{mode}: {err}"
+        );
+    }
+}
+
+/// A delete that can't say which node it took (`r.delete(v[0])`) took one
+/// from `r`: links into other racks still name live nodes (#2894).
+#[test]
+fn an_unvouched_delete_spares_other_racks() {
+    let expected = "7 8 0\n";
+    assert_eq!(run_native("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "native");
+    assert_eq!(run_interp("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "interp");
 }

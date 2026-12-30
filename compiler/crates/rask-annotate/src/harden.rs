@@ -176,7 +176,7 @@ fn block_params(sig: &InferredSignature, f: &FnDecl, decls: &[Decl]) -> Vec<(Str
             let names = i.header_params.as_deref().unwrap_or_default();
             let rask_ast::ty::TypeExpr::Named { args, .. } = &i.target_ty else { return Some(Vec::new()) };
             Some(args.iter().enumerate().filter_map(|(k, a)| match a {
-                rask_ast::ty::TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 && names.contains(&path[0]) => Some((path[0].clone(), k)),
+                rask_ast::ty::TypeExpr::Named { path, args, .. } if args.is_empty() && path.len() == 1 && names.contains(&path[0]) => Some((path[0].clone(), k)),
                 _ => None,
             }).collect())
         }
@@ -319,11 +319,11 @@ fn ways(split: bool, cx: &Context, substitute: &HashSet<usize>, optional: &mut u
         let mode = if p.is_take { "take " } else if p.is_mutate { "mutate " } else { "" };
         match ty {
             None => {
-                let inferred = mode.is_empty() && sig.mutate_self;
-                if inferred {
-                    edits.push(Edit { file_id, start: p.name_span.start, old: String::new(), new: "mutate ".to_string() });
+                let inferred = sig.self_mode.filter(|_| mode.is_empty()).map(|m| format!("{m} "));
+                if let Some(written) = &inferred {
+                    edits.push(Edit { file_id, start: p.name_span.start, old: String::new(), new: written.clone() });
                 }
-                shown_params.push(format!("{}self", if inferred { "mutate " } else { mode }));
+                shown_params.push(format!("{}self", inferred.as_deref().unwrap_or(mode)));
             }
             Some(ty) => {
                 let text = show(ty, typed).to_string();

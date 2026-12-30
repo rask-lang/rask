@@ -95,6 +95,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -106,11 +107,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -148,7 +152,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -168,6 +172,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -179,11 +184,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -221,7 +229,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -241,6 +249,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -252,11 +261,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -307,7 +319,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -332,6 +344,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -343,11 +356,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -409,6 +425,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -420,11 +437,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -466,7 +486,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[add_fn.clone(), main_fn.clone()]).unwrap();
         gen.gen_function(&add_fn).unwrap();
@@ -488,6 +508,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -499,11 +520,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -550,6 +574,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -561,11 +586,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -605,7 +633,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[noop_fn.clone(), main_fn.clone()]).unwrap();
         gen.gen_function(&noop_fn).unwrap();
@@ -629,6 +657,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -640,11 +669,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -705,7 +737,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -734,6 +766,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -745,11 +778,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -823,7 +859,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -850,6 +886,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -861,11 +898,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -927,6 +967,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -938,11 +979,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -1008,7 +1052,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[add_fn.clone(), run_fn.clone()]).unwrap();
         gen.gen_function(&add_fn).unwrap();
@@ -1033,6 +1077,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1044,11 +1089,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -1086,7 +1134,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -1118,6 +1166,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1129,11 +1178,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -1179,7 +1231,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -1203,6 +1255,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1214,11 +1267,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -1258,7 +1314,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -1282,6 +1338,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1293,11 +1350,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -1337,7 +1397,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         let result = gen.gen_function(&mir);
@@ -1358,6 +1418,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1369,11 +1430,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -1411,7 +1475,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -1444,6 +1508,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1455,11 +1520,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -1503,7 +1571,7 @@ mod tests {
         };
 
         let mono = mono_with_point_struct();
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&mono, &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -1531,6 +1599,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1542,11 +1611,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -1592,7 +1664,7 @@ mod tests {
         };
 
         let mono = mono_with_point_struct();
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&mono, &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -1621,6 +1693,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1632,11 +1705,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -1680,7 +1756,7 @@ mod tests {
         };
 
         let mono = mono_with_result_enum();
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&mono, &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -1709,6 +1785,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1720,11 +1797,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -1782,7 +1862,7 @@ mod tests {
         };
 
         let mono = mono_with_result_enum();
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&mono, &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -1811,6 +1891,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1822,11 +1903,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -1870,7 +1954,7 @@ mod tests {
         };
 
         let mono = mono_with_point_struct();
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&mono, &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -1893,6 +1977,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1904,11 +1989,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -1952,7 +2040,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -1976,6 +2064,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1987,11 +2076,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -2037,7 +2129,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -2061,6 +2153,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2072,11 +2165,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -2118,7 +2214,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_stdlib_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
@@ -2140,6 +2236,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2151,11 +2248,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -2200,7 +2300,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_stdlib_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
@@ -2223,6 +2323,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2234,11 +2335,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -2282,7 +2386,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_stdlib_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
@@ -2314,6 +2418,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2325,11 +2430,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -2373,7 +2481,7 @@ mod tests {
         };
 
         let mono = mono_with_point_struct();
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&mono, &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -2400,6 +2508,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2411,11 +2520,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -2461,7 +2573,7 @@ mod tests {
         };
 
         let mono = mono_with_result_enum();
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&mono, &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -2485,6 +2597,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2496,11 +2609,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -2557,7 +2673,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -2584,6 +2700,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2595,11 +2712,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -2640,7 +2760,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -2664,6 +2784,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2675,11 +2796,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -2720,7 +2844,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -2743,6 +2867,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2754,11 +2879,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -2802,7 +2930,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[mir.clone()]).unwrap();
         gen.gen_function(&mir).unwrap();
@@ -2828,6 +2956,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2839,11 +2968,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -2907,6 +3039,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2918,11 +3051,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -2985,6 +3121,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -2996,11 +3133,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -3047,6 +3187,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -3058,11 +3199,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -3162,6 +3306,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -3173,11 +3318,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -3232,6 +3380,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -3243,11 +3392,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -3303,7 +3455,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[closure_fn.clone(), main_fn.clone()]).unwrap();
         gen.gen_function(&closure_fn).unwrap();
@@ -3337,6 +3489,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -3348,11 +3501,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -3413,6 +3569,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -3424,11 +3581,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -3496,7 +3656,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[closure_fn.clone(), main_fn.clone()]).unwrap();
         gen.gen_function(&closure_fn).unwrap();
@@ -3535,6 +3695,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -3546,11 +3707,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -3609,6 +3773,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -3620,11 +3785,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -3688,6 +3856,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -3699,11 +3868,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -3752,7 +3924,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(
             &dummy_mono(),
@@ -3787,6 +3959,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -3798,11 +3971,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -3855,6 +4031,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -3866,11 +4043,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -3927,7 +4107,7 @@ mod tests {
             seq_body: None,
         };
 
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &[closure_fn.clone(), main_fn.clone()]).unwrap();
         gen.gen_function(&closure_fn).unwrap();
@@ -3971,6 +4151,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -3982,11 +4163,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -4040,6 +4224,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -4051,11 +4236,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -4127,6 +4315,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -4138,11 +4327,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -4203,7 +4395,7 @@ mod tests {
         };
 
         let all_fns = [inner_fn.clone(), outer_fn.clone(), main_fn.clone()];
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &all_fns).unwrap();
         gen.gen_function(&inner_fn).unwrap();
@@ -4238,6 +4430,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -4249,11 +4442,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -4308,6 +4504,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -4319,11 +4516,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -4402,7 +4602,7 @@ mod tests {
         };
 
         let all_fns = [closure_fn.clone(), main_fn.clone()];
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &all_fns).unwrap();
         gen.gen_function(&closure_fn).unwrap();
@@ -4433,6 +4633,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -4444,11 +4645,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -4510,6 +4714,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -4521,11 +4726,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -4587,6 +4795,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -4598,11 +4807,14 @@ mod tests {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -4677,7 +4889,7 @@ mod tests {
         };
 
         let all_fns = [add_fn.clone(), sub_fn.clone(), main_fn.clone()];
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_functions(&dummy_mono(), &all_fns).unwrap();
         gen.gen_function(&add_fn).unwrap();
@@ -4689,7 +4901,7 @@ mod tests {
 
     /// CodeGenerator with runtime + stdlib declared (for tests needing stdlib).
     fn gen_with_stdlib() -> CodeGenerator {
-        let mut gen = CodeGenerator::new(crate::BuildMode::Debug).unwrap();
+        let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
         gen.declare_runtime_functions().unwrap();
         gen.declare_stdlib_functions().unwrap();
         gen

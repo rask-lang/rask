@@ -252,6 +252,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
+            HeapDropLoses { ty } => Diagnostic::error(format!("dropping this `Heap` would lose the `{ty}` in it"))
+                .with_code("E1027")
+                .with_primary(self.span, format!("the box still holds a `{ty}` here, on at least one path"))
+                .with_fix("move it out first and consume it: `mut c = *h`, then `drop(h)` frees the empty box")
+                .with_why(format!(
+                    "`{ty}` must be consumed, and there are no destructors: freeing the box can't consume what it holds [mem.resource-types/RC5]"
+                )),
+
             BoxTakenFromPart { path, root } => {
                 let copy = if path.starts_with('*') { format!("({path}).clone()") } else { format!("{path}.clone()") };
                 Diagnostic::error(format!("`{path}` can't move out: the box belongs to `{root}`"))
@@ -332,7 +340,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
-            FieldViewStored { into, path, root, field_ty, bound, kept } => {
+            FieldViewStored { into, path, root, field_ty, bound, kept, owed } => {
                 use crate::check::error::{KeptWhole, Sink};
                 // The value as written at the store: the field read, or the
                 // name that holds the view.
@@ -382,8 +390,19 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 // Why `root` can't give the field up, as a note, and what to
                 // do about it when that beats a clone.
                 let field = path.rsplit('.').next().unwrap_or(path);
+                // A payload that has to be consumed can't be cloned, and
+                // moved out it leaves a box that can't be dropped: it belongs
+                // somewhere that hands it back, whoever holds the box.
+                let kept = match (kept, owed) {
+                    (Some(KeptWhole::Heap), Some(ty)) => Some(KeptWhole::HeapResource { ty: ty.clone() }),
+                    (kept, _) => kept.clone(),
+                };
                 let kept_note = kept.as_ref().and_then(|k| kept_whole_note(k, root, path));
-                let kept_fix = matches!(kept, Some(KeptWhole::Mutate)).then(|| {
+                let kept_fix = owed.as_ref().map(|ty| {
+                    let opt = if ty.contains(' ') { format!("({ty})?") } else { format!("{ty}?") };
+                    format!("keep the `{ty}` in a `{opt}`, a `Vec` or a `Rack` instead of a `Heap`")
+                });
+                let kept_fix = kept_fix.or_else(|| matches!(kept, Some(KeptWhole::Mutate)).then(|| {
                     // A destructure's names are views a refill would
                     // free, so the swap always binds with its own `let`.
                     // A payload (`State.Running(job)`) has no field to
@@ -394,10 +413,16 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     } else {
                         format!("swap a replacement in: `let {name} = {path}`, then `{path} = …`, and hand on `{name}`")
                     }
-                });
+                }));
                 // `*hb.clone()` clones the box, not what it holds.
                 let copy = if path.starts_with('*') { format!("({path}).clone()") } else { format!("{path}.clone()") };
-                let fix = kept_fix.unwrap_or_else(|| match bound {
+                // A `Heap` payload leaves its box by a move, and a resource
+                // has no clone: `mut c = *hc` is the way out either way.
+                let heap_fix = (matches!(kept, Some(KeptWhole::Heap)) && *path == format!("*{root}")).then(|| {
+                    let name = bound.as_ref().map(|(n, _)| n.as_str()).filter(|n| *n != path.as_str()).unwrap_or("x");
+                    format!("move it out of the box: `mut {name} = {path}`")
+                });
+                let fix = kept_fix.or(heap_fix).unwrap_or_else(|| match bound {
                     Some((name, _)) if name == path => format!("hand on a copy: `{name}.clone()`"),
                     Some((name, _)) => format!("bind a separate value: `let {name} = {copy}`"),
                     None => match into {
@@ -471,6 +496,24 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
+            MixedJoin { part, holder, ty, part_at } => {
+                Diagnostic::error(format!(
+                    "this gives `{part}`, which `{holder}` still holds, on one path and a new `{ty}` on another"
+                ))
+                .with_code("E1030")
+                .with_primary(self.span, "whatever holds this value would own it on one path and only borrow it on the other")
+                .with_secondary(*part_at, format!("`{part}` stays in `{holder}`, which frees it"))
+                .with_fix(format!(
+                    "copy the part so every path gives a value of its own: `{part}.clone()`; \
+                     or give the new `{ty}` a name of its own and pick between borrowed values"
+                ))
+                .with_why(
+                    "a name either owns its value, and frees it when it goes, or borrows it from \
+                     what still holds it. It has to be the same on every path, because nothing \
+                     at run time records which path ran [mem.ownership/O12]",
+                )
+            }
+
             DropOfAnOwnedField { path, root, field_ty } => {
                 Diagnostic::error(format!(
                     "`{}` belongs to `{}` — dropping it here frees it twice",
@@ -541,6 +584,49 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                      mem.parameters/PM1]"
                         .to_string(),
                 )
+            }
+
+            PointeeTaken { pointer, path, ty, into, read_at } => {
+                use crate::check::error::Sink;
+                let owner = match into {
+                    Sink::Return => "returning it makes the caller a second owner".to_string(),
+                    Sink::Place { place, .. } => format!("`{place}` would be a second owner of it"),
+                    Sink::StructField { ty, field } => format!("the new `{ty}`'s `{field}` would be a second owner of it"),
+                    Sink::Element => "a tuple or array holding it would be a second owner".to_string(),
+                    Sink::Payload { variant } => format!("`{variant}` holding it would be a second owner"),
+                    Sink::Heap => "a `Heap` holding it would be a second owner".to_string(),
+                    Sink::TakeArg { callee } => format!("`{callee}` would take it as a second owner"),
+                    Sink::Closure => "a closure carrying it would be a second owner".to_string(),
+                    Sink::Boxed { interface } => format!("an `any {interface}` box would be a second owner of it"),
+                    Sink::WithValue { binding } => format!("the `with` block's result would go on reading it after `{binding}` ends"),
+                };
+                let whole = *path == format!("*{pointer}");
+                let headline = if whole {
+                    format!("`*{pointer}` can't move out from behind the pointer: {owner}")
+                } else {
+                    format!("`{path}` is part of `*{pointer}` and can't move out from behind the pointer: {owner}")
+                };
+                let d = Diagnostic::error(headline)
+                    .with_code("E1029")
+                    .with_primary(self.span, format!("this would own a `{ty}` that still lives where `{pointer}` points"));
+                // The read on an earlier line (`let c = unsafe *p`, then
+                // `return c`) is worth pointing at; inside the use it isn't.
+                let inside = read_at.start >= self.span.start && read_at.end <= self.span.end;
+                let d = if inside { d } else { d.with_secondary(*read_at, "read here, where it lies") };
+                let fix = if whole {
+                    format!(
+                        "take it out and leave another in its place:\n    let old = unsafe {pointer}.replace(v)\nor copy it:\n    let copy = (unsafe *{pointer}).clone()\nor use it where it lies: `unsafe {pointer}.len()`, `unsafe {pointer}.name`"
+                    )
+                } else {
+                    format!(
+                        "copy it:\n    {}{path}.clone()\nor take the whole value out and leave another in its place:\n    let old = unsafe {pointer}.replace(v)",
+                        if path.starts_with('(') { "unsafe " } else { "" }
+                    )
+                };
+                d.with_fix(fix)
+                    .with_why(format!(
+                        "`*{pointer}` reads the value where it lies, and whatever owns it there frees it later. A `{ty}` owns a block only one owner may free, so a second owner would free it twice. Only a type that copies can come out of a pointer by reading it [mem.unsafe]"
+                    ))
             }
 
             LentValueGivenAway { call, holder, lender, payload_ty, method, clone_form } => {
@@ -662,10 +748,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_code("E0849")
                 .with_primary(self.span, format!("`{}` = `{}` here", param, type_arg))
                 .with_secondary(*at, format!("`{}` frees the block and what it holds, in `{}`", method, func))
-                .with_fix(format!(
-                    "nothing takes a value back out of a `Heap`, so keep the `{}` where it can be taken from: a `{}?` field, a `Vec` or a `Rack`",
-                    type_arg, type_arg
-                ))
+                .with_fix(format!("move it out of the box first in `{}` (`mut t = *h`) and hand it on", func))
                 .with_why(format!(
                     "`{}` must be consumed, and there are no destructors: freeing the box can't consume what it holds. A generic body is checked against each type it's called with [mem.resource-types/RC5]",
                     type_arg
@@ -1285,13 +1368,20 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                          happens here, where the type is still known [type.interfaces/TR17]",
                     )
             }
-            LinearBoxed { interface, ty } => Diagnostic::error(format!("a `{ty}` can't become an `any {interface}`"))
+            LinearBoxed { interface, ty, consumer } => Diagnostic::error(format!("a `{ty}` can't become an `any {interface}`"))
                 .with_code("E1020")
                 .with_primary(self.span, format!("a `{ty}` has to be consumed, and an `any` drops what it holds"))
-                .with_fix(format!(
-                    "take a type parameter instead (`<T: {interface}>`): it keeps the `{ty}` one the \
-                     caller has to consume"
-                ))
+                .with_fix(match consumer {
+                    Some(m) => format!(
+                        "declare the interface `@resource` (`@resource interface {interface}`): every \
+                         `any {interface}` then has to be consumed by `.{m}()`, so it may hold a `{ty}`. \
+                         Or take a type parameter (`<T: {interface}>`), which keeps the `{ty}`"
+                    ),
+                    None => format!(
+                        "take a type parameter instead (`<T: {interface}>`): it keeps the `{ty}` one the \
+                         caller has to consume"
+                    ),
+                })
                 .with_why(
                     "an `any` releases what it holds when it goes out of scope, without calling \
                      anything on it. So whatever closes the value would never run, and nothing \
@@ -1549,7 +1639,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("resource types must be explicitly consumed — this prevents resource leaks")
             }
 
-            LinearOverwritten { name, consume, through } => {
+            LinearOverwritten { name, consume, through, payload } => {
                 let d = Diagnostic::error(format!("`{}` still holds a value that has to be consumed", name))
                     .with_code("E0948")
                     .with_primary(self.span, "assigning here drops the old value without consuming it")
@@ -1579,6 +1669,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                             name, elem
                         ))
                         .with_fix("swap the whole element out with `vec.replace(i, new)` and consume the old one"),
+                    None if *payload => d.with_fix(format!(
+                        "move the old value out first, `mut old = {}`, consume `old`, then assign",
+                        name
+                    )),
                     None => d.with_fix(match consume.first() {
                         Some(call) => format!("consume it first: `{}`, then assign", call),
                         None => format!(
@@ -1661,6 +1755,33 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why(
                     "a resource has to be consumed on every way out of the scope, and `try` is one of them",
                 )
+            }
+
+            UnnamedLeaksEarly { type_name, on_try: false, .. } => {
+                Diagnostic::error(format!("this `{}` leaks when the code leaves before it's finished", type_name))
+                    .with_code("E1031")
+                    .with_primary(
+                        self.span,
+                        format!("a `return`, `break` or `continue` inside this leaves before anything takes the `{}`", type_name),
+                    )
+                    .with_fix("work that value out first with `let`, before the resource is made, then build the value or make the call")
+                    .with_why(
+                        "a resource has to be consumed on every way out of the scope, and leaving from the middle of building it is one of them",
+                    )
+            }
+
+            UnnamedLeaksEarly { type_name, made_at, on_try: true } => {
+                Diagnostic::error(format!("this `{}` would leak if this fails", type_name))
+                    .with_code("E1031")
+                    .with_primary(
+                        self.span,
+                        format!("the error leaves the function here, before anything takes the `{}`", type_name),
+                    )
+                    .with_secondary(*made_at, format!("the `{}` is made here", type_name))
+                    .with_fix("run the `try` first: bind its result with `let` before the resource is made, then build the value or make the call")
+                    .with_why(
+                        "a resource has to be consumed on every way out of the scope, and `try` is one of them",
+                    )
             }
 
             ResourceCommitDeferred { name, acquired_at, consume } => {
@@ -2341,7 +2462,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     PointerLoss::Replaced => (
                         "was replaced, which freed what it held".to_string(),
                         format!("`{}` is replaced here", pointee),
-                        format!("take the pointer again after the assignment: `{} = unsafe {}.as_ptr()`", name, pointee),
+                        format!("use `{}` before `{}` is replaced, or take it again after the assignment", name, pointee),
                     ),
                     PointerLoss::OutOfScope => (
                         "went out of scope".to_string(),
@@ -2419,7 +2540,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             ),
 
             ForMutateStructuralMutation { collection, operation, via, loop_span, loop_form } => {
+                // A plain `for` refuses any write to what it walks; the
+                // others refuse only a resize, reorder or replacement.
+                let writes = operation == "write into";
                 let (headline, primary) = match via {
+                    Some(callee) if writes => (
+                        format!("`{}` writes into `{}`, which a `{}` is iterating", callee, collection, loop_form),
+                        format!("`{}` writes into `{}` through this argument", callee, collection),
+                    ),
                     Some(callee) => (
                         format!("`{}` can resize or reorder `{}`, which a `{}` is iterating", callee, collection, loop_form),
                         format!("`{}` can grow, shrink or reorder `{}` through this argument", callee, collection),
@@ -2429,12 +2557,23 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("{} not allowed while `{}` is iterated", operation, collection),
                     ),
                 };
+                let (help, why) = if writes {
+                    (
+                        "walk it by index (`for i in 0..xs.len()`), or collect the changes and apply them after the loop",
+                        "a `for` loop reads each item where it sits, so the collection is read-only while it runs: a write to it can free or change the item being read [ctrl.loops/LP8]",
+                    )
+                } else {
+                    (
+                        "collect changes and apply them after the loop",
+                        "structural mutations (insert, remove, push, clear, and reordering with sort, swap or reverse) invalidate the iterator — elements may shift, be reallocated or change places",
+                    )
+                };
                 Diagnostic::error(headline)
                 .with_code("E0814")
                 .with_primary(self.span, primary)
                 .with_secondary(*loop_span, format!("`{}` is being iterated here", collection))
-                .with_help("collect changes and apply them after the loop")
-                .with_why("structural mutations (insert, remove, push, clear, and reordering with sort, swap or reverse) invalidate the iterator — elements may shift, be reallocated or change places")
+                .with_help(help)
+                .with_why(why)
             }
 
             ForMutateTakeItem { item, collection, loop_span } => {
@@ -2543,6 +2682,9 @@ fn kept_whole_note(kept: &crate::check::error::KeptWhole, root: &str, path: &str
              `take self` methods take it apart"
         ),
         KeptWhole::Heap => format!("`{root}` is a `Heap`: its payload moves out only by `mut x = *{root}`"),
+        KeptWhole::HeapResource { ty } => format!(
+            "`{root}` is a `Heap` of `{ty}`, which has to be consumed, and nothing takes a value back out of a `Heap`"
+        ),
         KeptWhole::Other => return None,
     })
 }

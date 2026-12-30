@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `&x` points at the variable's slot, and `x = v` stores into that slot
+// (#2625). Assigning used to give `x` a new slot, so the pointer kept reading
+// the value `x` had when it was taken. Growing what `x` owns doesn't move the
+// slot either, so the pointer stays good (#2607). The leak gate runs this
+// file, so a value the store loses or frees twice fails it.
+
+struct Pt { x: i64, y: i64, z: i64 }
+struct Bag { items: Vec<i64>, name: string }
+
+test "a pointer to a string variable reads what was assigned after it" {
+    mut s = "ONE"
+    let p = &s
+    s = "TWO"
+    let old = unsafe *p
+    s = "THREE"
+    assert old == "TWO"
+    assert unsafe *p == "THREE"
+}
+
+test "a pointer to a struct variable sees the struct that replaced it" {
+    mut b = Bag(items: Vec.new(), name: "a")
+    let q = &b
+    b.items.push(1)
+    b = Bag(items: Vec.new(), name: "b")
+    b.items.push(7)
+    b.items.push(8)
+    assert unsafe (*q).name == "b"
+    assert unsafe (*q).items.len() == 2
+}
+
+test "a pointer to a vector variable survives the vector growing" {
+    mut v: Vec<i64> = Vec.new()
+    let pv = &v
+    for i in 0..100 {
+        v.push(i)
+    }
+    assert unsafe (*pv).len() == 100
+    assert unsafe (*pv)[99] == 99
+}
+
+test "a pointer to an integer variable reads each assignment" {
+    mut n = 1
+    let pn = &n
+    n = 2
+    assert unsafe *pn == 2
+    n = n + 40
+    assert unsafe *pn == 42
+}
+
+test "a pointer to a struct field reads the struct assigned after it" {
+    mut p = Pt(x: 1, y: 2, z: 3)
+    let py = &p.y
+    p = Pt(x: 10, y: 20, z: 30)
+    assert unsafe *py == 20
+}
+
+func slot_of(mutate n: i64) -> *i64 {
+    return &n
+}
+
+test "a pointer to a mutate parameter points at the caller's variable" {
+    mut n = 3
+    let pn = slot_of(mutate n)
+    unsafe { *pn = 4 }
+    assert n == 4
+}
+
+func read_local() -> i64 {
+    let n = 5
+    let q = &n
+    return unsafe *q
+}
+
+test "an integer read through a pointer is a plain value, free of the slot" {
+    mut out = 0
+    if true {
+        let n = 7
+        let q = &n
+        out = unsafe *q
+    }
+    assert read_local() == 5
+    assert out == 7
+}

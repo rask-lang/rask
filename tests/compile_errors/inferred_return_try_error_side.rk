@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: an inferred return whose error side a returned value or a `none`
+// can't carry
+//
+// With no `->`, a `try` and a returned value make the function `T or E`
+// (GC7), refused where the written signature would be. A returned
+// `i64 or Bad` beside `try other(n)` is a `Bad` where the function can fail
+// with `Bad | Other`: it wants `return try positive(n)`. And a `return none`
+// makes the function `i64?`, which a `try` on a `T or E` has no error side to
+// leave through (ER47). Before, the first handed the caller an `Other` read
+// as a `Bad`, and the second turned the error into `none` without a word.
+
+struct Bad { n: i64 }
+
+extend Bad {
+    public func message(self) -> string { return "bad {self.n}" }
+}
+
+struct Other { s: string }
+
+extend Other {
+    public func message(self) -> string { return "other {self.s}" }
+}
+
+func positive(n: i64) -> i64 or Bad {
+    if n < 0 {
+        return Bad(n: n)
+    }
+    return n
+}
+
+func other(n: i64) -> i64 or Other {
+    if n == 13 {
+        return Other(s: "thirteen")
+    }
+    return n
+}
+
+func passed_on(n: i64) {
+    try other(n)
+    // ERROR: expected `Bad | Other`, found `Bad` [E0308]
+    return positive(n)
+}
+
+func absent(n: i64) {
+    // ERROR: `try` here would propagate an error, and this function only returns absence [E0400]
+    try positive(n)
+    if n == 5 {
+        return none
+    }
+    return n
+}
+
+func main() {
+    println(passed_on(1) catch _ => 0)
+    println(absent(1) ?? 0)
+}

@@ -638,6 +638,24 @@ impl ToDiagnostic for crate::TypeError {
                         "an array is a row of values, not a number, so `{l} {op} {r}` has no meaning of its \
                          own. Native computed on the array's address instead of saying so [type.operators]"
                     ))
+                } else if let crate::Type::UnresolvedNamed(param) = right {
+                    // Only a type parameter in scope reaches here unresolved
+                    // (`reject_incomparable_operand`). Nobody can `extend T`,
+                    // so the answer is a bound, or a value of a known type. A
+                    // decimal takes `Float`: a `Numeric` may be an `i64`.
+                    let (bound, example) = if matches!(left, crate::Type::F32 | crate::Type::F64) {
+                        ("Float", "0.5")
+                    } else {
+                        ("Numeric", "0")
+                    };
+                    diag.with_fix(format!(
+                        "make both sides `{r}`: with `<{param}: {bound}>` a literal can be a `{r}` \
+                         (`{example} {op} value`), or apply `{op}` to a value whose type you know"
+                    ))
+                    .with_why(format!(
+                        "`{r}` is whatever type the caller picks, and most types have no `{op}` with \
+                         `{l}`. The body can only use what `{r}`'s bounds promise [type.generics]"
+                    ))
                 } else if is_primitive(&l) && !is_primitive(&r) {
                     // A struct or enum on the right of a primitive operator.
                     // "convert one side" is no help — there is nothing to
@@ -1192,11 +1210,23 @@ impl ToDiagnostic for crate::TypeError {
             }
 
             TryAbsenceIntoResult { return_ty, span } => {
-                Diagnostic::error("`try` here would propagate `none`, and this function has no absent branch")
+                let diag = Diagnostic::error("`try` here would propagate `none`, and this function has no absent branch")
                     .with_code("E0399")
-                    .with_primary(*span, "`none` has nowhere to go")
-                    .with_note(format!("this function returns `{}`", return_ty))
-                    .with_fix("name the error instead: `x ?? return <error>`")
+                    .with_primary(*span, "`none` has nowhere to go");
+                // An inferred error union left with nothing in it shows as
+                // `<error>`: the note would only confuse.
+                let diag = match return_ty {
+                    crate::Type::Result { err, .. } if **err == crate::Type::Error => diag,
+                    _ => diag.with_note(format!("this function returns `{}`", return_ty)),
+                };
+                // A `void or E` function can also just stop.
+                let fix = match return_ty {
+                    crate::Type::Result { ok, .. } if **ok == crate::Type::Unit => {
+                        "stop here instead: `x ?? return`, or name the error: `x ?? return <error>`"
+                    }
+                    _ => "name the error instead: `x ?? return <error>`",
+                };
+                diag.with_fix(fix)
                     .with_why("bare `try` sends the operand's other branch out unchanged, so it has to fit the return — an absence doesn't fit an error branch [type.errors/ER47]")
             }
 
@@ -1300,10 +1330,14 @@ impl ToDiagnostic for crate::TypeError {
                         "this points at `{}`, the slot reads `{}`",
                         from_elem, to_elem
                     ))
-                    .with_fix(format!(
-                        "build the buffer at the element type the slot wants — a `Vec<{}>` here",
-                        to_elem
-                    ))
+                    // A pointer to a scalar usually comes from a buffer's
+                    // `as_ptr()`; a pointer to anything else from `&x`.
+                    .with_fix(match to {
+                        crate::Type::RawPtr(inner) if matches!(**inner, crate::Type::Generic { .. } | crate::Type::UnresolvedGeneric { .. } | crate::Type::UnresolvedNamed(_)
+                            | crate::Type::Named(_) | crate::Type::Tuple(_) | crate::Type::Array { .. }
+                            | crate::Type::String) => format!("point at a `{}`: `&x` where `x: {}`", to_elem, to_elem),
+                        _ => format!("build the buffer at the element type the slot wants — a `Vec<{}>` here", to_elem),
+                    })
                     .with_why("a pointer's element type is part of it: nothing converts the bytes, so the other side would read a different number of them at a different stride [mem.unsafe, struct.c-interop/TM2]")
             }
 
@@ -1521,14 +1555,22 @@ impl ToDiagnostic for crate::TypeError {
                 .with_fix("check the generic parameter count and types")
                 .with_why("generic arguments must match the declaration's type parameter constraints"),
 
-            AliasingViolation { var, borrow_span, access_span } => {
-                Diagnostic::error(format!("cannot mutate `{}` while borrowed", var))
+            AliasingViolation { var, borrow_span, access_span, access_changes: true, method } => {
+                Diagnostic::error(format!("cannot change `{}` while `{}` holds it", var, method))
                     .with_code("E0320")
-                    .with_primary(*access_span, format!("cannot mutate `{}` here", var))
-                    .with_secondary(*borrow_span, format!("`{}` is borrowed here", var))
-                    .with_help("restructure the code to avoid mutating while borrowed, or clone the value")
-                    .with_fix("restructure the code to avoid mutating while borrowed, or clone the value")
-                    .with_why("while a value is borrowed, it cannot be mutated — this prevents data races and iterator invalidation")
+                    .with_primary(*access_span, format!("the closure changes `{}` here", var))
+                    .with_secondary(*borrow_span, format!("`{}` is lent to `{}` here", var, method))
+                    .with_help("finish the change before the call, or work on a copy inside the closure")
+                    .with_why("the closure runs while the call still holds the value, so the change could pull it out from under the call")
+            }
+
+            AliasingViolation { var, borrow_span, access_span, access_changes: false, method } => {
+                Diagnostic::error(format!("cannot read `{}` while `{}` changes it", var, method))
+                    .with_code("E0320")
+                    .with_primary(*access_span, format!("the closure reads `{}` here", var))
+                    .with_secondary(*borrow_span, format!("`{}` is lent to `{}` for changing here", var, method))
+                    .with_help(format!("read what the closure needs into a `let` before calling `{}`", method))
+                    .with_why("the closure runs while the call is changing the value, so it could see it half-changed")
             }
 
             MutateReadOnlyParam { name, span } => {
@@ -1947,6 +1989,15 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("staged access exists to make a multi-field update atomic against a panic that other tasks would observe. Under `Local` there is no other task to observe it, so the clone buys nothing and costs a copy [conc.sync/ST3a]")
             }
 
+            StagedNotCloneable { name, payload, span } => {
+                Diagnostic::error(format!("`staged()` needs a payload it can copy, and `{}` can't be cloned", payload))
+                    .with_code("E1033")
+                    .with_primary(*span, format!("this would work on a copy of `{}`'s payload", name))
+                    .with_help(format!("use `with {}.write() as …`, which edits the payload where it sits", name))
+                    .with_fix(format!("with {}.write() as …", name))
+                    .with_why("staged access edits a clone taken when the block starts and moves it in when the block exits, so a panic leaves the original untouched. A value holding a rack, a file or a resource has no clone: the copy would share it, and the commit would free it under the copy [conc.sync/ST1]")
+            }
+
             BareSharedWith { name, binding, span } => {
                 Diagnostic::error(format!("`with {} as {}` doesn't say which lock", name, binding))
                     .with_code("E0839")
@@ -2173,6 +2224,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("`=` through a pointer writes the bytes and drops nothing, so the value it writes over would never be freed or consumed. A plain store is only for a type that holds nothing: numbers, pointers, and structs, enums, tuples and arrays made only of those [mem.unsafe/PT9]")
             }
 
+            PointeeReadMoves { ty, span } => {
+                Diagnostic::error(format!("`read()` through a pointer can't copy a `{ty}`"))
+                    .with_code("E1028")
+                    .with_primary(*span, format!("`{ty}` moves, and the one at the pointer would still own the same memory"))
+                    .with_fix("take it out and leave another in its place:\n    let old = p.replace(v)\nor copy what it holds:\n    let copy = (unsafe *p).clone()\nor use it where it lies: `unsafe p.len()`, `unsafe p.name`")
+                    .with_why("`read()` copies the bytes and leaves the value where it is. For a type that moves, those bytes name a block only one owner may free, so the copy and the original would free it twice. Only a type that copies can be read out this way [mem.unsafe]")
+            }
+
             RepeatNotCopy { ty, cause, span } => {
                 use crate::MoveCause;
                 let because = match cause {
@@ -2393,14 +2452,14 @@ impl ToDiagnostic for crate::TypeError {
                 "change the use in the body that expects `{used_as}`, or walk a source that yields `{used_as}`"
             )),
 
-            NotIterable { found, channel_end, span } => {
+            NotIterable { found, shape, span } => {
                 let ty = found.to_string();
                 let mut diag = Diagnostic::error(format!("`{}` can't be iterated", ty))
                     .with_code("E0827")
                     .with_primary(*span, "`for` needs a collection here")
                     .with_why(
-                        "`for` walks a Vec, Map, Pool, array, slice, range or iterator \
-                         chain. A single value has no elements to visit \
+                        "`for` walks a Vec, Map, Rack, array, slice, range or sequence. \
+                         A single value has no elements to visit \
                          [ctrl.control-flow]",
                     );
                 // Each of these is a specific slip with a specific answer, and
@@ -2410,14 +2469,25 @@ impl ToDiagnostic for crate::TypeError {
                     "i8" | "i16" | "i32" | "i64" | "i128"
                         | "u8" | "u16" | "u32" | "u64" | "u128"
                 );
+                let heap_fix = match shape {
+                    crate::checker::NotIterableShape::Heap { source: Some(source) } => {
+                        Some(format!("walk what the box holds: `for x in *{}`", source))
+                    }
+                    crate::checker::NotIterableShape::Heap { source: None } => {
+                        Some("walk what the box holds: put `*` in front of the box".to_string())
+                    }
+                    _ => None,
+                };
                 diag = match ty.as_str() {
                     // A string is a sequence, just not of itself.
                     "string" => diag.with_fix("ask for the elements: `for c in s.chars()`"),
                     // A count in the iterator position wants the range it counts.
                     _ if is_number => diag.with_fix("count with a range: `for i in 0..n`"),
+                    // A box isn't walked through; its payload is.
+                    _ if heap_fix.is_some() => diag.with_fix(heap_fix.unwrap_or_default()),
                     // A channel end has no elements to walk: you ask it for
                     // the next value, and it tells you when the channel closed.
-                    _ if *channel_end => diag.with_fix(
+                    _ if *shape == crate::checker::NotIterableShape::ChannelEnd => diag.with_fix(
                         "receive in a loop and stop on the error branch: `loop { let r = rx.receive(); if r? as v { use(v) } else { break } }`",
                     ),
                     _ => diag.with_fix(format!(
@@ -2547,6 +2617,42 @@ impl ToDiagnostic for crate::TypeError {
                     member, member
                 ))
                 .with_why("`Error` is the interface every error type implements, and `any Error` is the erased form holding one. Neither has variants of its own — the variants belong to the concrete error enum")
+            }
+
+            ExpectTextMisuse { why, span } => {
+                use crate::checker::ExpectTextMisuse as M;
+                let (label, fix, why_text) = match why {
+                    M::NotLiteral => (
+                        "not a plain literal",
+                        "write the text as a literal with no `{…}` holes (`r#\"…\"#` holds braces and quotes), or leave the argument out and run `rask test --update` to have it written",
+                        "`rask test --update` writes the actual text into this argument, so it has to be a literal the runner can replace (std.testing/T24)",
+                    ),
+                    M::AsValue => (
+                        "named here without a call",
+                        "call it where the check happens: `expect_text(text, \"…\")`",
+                        "each call is a place in the source the test runner rewrites, so it can't be passed around (std.testing/T24)",
+                    ),
+                    M::OutsideTest => (
+                        "not in a test block's body",
+                        "move the call into the `test` block, and have the helper return the text it would check",
+                        "the runner writes one literal per call and reports calls by test, so a call belongs to one runtime test (std.testing/T25)",
+                    ),
+                    M::InLoop => (
+                        "inside a loop",
+                        "collect the texts in the loop and check them once after it, joined with `\"\\n\"`",
+                        "one call's literal holds one text, and a loop would run the call with several (std.testing/T25)",
+                    ),
+                    M::InClosure => (
+                        "inside a closure or task",
+                        "return the text from the closure and check it in the test body",
+                        "one call's literal holds one text, and a closure or task can run any number of times (std.testing/T25)",
+                    ),
+                };
+                Diagnostic::error(why.message())
+                    .with_code("E1026")
+                    .with_primary(*span, label)
+                    .with_fix(fix)
+                    .with_why(why_text)
             }
 
             InterfaceCalled { name, span } => {
@@ -2794,6 +2900,12 @@ impl ToDiagnostic for crate::TypeError {
                             format!("add the bound where `{1}` is declared:\n    <{1}: {0}>", interface_name, ty)
                         })
                         .with_why("a type parameter is one unknown type, and the body is checked once for every type it may stand for: it has only the conformances its bounds give it [type.generics/G1]"),
+                    Ctx::NewtypeInherits { newtype } => d
+                        .with_fix(format!(
+                            "write `{0}`'s methods for `{1}` in an `extend {1}` block, or drop `{0}` from its `implements` clause",
+                            interface_name, newtype
+                        ))
+                        .with_why("an interface a newtype lists runs the wrapped value's methods unless the newtype writes its own, so the wrapped type has to have them [type.aliases/T11]"),
                     Ctx::GenericBound => d
                         .with_fix(format!(
                             "pass a type that implements `{0}`, or declare the conformance:\n    {1} implements {0} {{ … }}",
@@ -3071,6 +3183,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, "shape-matching can't cross a package boundary")
                     .with_fix(format!("drop `duck` to harden it — `public interface {}`, then declare conformance with `Type implements {} {{}}` on each matching type. Or drop `public` to keep it a package-internal sketch", name, name))
                     .with_why("a duck interface matches by shape, so an external type could start or stop satisfying it without either author changing a line they'd notice — a break semver can't describe. Duck interfaces stay package-internal (DT1)")
+            }
+
+            ResourceInterfaceWithoutTake { name, span } => {
+                Diagnostic::error(format!("`@resource interface {name}` has no `take self` method a box can call"))
+                    .with_code("E1025")
+                    .with_primary(*span, format!("an `any {name}` has to be consumed, and nothing here consumes it"))
+                    .with_fix(format!("declare the method that ends a value's life, e.g. `func close(take self) -> void or IoError`, or drop `@resource` if `any {name}` needn't be consumed"))
+                    .with_why("the box of a `@resource` interface is linear: it's consumed by calling one of the interface's `take self` methods through it. With none, every box would be an error the moment it was made. A method that mentions `Self` or has type parameters of its own can't be called through a box, so it doesn't count [type.interfaces/TR20]")
             }
 
             // The fix used to name `string.concat(a, b)`, which has never
@@ -4109,8 +4229,8 @@ impl ToDiagnostic for crate::TypeError {
                 Diagnostic::error(format!("entry point `{}` {}", name, problem))
                     .with_code("E0942")
                     .with_primary(*span, "the program starts here")
-                    .with_help("an entry point is `func main()`, `func main() -> void or Error`, or `func main(args: Args)`")
-                    .with_why("the runtime calls the entry point with nothing but the command line, and does nothing with a value it returns other than an error [struct.targets]")
+                    .with_fix("take no parameters and read the command line with `os.args()`; return nothing or `void or Error`")
+                    .with_why("the runtime calls the entry point with nothing, and does nothing with a value it returns other than report an error [struct.targets/AR1]")
             }
             TupleArity { names, tuple, span } => {
                 // Element types may still be open; the count is what matters.
@@ -4700,19 +4820,6 @@ impl ToDiagnostic for crate::TypeError {
                          back and consume it"
                             .to_string(),
                     ),
-                    L::Drops if container == "Heap" => (
-                        format!("dropping this `Heap` would lose the `{}` in it", elem),
-                        format!(
-                            "`{}` must be consumed, and there are no destructors: freeing the box \
-                             can't consume what it holds [mem.resource-types/RC5]",
-                            elem
-                        ),
-                        format!(
-                            "nothing takes a value back out of a `Heap`, so keep the `{}` where it \
-                             can be taken from: a `{}?` field, a `Vec` or a `Rack`",
-                            elem, elem
-                        ),
-                    ),
                     L::Drops => {
                         let what = if method == "=" {
                             "assigning over an element".to_string()
@@ -4730,14 +4837,6 @@ impl ToDiagnostic for crate::TypeError {
                                 "take the old one out first and consume it: `let old = v.remove(i)`, \
                                  then `v.insert(i, new)`"
                                     .to_string()
-                            } else if container == "Heap" {
-                                // Nothing moves a value back out of a box yet
-                                // (mem.heap, Drop Behavior).
-                                format!(
-                                    "a box can't hand its `{}` back, so keep it where it can come \
-                                     out: a `{}?`, a `Vec` or a `Rack`",
-                                    elem, elem
-                                )
                             } else if rack {
                                 "take the node out and consume it: `rack.take(n)` hands it back, \
                                  and `rack.consume(|take x| …)` hands back all of them"

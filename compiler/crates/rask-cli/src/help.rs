@@ -53,6 +53,10 @@ pub fn print_usage() {
             ("watch", "[cmd]", "Re-run a command when files change"),
             ("benchmark", "<file>", "Run the benchmarks in a file"),
             ("api", "[file | dir]", "A module's public API"),
+            ("def", "<symbol>", "Where a symbol is declared"),
+            ("refs", "<symbol>", "Every use of a symbol"),
+            ("outline", "<file>", "A file's items with line numbers"),
+            ("rename", "<symbol> <new>", "Rename a symbol everywhere (prints a diff)"),
             ("claims", "[dir]", "A package's claims and their verdicts"),
             ("annotate", "<file | dir>", "Show what the compiler inferred beside the source or a diff"),
             ("unsafe", "<file | dir>", "Report unsafe operations by category"),
@@ -153,6 +157,7 @@ pub fn print_run_help() {
     println!("  {}    Use the interpreter instead of compiling", output::arg("--interp"));
     println!("  {}    Compile and run natively (the default; can't go with --interp)", output::arg("--native"));
     println!("  {}   Build in release mode", output::arg("--release"));
+    println!("  {} {}  A profile from the manifest's [profiles] (a directory only)", output::arg("--profile"), output::arg("<name>"));
     println!("  {}   Verbose output", output::arg("--verbose"));
     println!("  {}        Output diagnostics as structured JSON", output::arg("--json"));
     println!("  {}             Pass arguments to the program (after --)", output::arg("--"));
@@ -228,7 +233,7 @@ pub fn print_build_help() {
     println!();
     println!("{}", output::section_header("Options:"));
     println!("  {}          Build with release profile", output::arg("--release"));
-    println!("  {} {}  Custom profile (not implemented: only picks the output directory)", output::arg("--profile"), output::arg("<name>"));
+    println!("  {} {}  Build with a profile from the manifest's [profiles]", output::arg("--profile"), output::arg("<name>"));
     println!("  {} {} Cross-compile for target", output::arg("--target"), output::arg("<triple>"));
     println!("  {}           Bypass all caching (build script + compilation)", output::arg("--force"));
     println!("  {} Leave out features marked `default: true`", output::arg("--no-default-features"));
@@ -360,6 +365,7 @@ pub fn print_test_help() {
     println!("  {}     Run on the interpreter instead of compiling (single file only)", output::arg("--interp"));
     println!("  {}       Output as structured JSON", output::arg("--json"));
     println!("  {} {} Filter tests by name pattern", output::arg("-f"), output::arg("<pattern>"));
+    println!("  {}     Write each failing `expect_text` call's actual text into the source", output::arg("--update"));
     println!("  {}        Deterministic sim runtime: seeded task order, virtual clock", output::arg("--sim"));
     println!("  {} {}     Sim seed to run or replay", output::arg("--seed"), output::arg("<n>"));
     println!("  {} {}    Run each test under n seeds", output::arg("--seeds"), output::arg("<n>"));
@@ -545,6 +551,34 @@ pub fn print_claims_help() {
     println!("  {}          Verdicts as JSON", output::arg("--json"));
     println!();
     println!("`--since` and `--mutate` exit 1 when they find something, so CI can gate on them.");
+}
+
+pub fn print_navigate_help(cmd: &str) {
+    let (title, usage, about) = match cmd {
+        "def" => ("Def", "<symbol> [--path DIR] [--json]", "Print where a symbol is declared, its doc comment and its declaration."),
+        "refs" => ("Refs", "<symbol> [--path DIR] [--json]", "List every use of a symbol, the declaration first. Uses in test code end in [test];\nan interface method's group is listed together, other members marked [via Type]."),
+        "outline" => ("Outline", "<file.rk> [--json]", "List a file's top-level items with line numbers, methods indented."),
+        _ => ("Rename", "<symbol> <new> [--path DIR] [--write] [--keep-wire]", "Rename a symbol everywhere in the project and print the diff. The result is\ntype-checked first, and every renamed use must still mean what it meant."),
+    };
+    println!("{}", output::section_header(title));
+    println!();
+    println!("{about}");
+    println!();
+    println!("{}: {} {} {}", "Usage".yellow(), output::command("rask"), output::command(cmd), output::arg(usage));
+    println!();
+    println!("A symbol is named as `rask api` prints it (`parse`, `Parser.next`, `lexer.Token`),");
+    println!("or by position, `file:line:col`, which is the only way to name a local.");
+    println!();
+    println!("{}", output::section_header("Options:"));
+    if cmd != "outline" {
+        println!("  {}  The project to load (default: the current directory)", output::arg("--path DIR"));
+    }
+    if cmd == "rename" {
+        println!("  {}     Apply the edits instead of printing them", output::arg("--write"));
+        println!("  {} Keep a field's or variant's encoded key with @rename(\"old\")", output::arg("--keep-wire"));
+    } else {
+        println!("  {}      Output as JSON", output::arg("--json"));
+    }
 }
 
 pub fn print_api_help() {

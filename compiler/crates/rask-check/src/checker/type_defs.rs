@@ -403,7 +403,7 @@ impl TypedProgram {
                     .iter()
                     .map(|p| match p {
                         PlacedArg::Written(i) => written[*i].clone(),
-                        PlacedArg::Default(expr) => CallArg { name: None, mode: ArgMode::Default, expr: expr.clone() },
+                        PlacedArg::Default(expr) => CallArg { name: None, mode: ArgMode::Default, expr: expr.clone(), name_span: rask_ast::Span::new(0, 0) },
                     })
                     .collect();
                 if let Some(hoist) = self.hoists.get(&e.id) {
@@ -430,6 +430,14 @@ impl TypedProgram {
     /// declarations: the program's, and each fresh copy of the stdlib's bodies
     /// a backend compiles. Those copies used to get only the placed arguments,
     /// so a stdlib body couldn't write what a program can (#1621).
+    /// The stdlib bodies this program carries, with what the checker decided
+    /// about them written in: the copy every pass after the check compiles.
+    pub fn stdlib_bodies(&self) -> Vec<rask_ast::decl::Decl> {
+        let mut bodies = rask_stdlib::StubRegistry::compilable_decls(&self.stdlib_reach).to_vec();
+        self.rewrite_checked_nodes(&mut bodies);
+        bodies
+    }
+
     pub fn rewrite_checked_nodes(&self, decls: &mut Vec<rask_ast::decl::Decl>) {
         rask_ast::rewrite::rewrite_decls(decls, &mut Calls(&self.wrapper_calls, &self.copied_clones));
 
@@ -452,7 +460,7 @@ impl TypedProgram {
                     object: Box::new(value),
                     method: "as_sequence".to_string(),
                     type_args: None,
-                    args: Vec::new(),
+                    args: Vec::new(), method_span: rask_ast::Span::new(0, 0)
                 };
             }
         }
@@ -491,6 +499,7 @@ impl TypedProgram {
 
         let mut derived = std::mem::take(&mut self.derived_decls);
         rask_ast::rewrite::rewrite_decls(&mut derived, &mut Calls(&self.wrapper_calls, &self.copied_clones));
+        self.derived_ids.extend(derived.iter().map(|d| d.id));
         decls.extend(derived);
     }
 }
@@ -578,8 +587,8 @@ impl rask_ast::rewrite::Rewrite for Calls<'_> {
             e.kind = old;
             return;
         };
-        let mut call_args = vec![CallArg { name: None, mode: ArgMode::Default, expr: *object }];
-        call_args.extend(args.drain(..).map(|a| CallArg { name: None, mode: ArgMode::Default, expr: a.expr }));
+        let mut call_args = vec![CallArg { name: None, mode: ArgMode::Default, expr: *object, name_span: rask_ast::Span::new(0, 0) }];
+        call_args.extend(args.drain(..).map(|a| CallArg { name: None, mode: ArgMode::Default, expr: a.expr, name_span: rask_ast::Span::new(0, 0) }));
         e.kind = ExprKind::Call {
             func: Box::new(Expr { id: *callee, kind: ExprKind::Ident(name.clone()), span: e.span }),
             args: call_args,
@@ -620,7 +629,8 @@ pub struct CContext {
 /// An extern that stands for a C function-like macro (PP4).
 #[derive(Debug, Clone)]
 pub struct CMacroDef {
-    /// The extern's name, unique in the program.
+    /// The extern's name, unique in the program: a header package's macro
+    /// carries its link symbol (`c.F`).
     pub name: String,
     /// The macro's name in C: `@c_name` when an import renamed it.
     pub c_name: String,
@@ -633,6 +643,11 @@ pub struct CMacroDef {
 
 #[derive(Debug)]
 pub struct TypedProgram {
+    /// The stdlib files this program carries: every `core` and `alloc`
+    /// file, and the `std` libraries it imports (#2903). Everything after
+    /// the check takes the stdlib through `stdlib_bodies`, so a library the
+    /// checker skipped is never instantiated or lowered unchecked.
+    pub stdlib_reach: rask_stdlib::Reach,
     /// Resolved symbols from name resolution.
     pub symbols: rask_resolve::SymbolTable,
     /// Symbol resolutions from name resolution.
@@ -644,6 +659,8 @@ pub struct TypedProgram {
     pub pattern_bindings: HashMap<NodeId, std::ops::Range<u32>>,
     /// `ResolvedProgram::statement_symbols`.
     pub statement_symbols: HashMap<NodeId, SymbolId>,
+    /// `ResolvedProgram::decl_symbols`.
+    pub decl_symbols: HashMap<NodeId, SymbolId>,
     /// Type table with all type definitions.
     pub types: TypeTable,
     /// Computed type for each expression node.
@@ -655,6 +672,11 @@ pub struct TypedProgram {
     /// expression's NodeId. The single source of truth for dispatch — lowering
     /// and the hidden-param pass read this instead of mangling type names.
     pub call_targets: HashMap<NodeId, Callee>,
+    /// A method call on a type parameter or an `any` box: the interface
+    /// whose declaration the call names. No body is known there
+    /// (`Callee::Method::body` is `None`), so this is what a tool asking
+    /// "which method does this call" goes by.
+    pub interface_calls: HashMap<NodeId, TypeId>,
     /// A stdlib module's function named as a value rather than called
     /// (`exists` after `import fs.exists`, or `fs.exists`): the name's node →
     /// the function. Its type arguments, when it has any, are in
@@ -708,9 +730,9 @@ pub struct TypedProgram {
     /// that call. Lowering folds a constant one and routes the rest to a C
     /// function for those types.
     pub c_macro_calls: HashMap<NodeId, rask_c_parse::cexpr::MacroCall>,
-    /// What each C macro's body does, by the macro's name, for effect
+    /// What each C macro's body does, by the extern's `Decl` id, for effect
     /// inference. One whose body doesn't parse can't be called and isn't here.
-    pub c_macro_bodies: HashMap<String, rask_ast::decl::CMacroBody>,
+    pub c_macro_bodies: HashMap<NodeId, rask_ast::decl::CMacroBody>,
     /// The symbol a function or const links under, by `Decl` id, where it
     /// isn't its name: a dependency's (`ResolvedProgram::link_symbols`), and
     /// a program function whose name a method or C function already links
@@ -781,6 +803,12 @@ pub struct TypedProgram {
     /// whole scrutinee variable is here by its pattern's id: the value
     /// leaves when that arm is entered, not when the scrutinee is read.
     pub moving_reads: std::collections::HashSet<NodeId>,
+    /// The `match` expressions that take a variable or field they match on:
+    /// an arm hands the whole value or a payload binding (or part of one) to
+    /// a new owner, so after the match it's gone or maybe gone (type.enums,
+    /// `[takes]`). A match on a fresh value isn't listed: nothing names it
+    /// afterwards.
+    pub taking_matches: std::collections::HashSet<NodeId>,
     /// The captures each carrying closure takes, each with its first read
     /// in the closure's body.
     pub moved_captures: HashMap<NodeId, Vec<(String, NodeId)>>,
@@ -836,6 +864,17 @@ pub struct TypedProgram {
     ///
     /// Keyed by `FnDecl::id`, which an instantiation's copy keeps.
     pub mutate_self_fns: std::collections::HashSet<NodeId>,
+    /// GC9's other inferred mode: a private method with a plain `self` whose
+    /// body gives the receiver away (`return self.items`) is `take self`.
+    /// Lowering reads it to own and drop the receiver in the callee (#2737).
+    /// Keyed like `mutate_self_fns`, and disjoint from it.
+    pub take_self_fns: std::collections::HashSet<NodeId>,
+    /// The `with` blocks that hold a lock across their body: a binding is
+    /// `read()`, `write()` or `staged()` on a `Shared` whose strategy locks
+    /// (anything but `Local`). A call in the body that can pause keeps the
+    /// lock held while it waits (tool.annotate, `⟨pauses⟩`). Keyed by the
+    /// `WithAs` expression's id.
+    pub lock_withs: std::collections::HashSet<NodeId>,
     /// Each checked function's signature, by `FnDecl::id`. A generic one's
     /// types mention its parameters.
     pub fn_sigs: HashMap<NodeId, rask_types::FnSignature>,
@@ -884,6 +923,9 @@ pub struct TypedProgram {
     /// Declarations the checker wrote and checked (`checker/derive.rs`).
     /// `attach_derived` moves them into the program.
     pub derived_decls: Vec<rask_ast::decl::Decl>,
+    /// The ids of those declarations once they're in the program: nobody
+    /// wrote them, so tools listing the source leave them out.
+    pub derived_ids: std::collections::HashSet<NodeId>,
     /// Template copies (`rask-template`): each copy's function, by id, with
     /// the template's function id and the instance's type arguments. Set by
     /// the driver once the last round is checked.
@@ -931,20 +973,22 @@ fn struct_shorthands(
             if !self.0.contains(&p.id) {
                 return;
             }
-            let PatternKind::Constructor { name, fields, as_type } = &p.kind else { return };
+            let PatternKind::Constructor { name, fields, as_type, name_span } = &p.kind else { return };
+            let name_span = *name_span;
             let fields = fields
                 .iter()
                 .filter_map(|f| match (&f.kind, f.as_field_rename()) {
-                    (PatternKind::Ident(n), _) => Some((n.clone(), f.clone())),
-                    (_, Some((field, b))) => Some((
+                    (PatternKind::Ident(n), _) => Some((n.clone(), f.span, f.clone())),
+                    (_, Some((field, field_span, b, b_span))) => Some((
                         field.to_string(),
-                        Pattern::new(f.id, PatternKind::Ident(b.to_string()), f.span),
+                        field_span,
+                        Pattern::new(f.id, PatternKind::Ident(b.to_string()), b_span),
                     )),
                     _ => None,
                 })
                 .collect();
             let name = as_type.clone().unwrap_or_else(|| name.clone());
-            p.kind = PatternKind::Struct { name, fields, rest: false };
+            p.kind = PatternKind::Struct { name, fields, rest: false, name_span };
         }
     }
 

@@ -49,7 +49,7 @@ func variant(h: Heap<Tree>, mutate q: Vec<Vec<i64>>) {
 
 func derefed(h: Heap<Tree>, mutate q: Vec<Vec<i64>>) {
     match *h {
-        // ERROR: `*h` borrows the block, so `xs` is still `h`'s [E0899]
+        // ERROR: `*h` reads the block in place, so `xs` is still `h`'s [E0909]
         Tree.Leaf(xs) => q.push(xs)
         Tree.Node(_, xs) => {}
     }

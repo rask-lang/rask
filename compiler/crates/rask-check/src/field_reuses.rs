@@ -24,7 +24,8 @@
 //! self.memtable = Memtable.new()   // nothing left in the slot to release
 //! ```
 //!
-//! Releasing there freed what `old` holds (#1496). The
+//! Releasing there freed what `old` holds (#1496). `let old = o!` before
+//! `o = …` pairs the same way, the payload moving out of `o`. The
 //! field read in the `let` is in the set too: lowering reads it as a move, so
 //! the frame owns `old` and frees what it holds.
 //!
@@ -266,7 +267,8 @@ fn overlaps(e: &Expr, place: &[String]) -> bool {
 }
 
 /// The `let x = p.f` reads in one statement list that a later `p.f = …` in
-/// the same list refills, as (the read, the refill). Such a read is a move:
+/// the same list refills, as (the read, the refill), and `let x = o!` reads
+/// a later `o = …` refills. Such a read is a move:
 /// the slot is empty from the read to the refill, and `x` owns what it held.
 ///
 /// Only when nothing between them, the refill included, can leave the list
@@ -316,6 +318,18 @@ fn refill_pairs(f: &Finder<'_, '_>, stmts: &[Stmt]) -> Vec<(NodeId, NodeId)> {
                     emptied.retain(|(p, _, _)| *p != place);
                 }
             }
+            // `let a = o!` before `o = …`: the payload moves out of the
+            // whole optional, which the refill writes (#2566).
+            StmtKind::Let { init, .. } | StmtKind::Mut { init, .. }
+                if unwrapped(init).is_some() && moves(init) =>
+            {
+                if let Some((inner, place)) = unwrapped(init) {
+                    emptied.retain(|(p, _, _)| *p != place);
+                    if let Some(keys) = index_keys(inner) {
+                        emptied.push((place, init.id, keys));
+                    }
+                }
+            }
             StmtKind::Let { init, .. } | StmtKind::Mut { init, .. }
                 if matches!(init.kind, ExprKind::Field { .. })
                     && place_path(init).is_some()
@@ -353,6 +367,14 @@ fn refill_pairs(f: &Finder<'_, '_>, stmts: &[Stmt]) -> Vec<(NodeId, NodeId)> {
         }
     }
     pairs
+}
+
+/// The place `o!` unwraps, and its path, when it names one.
+fn unwrapped(e: &Expr) -> Option<(&Expr, Vec<String>)> {
+    match &e.kind {
+        ExprKind::Unwrap { expr: inner, .. } => Some((inner, place_path(inner)?)),
+        _ => None,
+    }
 }
 
 /// Whether `stmt` calls through a local or a parameter, a closure value, or

@@ -6,7 +6,7 @@
 //
 // Written by hand: it restates the shape in package_schema.rk.
 
-import schema.{Entry, LoadError, load, table_at, str_at, bool_at, int_at, pairs_at, strs_at, quoted_list}
+import schema.{Entry, LoadError, load, table_at, str_at, bool_at, pairs_at, strs_at, quoted_list}
 
 public struct Package {
     public name: string
@@ -75,11 +75,8 @@ public struct Profile {
     public inherits: string?
     public opt_level: string?
     public debug_info: bool?
-    public overflow_checks: bool?
-    public lto: string?
-    public codegen_units: i64?
     public strip: bool?
-    public panic: string?
+    public checks: bool?
 }
 
 public func load_package(text: string) -> Package or LoadError {
@@ -111,8 +108,9 @@ public func load_package(text: string) -> Package or LoadError {
 
 // ─── Rules the shape can't state ────────────────────────────────
 // Each needs only this file, so it's checked here with the rest of the file
-// rather than at build time (struct.build F5, F6, FG2 and the profile
-// ranges). They run once the shape holds.
+// rather than at build time (struct.build F5, F6 and FG2). They run once
+// the shape holds. Profile rules wait for the build: only the root's
+// profiles are used (struct.build/PR4).
 
 func rule_errors(p: Package) -> Vec<string> {
     mut errors = Vec<string>.new()
@@ -127,15 +125,9 @@ func rule_errors(p: Package) -> Vec<string> {
             errors.push("exclusive-features.{g.name}.default: `{g.default}` is not one of its options ({quoted_list(names)})")
         }
     }
-    for pr in p.profiles {
-        if pr.codegen_units? as n {
-            if n < 1 || n > 256 {
-                errors.push("profiles.{pr.name}.codegen-units: {n} is outside 1 to 256")
-            }
-        }
-    }
     return errors
 }
+
 
 // F6: `enables` names a declared feature, and no chain of them comes back
 // around.
@@ -319,11 +311,8 @@ func profiles_at(tree: Vec<Entry>) -> Vec<Profile> {
                 inherits: str_at(p, "inherits")
                 opt_level: str_at(p, "opt-level")
                 debug_info: bool_at(p, "debug-info")
-                overflow_checks: bool_at(p, "overflow-checks")
-                lto: str_at(p, "lto")
-                codegen_units: int_at(p, "codegen-units")
                 strip: bool_at(p, "strip")
-                panic: str_at(p, "panic")
+                checks: bool_at(p, "checks")
             ))
         }
     }

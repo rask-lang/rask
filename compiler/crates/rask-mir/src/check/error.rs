@@ -123,6 +123,12 @@ pub enum OwnershipErrorKind {
         root: String,
     },
 
+    /// mem.heap/HP3: `drop(h)` with a resource still in the box. Freeing
+    /// the box can't consume it; `mut c = *h` takes it out first.
+    HeapDropLoses {
+        ty: String,
+    },
+
     /// mem.borrowing/S1, S3: a non-Copy field read handed to something that
     /// owns what it holds: `out.items = src.items`, `Bag(items: src.items)`,
     /// `v.push(src.items)`. The read is a view, so the two would be one value
@@ -139,6 +145,9 @@ pub enum OwnershipErrorKind {
         /// Why `root` can't lose the field, when it is a value a part
         /// could otherwise move out of.
         kept: Option<KeptWhole>,
+        /// The view reads a `Heap` whose payload has to be consumed: the
+        /// payload's type. Neither a copy nor a move-out is a way out.
+        owed: Option<String>,
     },
 
     /// mem.borrowing/S3: a borrowed parameter, or a view into one, returned.
@@ -160,6 +169,15 @@ pub enum OwnershipErrorKind {
     ///
     /// Storing a box in a field moves it in and the aggregate's release gives it
     /// back. A hand-drop is a second owner, and both of them run.
+    /// An `if`/`match` giving a part something else holds on one path and
+    /// a value of its own on another (#2736).
+    MixedJoin {
+        part: String,
+        holder: String,
+        ty: String,
+        part_at: Span,
+    },
+
     DropOfAnOwnedField {
         /// `h.inner`, `direct.inner`.
         path: String,
@@ -191,6 +209,22 @@ pub enum OwnershipErrorKind {
         clone_form: Option<String>,
         /// The lookup, which may be lines above the `return`.
         lent_at: Span,
+    },
+
+    /// A value that moves, read through a raw pointer (`unsafe *p`) and given
+    /// an owner of its own: handed to a `take`, returned, stored, or bound
+    /// `mut`. It still lives where `p` points and its owner there frees it,
+    /// so the new owner would free it a second time (#2805).
+    PointeeTaken {
+        /// `pn`, as written.
+        pointer: String,
+        /// What moves: `*pn` itself, or a part of it (`(*pn).tags`, `m.tags`
+        /// with `m` read from `*pn`).
+        path: String,
+        ty: String,
+        into: Sink,
+        /// The read, which may be lines above the use.
+        read_at: Span,
     },
 
     /// mem.borrowing/S3 at a `take`: a value a container lent, handed to a
@@ -292,9 +326,9 @@ pub enum OwnershipErrorKind {
         viewed_at: Span,
         /// The read of the view after the write: what makes the write wrong.
         read_at: Span,
-        /// The view is a payload a pattern bound (`Running(job)`) and `path`
-        /// the place it was bound out of: there's no field of its own to
-        /// read out and refill.
+        /// The view is a payload: one a pattern bound out of `path`
+        /// (`Running(job)`), or a box's (`let c = *hb`). There's no field of
+        /// its own to read out and refill.
         payload: bool,
         /// The view is of an element (`rows[i]`, `rows.get(i)!`, a pick),
         /// and the write reaches some element of the same collection.
@@ -353,6 +387,9 @@ pub enum OwnershipErrorKind {
         interface: String,
         /// The value's type as written.
         ty: String,
+        /// A `take self` method of the interface: declared `@resource`, the
+        /// box would be consumed by it (TR20).
+        consumer: Option<String>,
     },
 
     /// conc.async/B4: two arguments a callee may use at the same time conflict.
@@ -465,6 +502,8 @@ pub enum OwnershipErrorKind {
         /// The link or element `name` is reached through: the old value
         /// can't be moved out of it, so no order of statements fixes this.
         through: Option<crate::Through>,
+        /// `name` is a box's payload: `mut old = *h` moves it out.
+        payload: bool,
     },
 
     /// Resource type not consumed before scope exit.
@@ -502,6 +541,17 @@ pub enum OwnershipErrorKind {
         /// A borrowing task's handle: `ensure` would make the task carry
         /// what it borrows, so the fix is to join before anything can exit.
         borrows: bool,
+    },
+
+    /// mem.linear/L1 on an early exit for a value nothing names yet: a
+    /// resource argument made before a later argument's `try`, or a literal
+    /// holding a resource with a `try`, `return` or `break` in a field after it.
+    UnnamedLeaksEarly {
+        type_name: String,
+        /// Where the value was made.
+        made_at: Span,
+        /// Left by a failing `try`; otherwise by `return`/`break`/`continue`.
+        on_try: bool,
     },
 
     /// mem.linear/L7: a statement stands between acquiring a linear value and
@@ -997,6 +1047,9 @@ pub enum KeptWhole {
     Resource { ty: String },
     /// What a `Heap` holds.
     Heap,
+    /// What a `Heap` holds, a value that has to be consumed: `ty` names it.
+    /// Nothing takes it back out of the box (mem.heap), so it can't be used up.
+    HeapResource { ty: String },
     /// Anything else this frame doesn't own outright.
     Other,
 }

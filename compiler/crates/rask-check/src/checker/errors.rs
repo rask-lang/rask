@@ -86,6 +86,34 @@ impl Conversions {
     }
 }
 
+/// Why an `expect_text` call can't be what the test runner rewrites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectTextMisuse {
+    /// The expected text isn't a plain string literal (T24).
+    NotLiteral,
+    /// Named without being called (T24).
+    AsValue,
+    /// Outside a runtime `test` block: a function, a benchmark, a
+    /// `comptime test` (T25).
+    OutsideTest,
+    /// In a loop, where it would run more than once (T25).
+    InLoop,
+    /// In a closure or a task, which may run any number of times (T25).
+    InClosure,
+}
+
+impl ExpectTextMisuse {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NotLiteral => "`expect_text`'s expected text has to be a string literal",
+            Self::AsValue => "`expect_text` can only be called, not used as a value",
+            Self::OutsideTest => "`expect_text` only works directly in a `test` block",
+            Self::InLoop => "`expect_text` can't run in a loop",
+            Self::InClosure => "`expect_text` can't run in a closure or a task",
+        }
+    }
+}
+
 /// A type error.
 #[derive(Debug, thiserror::Error)]
 pub enum TypeError {
@@ -475,11 +503,15 @@ pub enum TypeError {
     },
     #[error("generic argument error: {0}")]
     GenericError(String, Span),
-    #[error("cannot mutate `{var}` while borrowed")]
+    #[error("closure touches `{var}` while `{method}` holds it")]
     AliasingViolation {
         var: String,
         borrow_span: Span,
         access_span: Span,
+        /// The closure changes `var`; otherwise it reads it while the call changes it.
+        access_changes: bool,
+        /// The method holding `var` while the closure runs.
+        method: String,
     },
     #[error("cannot mutate parameter `{name}`")]
     MutateReadOnlyParam {
@@ -705,6 +737,14 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// conc.sync/ST1: `staged()` on a payload that can't be cloned.
+    #[error("`staged()` needs a payload it can copy")]
+    StagedNotCloneable {
+        name: String,
+        payload: String,
+        span: Span,
+    },
+
     /// conc.sync/R4: bare `with shared as v` — the lock has to be named.
     #[error("`with {name} as {binding}` doesn't say which lock")]
     BareSharedWith {
@@ -860,6 +900,13 @@ pub enum TypeError {
         ty: String,
         span: Span,
     },
+    /// `p.read()` of a pointee that moves: the copy and the value still at
+    /// `p` would both own what it holds (mem.unsafe).
+    #[error("`read()` through a pointer can't copy a `{ty}`")]
+    PointeeReadMoves {
+        ty: String,
+        span: Span,
+    },
     /// `[x; n]` of a value that isn't plain data (mem.value/VS11).
     #[error("`[x; n]` repeats a `{ty}`, which isn't plain data")]
     RepeatNotCopy {
@@ -909,8 +956,8 @@ pub enum TypeError {
     #[error("`{found}` can't be iterated")]
     NotIterable {
         found: Type,
-        /// A channel end: asked for its next value, not walked.
-        channel_end: bool,
+        /// What the source is, for the fix: its shape decides what to write.
+        shape: NotIterableShape,
         span: Span,
     },
     #[error("{operation} requires `unsafe` block")]
@@ -985,6 +1032,14 @@ pub enum TypeError {
     #[error("`Error` is an interface, not an enum — `{member}` is not one of its variants")]
     ErrorInterfaceMember {
         member: String,
+        span: Span,
+    },
+    /// `expect_text` written where the test runner couldn't rewrite it, or
+    /// where one call would have to hold several texts (std.testing/T24,
+    /// T25).
+    #[error("{}", why.message())]
+    ExpectTextMisuse {
+        why: ExpectTextMisuse,
         span: Span,
     },
     /// `Named("x")` with `Named` an interface. An interface has no fields
@@ -1319,6 +1374,14 @@ pub enum TypeError {
     /// type.generics/DT1: `duck interface` is scratchpad-only — it can't be public.
     #[error("`duck interface {name}` cannot be public")]
     PublicDuckInterface {
+        name: String,
+        span: Span,
+    },
+
+    /// type.interfaces/TR20: a `@resource` interface with no `take self`
+    /// method, so nothing could ever consume its box.
+    #[error("`@resource interface {name}` has no `take self` method")]
+    ResourceInterfaceWithoutTake {
         name: String,
         span: Span,
     },
@@ -2487,7 +2550,7 @@ pub enum IndexErrorKind {
 }
 
 /// Where an interface requirement came from — drives the advice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterfaceBoundContext {
     /// A value boxed as `any Interface`, by `as` or by filling a slot of that
     /// type. The box needs a vtable, so the concrete type has to have the
@@ -2520,6 +2583,9 @@ pub enum InterfaceBoundContext {
     /// `where_ok` is false for a struct's or enum's parameter, whose bound
     /// is only written inline.
     ParamLacksBound { where_ok: bool },
+    /// `type Fh = Handle implements Cloneable` over a `Handle` that isn't:
+    /// the clause runs the wrapped type's methods, so it has to have them.
+    NewtypeInherits { newtype: String },
 }
 
 /// Why an `as` cast is rejected — drives the diagnostic and suggested fix.
@@ -2816,6 +2882,7 @@ impl TypeError {
             | WithGuardEscapes { .. }
             | BareSharedWith { .. }
             | StagedOnLocal { .. }
+            | StagedNotCloneable { .. }
             | StagedOutsideWith { .. }
             | TornLockUpdate { .. }
             | UnreachableCode { .. }
@@ -2833,6 +2900,7 @@ impl TypeError {
             | ZipOfLentItems { .. }
             | RepeatNotCopy { .. }
             | OwningStoreThroughPointer { .. }
+            | PointeeReadMoves { .. }
             | CCallbackCaptures { .. }
             | ClosureCrossesToC { .. }
             | WithNeedsElementOrBox { .. }
@@ -2846,6 +2914,7 @@ impl TypeError {
             | InterfaceObjectGenericMethod { .. }
             | ErrorInterfaceMember { .. }
             | InterfaceCalled { .. }
+            | ExpectTextMisuse { .. }
             | MatchNeedsWildcard { .. }
             | BreakValueFromStatementLoop { .. }
             | ComptimeFieldNameNotString { .. }
@@ -2872,6 +2941,7 @@ impl TypeError {
             | EncodeSkipsDecode { .. }
             | StringAddForbidden { .. }
             | PublicDuckInterface { .. }
+            | ResourceInterfaceWithoutTake { .. }
             | PublicInferredError { .. }
             | NonExhaustiveMatch { .. }
             | LetPatternCanFail { .. }
@@ -3010,4 +3080,16 @@ pub enum Growing {
     Param(String),
     /// A type argument of the method's receiver, by the block's name for it.
     Receiver(String),
+}
+
+/// What a `for` loop was handed instead of something it can walk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotIterableShape {
+    /// A plain value, a number or a program's own type.
+    Value,
+    /// A channel end: asked for its next value, not walked.
+    ChannelEnd,
+    /// A `Heap<C>`: the loop walks the payload, named with `*`. `source`
+    /// is the loop's source as written (`hp`, `b.h`), when it's a path.
+    Heap { source: Option<String> },
 }

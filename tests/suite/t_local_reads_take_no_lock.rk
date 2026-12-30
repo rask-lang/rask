@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Two accesses in one expression are a deadlock risk only when both take a
+// lock. A `Shared.local` box takes none, so reading two of them in one
+// expression is allowed (#2890). The reads sit in expression statements,
+// where the two-locks check runs.
+
+import sync.Shared
+
+struct Big {
+    a: i64
+    b: i64
+    c: i64
+}
+
+test "two Local reads in one expression" {
+    let l = Shared.local(Big(a: 4, b: 5, c: 6))
+    let m = Shared.local(Big(a: 1, b: 2, c: 3))
+    println("{l.read().c} {m.read().a}")
+}
+
+test "a Local read beside one locking read" {
+    let l = Shared.local(Big(a: 4, b: 5, c: 6))
+    let m = Shared.new(Big(a: 1, b: 2, c: 3))
+    println("{l.read().c} {m.read().a}")
+}

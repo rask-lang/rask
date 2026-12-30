@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Writing over a resource a `Shared` holds, from a `with` binding, throws the
+// old one away unconsumed. The binding sits over the box's storage and owns
+// none of it, the way a `mutate` parameter does.
+import sync.Shared
+
+@resource
+struct Conn { id: i64 }
+
+extend Conn {
+    func close(take self) { println("closed {self.id}") }
+}
+
+struct Pair { c: Conn, tag: string }
+
+enum Slot { Empty, Full(Conn) }
+
+func shut(take s: Slot) {
+    match s {
+        Slot.Empty => {}
+        Slot.Full(c) => c.close(),
+    }
+}
+
+func drain(take o: Conn?) {
+    if o? as c { c.close() }
+}
+
+func main() {
+    let m = Shared.mutex(Conn(id: 10))
+    ensure m.take().close()
+    with m.write() as c {
+        // ERROR: the old Conn is never closed [E0948]
+        c = Conn(id: 20)
+    }
+    let r = Shared.new(Pair(c: Conn(id: 1), tag: "a"))
+    ensure r.take().c.close()
+    with r.write() as p {
+        // ERROR: the old Pair's Conn is never closed [E0948]
+        p = Pair(c: Conn(id: 2), tag: "b")
+    }
+    let l = Shared.local(Conn(id: 3))
+    ensure l.take().close()
+    with l.write() as c {
+        // ERROR: under a local box too [E0948]
+        c = Conn(id: 4)
+    }
+    let e = Shared.mutex(Slot.Full(Conn(id: 7)))
+    ensure shut(e.take())
+    with e.write() as slot {
+        // ERROR: an enum that may hold a Conn counts too [E0948]
+        slot = Slot.Full(Conn(id: 8))
+    }
+    let first: Conn? = Conn(id: 9)
+    let o = Shared.mutex(first)
+    ensure drain(o.take())
+    with o.write() as c {
+        // ERROR: and an optional that may [E0948]
+        c = Conn(id: 11)
+    }
+    mut v: Vec<Conn?> = Vec.new()
+    ensure v.consume(|take c| drain(c))
+    v.push(Conn(id: 12))
+    with v[0] as c {
+        // ERROR: an element placed with `with` is written over the same way [E0948]
+        c = Conn(id: 13)
+    }
+}

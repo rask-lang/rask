@@ -15,6 +15,9 @@ pub struct BlockBuilder {
     /// Answers built from an element where its collection keeps it, with no
     /// viewing call to say so: a pick over a fixed array or an `enumerate`.
     lent_answers: std::collections::HashSet<LocalId>,
+    /// As a sequence loop's body, `SeqBody::lenders`, for a body nested in
+    /// this one to ask.
+    seq_lenders: Vec<(LocalId, crate::check::Lender)>,
     /// Copy values bound out of borrowed storage with references of their own.
     own_copies: std::collections::HashSet<LocalId>,
     /// The holds whose bodies are being lowered: every statement pushed
@@ -48,6 +51,7 @@ impl BlockBuilder {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -59,11 +63,14 @@ impl BlockBuilder {
             frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
+            held_joins: Default::default(),
             moving_parts: Default::default(),
             linear_writes: Default::default(),
+            stored_places: Default::default(),
             field_debts: Default::default(),
             instance: None,
             made_for: None,
@@ -110,6 +117,7 @@ impl BlockBuilder {
             next_block_id: 1,
             current_span: Span::new(0, 0),
             lent_answers: Default::default(),
+            seq_lenders: Vec::new(),
             own_copies: Default::default(),
             open_holds: Vec::new(),
             scope_stack: Vec::new(),
@@ -296,6 +304,29 @@ impl BlockBuilder {
         }
     }
 
+    /// `from` was a pattern's name only for its guard: `to` takes over the
+    /// name and what it owes, and `from` becomes the unnamed read it is.
+    pub fn hand_binding_on(&mut self, from: LocalId, to: LocalId) {
+        if let Some(owed) = self.function.linear_locals.remove(&from) {
+            self.function.linear_locals.insert(to, owed);
+        }
+        for d in self.function.field_debts.iter_mut().filter(|d| d.owner == from) {
+            d.owner = to;
+        }
+        if let Some(l) = self.function.locals.iter_mut().find(|l| l.id == from) {
+            l.name = None;
+        }
+        self.function.local_scopes.remove(&from);
+    }
+
+    pub fn note_part_variants(&mut self, part: LocalId, variants: Vec<(u64, bool)>) {
+        self.function.part_variants.insert(part, variants);
+    }
+
+    pub fn has_part_variants(&self, local: LocalId) -> bool {
+        self.function.part_variants.contains_key(&local)
+    }
+
     pub fn is_linear(&self, local: LocalId) -> bool {
         self.function.linear_locals.contains_key(&local)
     }
@@ -319,6 +350,11 @@ impl BlockBuilder {
     /// `addr` is the address of a field `size` bytes long.
     pub fn note_field_addr(&mut self, addr: LocalId, size: u32) {
         self.function.field_addrs.insert(addr, size);
+    }
+
+    /// The assignment being lowered writes `shown`.
+    pub fn note_stored_place(&mut self, shown: String) {
+        self.function.stored_places.insert(self.current_span, shown);
     }
 
     pub fn note_linear_write(&mut self, write: crate::LinearWrite) {
@@ -350,6 +386,76 @@ impl BlockBuilder {
 
     pub fn note_branch_result(&mut self, local: LocalId) {
         self.function.branch_results.insert(local);
+    }
+
+    pub fn note_held_join(&mut self, local: LocalId) {
+        self.function.held_joins.insert(local);
+    }
+
+    pub fn note_mixed_join(&mut self, join: crate::MixedJoin) {
+        self.function.mixed_joins.push(join);
+    }
+
+    /// `local` is a join with an arm held where it was read and an arm
+    /// that isn't (`if k == 1 { c[0] } else { mk(7) }`): the held arm's
+    /// view, or `None` when an arm is an inner join already found mixed.
+    pub fn mixed_join(&self, local: LocalId) -> Option<Option<crate::View>> {
+        if !self.function.branch_results.contains(&local) {
+            return None;
+        }
+        let live = crate::analysis::cfg::reachable_blocks(&self.function);
+        let mut held = None;
+        let mut other = false;
+        for s in self.function.blocks.iter().filter(|b| live.contains(&b.id)).flat_map(|b| &b.statements) {
+            let crate::MirStmtKind::Assign { dst, rvalue } = &s.kind else { continue };
+            if *dst != local {
+                continue;
+            }
+            let view = match rvalue {
+                // An inner join already reported as mixed is the one mistake.
+                crate::MirRValue::Use(crate::MirOperand::Local(v))
+                    if self.is_held_join(*v) && !self.joins_held_views_from(*v, &live, &mut Vec::new()) =>
+                {
+                    return Some(None);
+                }
+                // A borrowed name (a parameter, a loop item, a `with` alias)
+                // is no new value: this join only ever borrows, which the
+                // move check judges by the name.
+                crate::MirRValue::Use(crate::MirOperand::Local(v)) if self.lent(*v) => return None,
+                crate::MirRValue::Use(crate::MirOperand::Local(v)) => {
+                    self.view(*v).filter(|w| w.held_where_read()).or_else(|| self.held_join_view(*v, &live))
+                }
+                // A read through a place (a `with` alias) is no value of
+                // this frame's own either.
+                _ => return None,
+            };
+            match view {
+                Some(v) => held = held.or(Some(v.clone())),
+                None => other = true,
+            }
+        }
+        held.filter(|_| other).map(Some)
+    }
+
+    /// One arm's view of a nested join of held views.
+    fn held_join_view(
+        &self,
+        local: LocalId,
+        live: &std::collections::HashSet<crate::BlockId>,
+    ) -> Option<&crate::View> {
+        if !self.joins_held_views_from(local, live, &mut Vec::new()) {
+            return None;
+        }
+        self.function.blocks.iter().filter(|b| live.contains(&b.id)).flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+            crate::MirStmtKind::Assign { dst, rvalue: crate::MirRValue::Use(crate::MirOperand::Local(v)) } if *dst == local => {
+                self.view(*v).filter(|w| w.held_where_read()).or_else(|| self.held_join_view(*v, live))
+            }
+            _ => None,
+        })
+    }
+
+    pub fn is_held_join(&self, local: LocalId) -> bool {
+        self.function.held_joins.contains(&local)
     }
 
     /// First note wins: `(a? as x && b) && c` blames `b`, the test right after.
@@ -385,6 +491,35 @@ impl BlockBuilder {
     /// A `with` block's value, which outlives its bindings.
     pub fn note_with_value(&mut self, value: crate::WithValue) {
         self.function.with_values.push(value);
+    }
+
+    pub fn set_seq_lenders(&mut self, lenders: Vec<(LocalId, crate::check::Lender)>) {
+        self.seq_lenders = lenders;
+    }
+
+    /// Who lends `id` to this frame, for a sequence loop body that captures
+    /// it (`SeqBody::lenders`): this frame's loop item, `mutate` parameter
+    /// or closure capture, or what lends this body's own capture. A
+    /// parameter the caller lent is `lent_param`'s.
+    pub fn seq_lender(&self, id: LocalId) -> Option<crate::check::Lender> {
+        use crate::check::Lender;
+        use rask_ast::ty::ParamMode;
+        let f = &self.function;
+        if let Some((_, l)) = self.seq_lenders.iter().find(|(c, _)| *c == id) {
+            return Some(l.clone());
+        }
+        if let Some(h) = f.loop_items.iter().find(|h| h.local == id) {
+            return Some(Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
+        }
+        if let Some(c) = f.borrowed_captures.iter().find(|c| c.local == id && c.param.is_none()) {
+            return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
+        }
+        if let Some(i) = f.params.iter().position(|p| p.id == id).filter(|&i| f.param_modes.get(i) == Some(&ParamMode::Mutate)) {
+            let d = f.declared_params.iter().find(|d| d.local == f.params[i].id)?;
+            return Some(Lender::Param { declared_at: d.at, is_mutate: true, of_closure: d.of_closure, cloneable: d.cloneable, captured: true });
+        }
+        let q = f.inlined_params.iter().find(|q| q.local == id && q.mode == ParamMode::Mutate)?;
+        Some(Lender::Param { declared_at: q.at, is_mutate: true, of_closure: true, cloneable: false, captured: true })
     }
 
     /// `local` holds an element where its collection keeps it.
@@ -465,22 +600,24 @@ impl BlockBuilder {
         self.function.views.get(&local)
     }
 
-    /// `local` is an `if`/`match`/`loop` join whose every value is an element
-    /// a container still holds (`if k == 1 { c[0] } else { c[1] }` on a
-    /// `[Heap<T>; N]`): a name for it is a view like a name for either
-    /// element. A join with no value yet, or with any value that isn't such
-    /// an element, is not.
+    /// `local` is an `if`/`match`/`loop` join whose every value is held
+    /// where it was read ([`crate::View::held_where_read`]): an element a
+    /// container still holds (`if k == 1 { c[0] } else { c[1] }` on a
+    /// `[Heap<T>; N]`) or a field its struct still holds (`if k == 1 { p.a }
+    /// else { p.b }`). A name for it is a view like a name for either arm.
+    /// A join with no value yet, or with any value that isn't such a read,
+    /// is not.
     ///
     /// An arm that panics, breaks or continues still writes its "value" into
     /// the join, in the dead block lowering opens after the jump. Nothing
     /// runs there, so only blocks the entry reaches count: counted,
     /// `match k { 1 => c[1], _ => panic("no") }` read as a second owner.
-    pub fn joins_element_views(&self, local: LocalId) -> bool {
+    pub fn joins_held_views(&self, local: LocalId) -> bool {
         let live = crate::analysis::cfg::reachable_blocks(&self.function);
-        self.joins_element_views_from(local, &live, &mut Vec::new())
+        self.joins_held_views_from(local, &live, &mut Vec::new())
     }
 
-    fn joins_element_views_from(
+    fn joins_held_views_from(
         &self,
         local: LocalId,
         live: &std::collections::HashSet<crate::BlockId>,
@@ -498,8 +635,8 @@ impl BlockBuilder {
                     continue;
                 }
                 let crate::MirRValue::Use(crate::MirOperand::Local(v)) = rvalue else { return false };
-                let element = self.view(*v).is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }));
-                if !element && !self.joins_element_views_from(*v, live, seen) {
+                let held = self.view(*v).is_some_and(crate::View::held_where_read);
+                if !held && !self.joins_held_views_from(*v, live, seen) {
                     return false;
                 }
                 any = true;
@@ -549,7 +686,7 @@ impl BlockBuilder {
             .position(|p| p.id == id)
             .is_some_and(|i| f.param_modes.get(i).is_some_and(|m| *m != ParamMode::Take));
         f.loop_items.iter().any(|h| h.local == id)
-            || f.holds.iter().any(|h| h.binding.as_ref().is_some_and(|(l, _)| *l == id))
+            || f.holds.iter().any(|h| h.bindings.iter().any(|(l, _)| *l == id))
             || param_lent
             || f.inlined_params.iter().any(|q| q.local == id && q.mode != ParamMode::Take)
             || f.borrowed_captures.iter().any(|c| c.local == id)
@@ -703,9 +840,9 @@ impl BlockBuilder {
         collection: String,
         form: crate::HoldForm,
         at: Span,
-        binding: Option<(LocalId, String)>,
+        bindings: Vec<(LocalId, String)>,
     ) -> usize {
-        self.function.holds.push(crate::Hold { source, part, collection, form, at, binding, body: Vec::new() });
+        self.function.holds.push(crate::Hold { source, part, collection, form, at, bindings, body: Vec::new() });
         let h = self.function.holds.len() - 1;
         self.open_holds.push(h);
         h

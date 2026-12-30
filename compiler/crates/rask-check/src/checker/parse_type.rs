@@ -3,9 +3,10 @@
 
 use rask_ast::Span;
 use rask_ast::ty::TypeExpr;
+use rask_ast::WrittenAt;
 
 use rask_types::TypeDef;
-use super::type_table::TypeTable;
+use super::type_table::{TypeTable, WrittenType};
 use super::errors::{TypeArgSite, TypeError};
 use super::TypeChecker;
 
@@ -210,15 +211,22 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
             format!("`{}` is a value, not a type", n),
             Span::new(0, 0),
         )),
-        TypeExpr::Named { path, args } => resolve_named_expr(path, args, types),
+        TypeExpr::Named { path, args, at } => resolve_named_expr(path, args, *at, types),
     }
 }
 
 fn resolve_named_expr(
     path: &[String],
     args: &[TypeExpr],
+    at: WrittenAt,
     types: &TypeTable,
 ) -> Result<Type, TypeError> {
+    // Navigation reads which declaration a spelling named; type parameters
+    // and projections are left out.
+    let declared = |ty: &Type| match ty {
+        Type::Named(id) | Type::Generic { base: id, .. } => types.note_written(at, WrittenType::Decl(*id)),
+        _ => {}
+    };
     // `io.Buffer` is the module's `Buffer`, whatever the program calls its
     // own types (#1470).
     let (path, module) = match path {
@@ -229,6 +237,7 @@ fn resolve_named_expr(
     };
     if let (Some(module), [name]) = (module, path) {
         if let Some(id) = types.module_type_id(module, name) {
+            types.note_written(at, WrittenType::Decl(id));
             if args.is_empty() {
                 return Ok(Type::Named(id));
             }
@@ -242,7 +251,7 @@ fn resolve_named_expr(
     if let [head, tail] = path {
         if args.is_empty() && is_projection(head, tail, types) {
             return Ok(Type::Assoc {
-                base: Box::new(resolve_named_expr(std::slice::from_ref(head), &[], types)?),
+                base: Box::new(resolve_named_expr(std::slice::from_ref(head), &[], WrittenAt::NONE, types)?),
                 name: tail.clone(),
             });
         }
@@ -252,12 +261,23 @@ fn resolve_named_expr(
 
     if !args.is_empty() {
         if let Some(expanded) = types.alias_at(&name, args) {
+            if let Some(alias) = types.alias(&name) {
+                types.note_written(at, WrittenType::Alias(alias.symbol));
+            }
             return resolve_type_expr(&expanded, types);
+        }
+        // `import sync.Shared as Sh`, then `Sh<i64>`: an import alias renames
+        // the declaration, so the arguments are the declaration's.
+        if let Some(TypeExpr::Declared { id, name: decl, args: none }) = types.alias(&name).map(|a| &a.target) {
+            if none.is_empty() && types.alias(&name).is_some_and(|a| a.params.is_empty()) {
+                let renamed = TypeExpr::Declared { id: *id, name: decl.clone(), args: args.to_vec() };
+                return resolve_type_expr(&renamed, types);
+            }
         }
         // `Ints<string>` on a non-generic alias, or a miscount on a generic
         // one: the arguments went nowhere and the alias's own target stood
         // (#1726).
-        if let Some(alias) = types.aliases().get(&name) {
+        if let Some(alias) = types.alias(&name) {
             return Err(TypeError::TypeArgCount {
                 name,
                 params: alias.params.clone(),
@@ -279,7 +299,9 @@ fn resolve_named_expr(
             });
         }
         let args = resolve_type_args(args, types)?;
-        return resolve_generic(&name, None, args, types);
+        let ty = resolve_generic(&name, None, args, types)?;
+        declared(&ty);
+        return Ok(ty);
     }
 
     // A declared type parameter wins over a type of the same name. Without
@@ -296,14 +318,24 @@ fn resolve_named_expr(
     // where the name is the interface: a program's own `struct Error` is
     // that struct. After the type-parameter check on purpose: a `<Error>`
     // parameter is still the parameter.
+    let alias = types.alias(&name).map(|a| a.symbol);
+    if let Some(symbol) = alias {
+        types.note_written(at, WrittenType::Alias(symbol));
+    }
     match types.lookup(&name) {
         Some(Type::Named(id))
             if rask_ast::interfaces::is_bare_error(&name)
                 && matches!(types.get(id), Some(rask_types::TypeDef::Interface { .. })) =>
         {
+            types.note_written(at, WrittenType::Decl(id));
             Ok(types.interface_object("Error"))
         }
-        Some(ty) => Ok(ty),
+        Some(ty) => {
+            if alias.is_none() {
+                declared(&ty);
+            }
+            Ok(ty)
+        }
         None => Ok(Type::UnresolvedNamed(name)),
     }
 }
@@ -353,7 +385,10 @@ fn resolve_generic(
         // erasure at once. Nothing downstream could tell a block from the value
         // in it, so `func() -> Heap<i64>` was checked as `func() -> i64` and
         // `*f()` had nothing to load through. `unify` peels it instead (#1256).
-        "Heap" if args.len() == 1 => {
+        // A program's own `struct Heap<T>` is its own type: written as a
+        // return type, it was the built-in, and `return Heap(items: …)` didn't
+        // match it (#2872).
+        "Heap" if args.len() == 1 && pinned.is_none() && !types.program_declares(name) => {
             if !matches!(args.first(), Some(GenericArg::Type(_))) {
                 return Err(TypeError::GenericError(
                     "Heap expects a type argument, not a const".to_string(),
@@ -367,9 +402,10 @@ fn resolve_generic(
         // while `Shared<T>` carried no strategy, unify had nothing to compare
         // and a `Local` box flowed into a `Readers` annotation unchallenged —
         // then deadlocked at the first access (#960).
-        "Shared" if args.len() == 1 => {
+        _ if args.len() == 1 && names_shared(name, pinned, types) => {
+            let readers = types.stdlib_type("Readers").expect("stdlib/sync.rk declares `Readers`");
             let mut args = args;
-            args.push(GenericArg::Type(Box::new(Type::UnresolvedNamed("Readers".to_string()))));
+            args.push(GenericArg::Type(Box::new(Type::Named(readers))));
             Ok(generic_named(name, pinned, args, types))
         }
         // type.simd/T1: `Lanes<T, N>`, compiler-provided like `Heap`.
@@ -433,14 +469,15 @@ fn lanes(args: Vec<GenericArg>, types: &TypeTable) -> Result<Type, TypeError> {
 /// an interface (GT2 counts those, in bounds and headers), a name nothing
 /// declares.
 ///
-/// `Heap` and `Shared` are compiler-provided and have no declaration to read.
-/// `Shared`'s strategy is a defaulted parameter (conc.sync/SH2), the one
-/// type-side default there is.
+/// `Heap` is compiler-provided and has no declaration to read. `Shared`'s
+/// strategy is a defaulted parameter (conc.sync/SH2), the one type-side
+/// default there is.
 fn declared_params(name: &str, pinned: Option<TypeId>, types: &TypeTable) -> Option<(Vec<String>, usize)> {
-    match name {
-        "Heap" => return Some((vec!["T".to_string()], 1)),
-        "Shared" => return Some((vec!["T".to_string(), "S".to_string()], 1)),
-        _ => {}
+    if name == "Heap" && pinned.is_none() && !types.program_declares(name) {
+        return Some((vec!["T".to_string()], 1));
+    }
+    if names_shared(name, pinned, types) {
+        return Some((vec!["T".to_string(), "S".to_string()], 1));
     }
     let id = match pinned {
         Some(id) => id,
@@ -454,6 +491,12 @@ fn declared_params(name: &str, pinned: Option<TypeId>, types: &TypeTable) -> Opt
         }
         _ => None,
     }
+}
+
+/// Does this spelling name the stdlib's `Shared`? By the declaration it
+/// reaches: a program's own `struct Shared` takes no strategy (#2640).
+fn names_shared(name: &str, pinned: Option<TypeId>, types: &TypeTable) -> bool {
+    pinned.or_else(|| types.get_type_id(name)).is_some_and(|id| types.is_shared_id(id))
 }
 
 fn generic_named(name: &str, pinned: Option<TypeId>, args: Vec<GenericArg>, types: &TypeTable) -> Type {

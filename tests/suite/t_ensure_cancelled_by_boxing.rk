@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Boxing a value as `any I` hands it on: the box owns it. So `return r as any
+// Closer` cancels `ensure r.close()`, and the caller's ensure closes it once.
+// The ensure used to run at the return as well, closing it twice (#2964).
+
+import sync.Atomic
+
+const CLOSES: Atomic<i64> = Atomic<i64>.new(0)
+
+@resource
+interface Closer {
+    close(take self)
+}
+
+@resource
+struct Res {
+    n: i64
+}
+
+Res implements Closer {
+    public func close(take self) {
+        CLOSES.fetch_add(1)
+    }
+}
+
+func open(n: i64, early: bool) -> any Closer {
+    let r = Res(n: n)
+    ensure r.close()
+    if early {
+        return r as any Closer
+    }
+    let boxed = r as any Closer
+    return boxed
+}
+
+func use_both() {
+    let a = open(1, true)
+    ensure a.close()
+    let b = open(2, false)
+    ensure b.close()
+    assert CLOSES.load() == 0
+}
+
+test "a boxed return cancels the ensure" {
+    use_both()
+    assert CLOSES.load() == 2
+}

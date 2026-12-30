@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a box method taking a field of a borrowed parameter
+//
+// Spec: type.interfaces, mem.ownership
+//
+// `h` is borrowed, so `h.items` isn't the function's to give away, whether
+// the call is direct or goes through a box.
+
+interface Pot {
+    func absorb(self, take v: Vec<i64>) -> i64
+}
+
+struct Jar {
+    base: i64
+}
+
+Jar implements Pot {
+    public func absorb(self, take v: Vec<i64>) -> i64 {
+        mut keep = v
+        keep.push(self.base)
+        return keep.len().to<i64>()!
+    }
+}
+
+struct Holder {
+    items: Vec<i64>
+}
+
+func steal(h: Holder, p: any Pot) -> i64 {
+    // ERROR: `absorb` takes `h.items`, which `h` still holds [E0909]
+    return p.absorb(h.items)
+}
+
+func main() {
+    let h = Holder(items: [1, 2, 3])
+    println("{steal(h, Jar(base: 5) as any Pot)}")
+}

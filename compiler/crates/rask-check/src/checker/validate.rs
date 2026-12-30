@@ -50,6 +50,9 @@ pub(super) struct BoundObligation {
     /// `to_map`'s `where K: Hashable`, and the binding's `Map<f64, i64>`
     /// would say so again.
     pub within: Option<Span>,
+    /// The bound is an interface this newtype's `implements` clause lists,
+    /// asked of the type it wraps (type.aliases/T11).
+    pub inherited_by: Option<String>,
 }
 
 /// A binding whose type was inferred, checked against the bounds its types
@@ -125,6 +128,24 @@ impl TypeChecker {
     /// type-arg vars are resolved. Type args that are still generic (a bound
     /// param forwarded to another generic call) or unresolved are skipped —
     /// they're checked at the outermost concrete call site.
+    /// ST1: a staged block's working copy is a clone, so the payload must
+    /// clone. A type parameter does through its bounds, a type built from
+    /// them through its parts; one still unsolved says nothing.
+    pub(super) fn validate_pending_staged(&mut self) {
+        let cloneable = rask_ast::ty::TypeExpr::named("Cloneable");
+        for st in std::mem::take(&mut self.pending_staged) {
+            let payload = self.resolve_named(&self.ctx.apply(&st.payload));
+            if matches!(payload, Type::Error) || self.param_culprit(&payload, &cloneable, &st.bounds).is_none() {
+                continue;
+            }
+            self.errors.push(TypeError::StagedNotCloneable {
+                payload: self.types.display_type(&payload),
+                name: st.name,
+                span: st.span,
+            });
+        }
+    }
+
     pub(super) fn validate_pending_bound_checks(&mut self) {
         for b in std::mem::take(&mut self.pending_inferred_bounds) {
             let ty = self.resolve_named(&self.ctx.apply(&b.ty));
@@ -184,7 +205,7 @@ impl TypeChecker {
     }
 
     fn check_bound_obligation(&mut self, ob: BoundObligation, reported: &mut Vec<(String, String, Span)>) {
-        let BoundObligation { ty: var, bounds, args, on_type, span, scope: _, param_bounds, in_type_decl, within } = ob;
+        let BoundObligation { ty: var, bounds, args, on_type, span, scope: _, param_bounds, in_type_decl, within, inherited_by } = ob;
         if let Some(w) = within {
             let inside = |at: &Span| at.file_id == w.file_id && w.start <= at.start && at.end <= w.end;
             if self.errors.iter().any(|e| match e {
@@ -240,6 +261,7 @@ impl TypeChecker {
                             param_bounds: Default::default(),
                             in_type_decl,
                             within: None,
+                            inherited_by: inherited_by.clone(),
                         },
                         reported,
                     ),
@@ -375,7 +397,11 @@ impl TypeChecker {
                     }
                 }
                 let mut err = self.bound_error(&ty, ty_name, interface_name, span);
-                if on_type.is_some() {
+                if let (Some(newtype), TypeError::InterfaceNotSatisfied { context, .. }) = (&inherited_by, &mut err) {
+                    if !matches!(context, super::InterfaceBoundContext::NumericBound | super::InterfaceBoundContext::CopyBound) {
+                        *context = super::InterfaceBoundContext::NewtypeInherits { newtype: newtype.clone() };
+                    }
+                } else if on_type.is_some() {
                     if let TypeError::InterfaceNotSatisfied { context, .. } = &mut err {
                         let declarable = match context {
                             super::InterfaceBoundContext::GenericBound => Some(true),
@@ -633,27 +659,8 @@ impl TypeChecker {
         let mut reported: Vec<Span> = Vec::new();
         for (span, recv, method) in pending {
             let recv = self.ctx.apply(&recv);
-            // `drop(h)` frees the box and whatever it owns, nested boxes
-            // included, and there are no destructors to consume a resource
-            // inside it (mem.heap).
-            if method == "drop" {
-                if let Some(payload) = recv.heap_payload() {
-                    let payload = self.ctx.apply(payload);
-                    if self.types.release_loses(&payload) && !reported.contains(&span) {
-                        reported.push(span);
-                        self.errors.push(TypeError::LinearElementLost {
-                            container: "Heap".to_string(),
-                            method,
-                            elem: payload,
-                            kind: rask_ast::decl::ElementLoss::Drops,
-                            span,
-                        });
-                    }
-                }
-                continue;
-            }
             let Type::Generic { base, args } = &recv else { continue };
-            if !super::TypeTable::is_obligation_container(&self.types.type_name(*base)) {
+            if !self.types.is_obligation_container(&recv) {
                 continue;
             }
             if self.types.copies_into_storage(*base, &method) && !reported.contains(&span) {
@@ -708,7 +715,7 @@ impl TypeChecker {
     pub(super) fn validate_pending_owned_loops(&mut self) {
         for (span, ty) in std::mem::take(&mut self.pending_owned_loops) {
             let ty = self.ctx.apply(&ty);
-            if super::receiver_name(&ty, &self.types).is_some_and(|n| super::TypeTable::is_obligation_container(&n))
+            if self.types.is_obligation_container(&ty)
                 && self.types.holds_linear_value(&ty)
             {
                 self.errors.push(TypeError::OwnedLoopOverLinear { container: ty, span });
@@ -952,7 +959,7 @@ fn is_unresolved(ty: &Type) -> bool {
 /// Primitives and builtins without user methods fail this check.
 /// For nominal aliases, methods are on the alias's `Named` TypeId (registered
 /// via `extend Alias { ... }` → `register_impl_methods`).
-fn implements_error_message(ty: &Type, checker: &TypeChecker) -> bool {
+pub(super) fn implements_error_message(ty: &Type, checker: &TypeChecker) -> bool {
     let type_id = match ty {
         Type::Named(id) => *id,
         Type::Generic { base, .. } => *base,
@@ -981,6 +988,18 @@ fn implements_error_message(ty: &Type, checker: &TypeChecker) -> bool {
 }
 
 impl TypeChecker {
+    /// Can this value only be an error? A type with `message(self) -> string`,
+    /// an `any Error`, or `none`, the absent side of a `T?`. Where a return
+    /// has both sides open, these go to the error side and anything else is
+    /// the success value (GC7).
+    pub(super) fn is_error_typed(&self, ty: &Type) -> bool {
+        match ty {
+            Type::None => true,
+            Type::InterfaceObject { interface_name, .. } => interface_name == "Error",
+            _ => implements_error_message(ty, self),
+        }
+    }
+
     /// The right error for a failed bound. `Encode`/`Decode` aren't method sets,
     /// so they get their own shape of message — one that names the field that
     /// blocked it rather than telling you to implement an interface you can't.

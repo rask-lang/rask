@@ -13,6 +13,8 @@ use std::process::{self, Command};
 use rask_annotate::{Annotation, Kind, Tier};
 use rask_compiler::CheckResult;
 
+use super::annotate_sections::{self as sections, Claim};
+
 use crate::{output, Format};
 
 /// Source text is padded to this many characters before the labels.
@@ -48,7 +50,7 @@ pub fn cmd_annotate(path: &str, opts: Options, format: Format) {
         None => {
             let snap = Snapshot::of(&result, path, None, opts.all);
             if format == Format::Json {
-                println!("{}", json(&snap, &[]));
+                println!("{}", json(&snap, &[], None));
             } else {
                 print!("{}", render_files(&snap));
             }
@@ -66,6 +68,8 @@ struct Snapshot {
     /// Every function's effect label in the checked program, outside the
     /// shown files too: a change can come through a callee anywhere.
     effects: HashMap<String, String>,
+    /// What the report sections compare (DS1–DS4).
+    sections: sections::Facts,
 }
 
 struct FileView {
@@ -82,21 +86,28 @@ impl Snapshot {
     /// relative to it.
     fn of(result: &CheckResult, path: &str, root: Option<&Path>, all: bool) -> Snapshot {
         let under = canonical(Path::new(path));
-        let labels = rask_annotate::annotate(&result.decls, &result.typed, &result.effects);
+        let labels = rask_annotate::annotate(&result.decls, &result.typed, &result.effects, &result.pausing_calls);
         let mut by_file: HashMap<u16, Vec<Annotation>> = HashMap::new();
         for a in labels {
             by_file.entry(a.span.file_id).or_default().push(a);
         }
+        let name = |file: &Path| -> String {
+            let full = canonical(file);
+            let shown = match root {
+                Some(r) => full.strip_prefix(r).map(|p| p.to_path_buf()).unwrap_or(full),
+                None => file.to_path_buf(),
+            };
+            shown.to_string_lossy().replace('\\', "/")
+        };
+        let is_shown = |file: &Path| {
+            let full = canonical(file);
+            full.starts_with(&under) && full.extension().is_some_and(|e| e == "rk")
+        };
         let mut files = Vec::new();
         for (id, (file, source)) in result.source_files.iter().enumerate() {
-            let full = canonical(file);
-            if !full.starts_with(&under) || full.extension().is_none_or(|e| e != "rk") {
+            if !is_shown(file) {
                 continue;
             }
-            let shown = match root {
-                Some(r) => full.strip_prefix(r).map(|p| p.to_path_buf()).unwrap_or(full.clone()),
-                None => file.clone(),
-            };
             let lines = rask_ast::LineMap::new(source);
             let labels = by_file
                 .remove(&(id as u16))
@@ -104,11 +115,17 @@ impl Snapshot {
                 .into_iter()
                 .map(|a| (lines.line_of(a.span.start), a))
                 .collect();
-            files.push(FileView { shown: shown.to_string_lossy().replace('\\', "/"), source: source.clone(), labels });
+            files.push(FileView { shown: name(file), source: source.clone(), labels });
         }
         files.sort_by(|a, b| a.shown.cmp(&b.shown));
         let effects = result.effects.iter().map(|(k, e)| (k.clone(), e.label())).collect();
-        Snapshot { files, all, effects }
+        let path_of = |id: u16| result.source_files.get(id as usize).map(|(p, _)| p.as_path());
+        let sections = sections::Facts::of(
+            result,
+            &|id| path_of(id).filter(|p| is_shown(p)).map(name),
+            &|id| path_of(id).map(name).unwrap_or_default(),
+        );
+        Snapshot { files, all, effects, sections }
     }
 
     /// What each function's line says, per kind that can drift: by file
@@ -213,13 +230,31 @@ fn annotate_diff(path: &str, rev: &str, result: &CheckResult, opts: &Options, fo
     let target = canonical(Path::new(path));
     let rel = target.strip_prefix(&root).unwrap_or(Path::new("")).to_path_buf();
     let now = Snapshot::of(result, path, Some(&root), opts.all);
+    // Package directories relative to the repository root, deepest first so
+    // a file belongs to the package nearest it.
+    let mut packages: Vec<PathBuf> =
+        result.local_packages.iter().map(|p| canonical(&p.root_dir).strip_prefix(&root).map(Path::to_path_buf).unwrap_or_default()).collect();
+    packages.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    packages.dedup();
 
-    let (before, skipped) = match check_at(rev, &root, &rel) {
+    let (checked, claims_then) = check_at(rev, &root, &rel, &packages);
+    let empty = || Snapshot { files: Vec::new(), all: true, effects: HashMap::new(), sections: sections::Facts::default() };
+    let (before, skipped) = match checked {
         Ok(Some(snap)) => (snap, None),
-        Ok(None) => (Snapshot { files: Vec::new(), all: true, effects: HashMap::new() }, None),
-        Err(why) => (Snapshot { files: Vec::new(), all: true, effects: HashMap::new() }, Some(why)),
+        Ok(None) => (empty(), None),
+        Err(why) => (empty(), Some(why)),
     };
     let hunks = git_diff(&root, rev, &rel);
+    let claims_now = sections::claims_at(&root, &packages);
+    let claim_files: BTreeSet<String> = claims_now.iter().chain(&claims_then).map(|c| c.file.clone()).collect();
+    let code: BTreeSet<PathBuf> = hunks
+        .iter()
+        .filter(|h| h.file.ends_with(".rk") && !claim_files.contains(&h.file))
+        .filter_map(|h| packages.iter().find(|p| Path::new(&h.file).starts_with(p)).cloned())
+        .collect();
+    let added: BTreeSet<(String, u32)> =
+        hunks.iter().flat_map(|h| h.lines.iter().filter(|l| l.sign == '+').filter_map(|l| Some((h.file.clone(), l.new?)))).collect();
+    let report = sections::compare(&now.sections, skipped.is_none().then_some(&before.sections), &added, claims_now, claims_then, &code);
     let then = before.facts();
     let now_facts = now.facts();
 
@@ -262,7 +297,7 @@ fn annotate_diff(path: &str, rev: &str, result: &CheckResult, opts: &Options, fo
     }
 
     if format == Format::Json {
-        println!("{}", json(&now, &drift));
+        println!("{}", json(&now, &drift, Some((&report, skipped.is_none()))));
         return;
     }
 
@@ -303,7 +338,7 @@ fn annotate_diff(path: &str, rev: &str, result: &CheckResult, opts: &Options, fo
         out.push('\n');
     }
     if let Some(why) = &skipped {
-        out.push_str(&format!("drift: not computed: {why}\n"));
+        out.push_str(&format!("drift, api, reach: not computed: {why}\n"));
     } else if !drift.is_empty() {
         out.push_str("drift: unchanged lines whose meaning changed\n");
         for d in &drift {
@@ -311,7 +346,12 @@ fn annotate_diff(path: &str, rev: &str, result: &CheckResult, opts: &Options, fo
             out.push_str(&format!("  {}:{}  {} — {} → {}{via}\n", d.file, d.line, d.function, d.before, d.after));
         }
     }
-    if hunks.is_empty() && drift.is_empty() && skipped.is_none() {
+    let rendered = sections::render(&report, skipped.is_none());
+    if !rendered.is_empty() && (skipped.is_some() || !drift.is_empty()) {
+        out.push('\n');
+    }
+    out.push_str(&rendered);
+    if hunks.is_empty() && drift.is_empty() && report.is_empty() && skipped.is_none() {
         out.push_str(&format!("no changes against {rev}\n"));
     }
     print!("{out}");
@@ -353,7 +393,16 @@ fn repo_root(path: &str) -> PathBuf {
 
 /// Check the same path as it was at `rev`. `Ok(None)` when it didn't exist
 /// there; `Err` when it didn't check, which leaves nothing to compare with.
-fn check_at(rev: &str, root: &Path, rel: &Path) -> Result<Option<Snapshot>, String> {
+/// The claims of `packages` at `rev` come back either way: they're parsed,
+/// not checked (DS6).
+fn check_at(rev: &str, root: &Path, rel: &Path, packages: &[PathBuf]) -> (Result<Option<Snapshot>, String>, Vec<Claim>) {
+    let mut claims = Vec::new();
+    let checked = check_tree_at(rev, root, rel, &mut |tree| claims = sections::claims_at(tree, packages));
+    (checked, claims)
+}
+
+/// Extract the tree at `rev`, hand it to `visit`, then check `rel` in it.
+fn check_tree_at(rev: &str, root: &Path, rel: &Path, visit: &mut dyn FnMut(&Path)) -> Result<Option<Snapshot>, String> {
     let verify = Command::new("git").arg("-C").arg(root).args(["rev-parse", "--verify", "--quiet"]).arg(format!("{rev}^{{commit}}")).output();
     if !verify.is_ok_and(|o| o.status.success()) {
         eprintln!("{}: `{rev}` isn't a git revision", output::error_label());
@@ -387,11 +436,12 @@ fn check_at(rev: &str, root: &Path, rel: &Path) -> Result<Option<Snapshot>, Stri
         stdin.write_all(&tar.stdout).map_err(|e| format!("tar: {e}"))?;
     }
     let _ = untar.wait();
+    visit(&tmp);
     let old = tmp.join(rel);
     let outcome = if !old.exists() {
         Ok(None)
     } else {
-        let config = crate::compiler_config(rask_compiler::CfgConfig::from_host("debug", vec![]));
+        let config = crate::compiler_config(rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]));
         let checked = rask_compiler::check_file(&old.to_string_lossy(), &config);
         match checked.result {
             Some(r) if !checked.has_errors() => {
@@ -489,7 +539,9 @@ fn canonical(p: &Path) -> PathBuf {
 
 // ── JSON (JS1–JS3) ─────────────────────────────────────────────────────
 
-fn json(snap: &Snapshot, drift: &[Drift]) -> String {
+/// `diff` holds the report sections and whether `<rev>` checked, with
+/// `--diff` only.
+fn json(snap: &Snapshot, drift: &[Drift], diff: Option<(&sections::Sections, bool)>) -> String {
     use serde_json::{json, Value};
     let files: Vec<Value> = snap
         .files
@@ -531,6 +583,12 @@ fn json(snap: &Snapshot, drift: &[Drift]) -> String {
             })
             .collect();
         doc.insert("drift".into(), Value::Array(records));
+    }
+    if let Some((report, compared)) = diff {
+        for (key, records) in sections::json(report) {
+            doc.insert(key.into(), records);
+        }
+        doc.insert("compared".into(), json!(compared));
     }
     serde_json::to_string_pretty(&Value::Object(doc)).unwrap_or_default()
 }
