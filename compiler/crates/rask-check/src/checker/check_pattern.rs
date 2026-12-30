@@ -757,7 +757,7 @@ impl TypeChecker {
                         // A branch that hasn't resolved yet can't be compared
                         // against; the deferred check settles it later.
                         let branches = two_branch_leaves(&self.ctx, &self.types, &resolved);
-                        if branches.iter().any(|b| matches!(b, Type::Var(_))) {
+                        if branches.iter().any(|b| super::unify::open_branch_could_be(b, &candidate)) {
                             self.ctx.add_constraint(TypeConstraint::TypePatternMatches {
                                 scrutinee: scrutinee_ty.clone(),
                                 narrow_ty: candidate,
@@ -1167,9 +1167,11 @@ impl TypeChecker {
                         }
                         // A branch that hasn't resolved yet can't be compared
                         // against. Defer — by then it's either a match or a
-                        // real error, and the message can name the type.
+                        // real error, and the message can name the type. A
+                        // branch only partly open, `Vec<?T>`, counts when it
+                        // could still become the pattern's type (#2719).
                         if !branches.contains(&narrow_ty)
-                            && branches.iter().any(|b| matches!(b, Type::Var(_)))
+                            && branches.iter().any(|b| super::unify::open_branch_could_be(b, &narrow_ty))
                         {
                             bound = binding.as_ref().filter(|_| bare_generic).map(|_| self.ctx.fresh_var());
                             self.ctx.add_constraint(TypeConstraint::TypePatternMatches {
