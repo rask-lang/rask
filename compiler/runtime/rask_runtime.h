@@ -940,8 +940,8 @@ void     rask_map_insert_pairs(RaskMap *m, const char *pairs, int64_t count,
 RaskMap *rask_map_clone(const RaskMap *m);
 int64_t  rask_map_retain_from(RaskMap *m, int64_t slot);
 void     rask_map_crossing(RaskMap *m, int sever);
-// Drop every entry whose value `drop` picks, releasing key and value.
-int64_t  rask_map_drop_where(RaskMap *m, int (*drop)(char *value, void *ctx), void *ctx);
+// Drop every entry `drop` picks by its key or value, releasing both.
+int64_t  rask_map_drop_where(RaskMap *m, int (*drop)(char *key, char *value, void *ctx), void *ctx);
 // Rewrite every value in place through `f` (Rack.snapshot re-points links).
 void     rask_map_map_values_ptr(RaskMap *m, void *(*f)(void *value, void *ctx), void *ctx);
 
@@ -1039,7 +1039,7 @@ void      rask_link_forget_map(RaskMap *m);
 // pushes, removals and rehashing all move entries around.
 void      rask_link_register_element(RaskVec *v, void *target);
 void      rask_link_element_gone(RaskVec *v, const void *elem);
-void      rask_link_entry_gone(RaskMap *m, const void *value);
+void      rask_link_entry_gone(RaskMap *m, const void *key, const void *value);
 void      rask_vec_lend_elem(RaskVec *v, void *elem);
 void      rask_map_lend_value(RaskMap *m, void *value);
 void      rask_link_vec_loan_open(RaskVec *v, void *elem);
@@ -1089,8 +1089,14 @@ int64_t   rask_elem_strs_are_links(const RaskElemStrs *s);
 int64_t   rask_vec_holds_struct_links(RaskVec *v);
 const RaskElemStrs *rask_vec_elem_strs(const RaskVec *v);
 int64_t   rask_map_holds_struct_links(RaskMap *m);
+// Keys that are links (`Map<Link<T>, V>`, `Set<Link<T>>`), and values that hold
+// links, bare or inside a struct.
+int64_t   rask_map_keys_are_links(const RaskMap *m);
+int64_t   rask_map_values_are_links(RaskMap *m);
 const RaskElemStrs *rask_map_val_strs(const RaskMap *m);
 void      rask_map_each_value(RaskMap *m, void (*fn)(char *value, void *ctx), void *ctx);
+void      rask_map_each_key(RaskMap *m, void (*fn)(char *key, void *ctx), void *ctx);
+void      rask_map_rekey(RaskMap *m, void (*fn)(char *key, void *ctx), void *ctx);
 void      rask_link_register_element_fields(RaskVec *v, const void *elem);
 void      rask_link_register_entry_fields(RaskMap *m, const void *value);
 // A `for` over a vector of links registers its cursor, so a delete in the body
