@@ -1928,27 +1928,6 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             for def in defs {
                 let MirStmtKind::Call { func: f, args, .. } = &func.blocks[def.0].statements[def.1].kind else { continue };
                 let Some(id) = f.func_id().filter(|_| f.shape.is_none()) else { continue };
-                // What the call put there was moved out again before `at`
-                // (`keep.push(p.racks)` then `p.racks = Vec.new()`). A field
-                // read lowers the same whether it moves or borrows
-                // (`p.racks.len()`), so only a read a call keeps counts.
-                let taken = |v: LocalId| {
-                    field_taken(v).is_some()
-                        || func.blocks.iter().flat_map(|b| &b.statements).any(|s| match &s.kind {
-                            MirStmtKind::Call { func: f, args, .. } => {
-                                args.iter().enumerate().any(|(i, a)| uses::operand_local(a) == Some(v) && keeps_arg(modes, f, i))
-                            }
-                            _ => false,
-                        })
-                };
-                let emptied = func.locals.iter().any(|l| {
-                    read_out(l.id).is_some_and(|(h, l2, h2, s)| {
-                        h == holder && l2 <= lo && hi <= h2 && surely_before(def, s) && surely_before(s, at) && taken(l.id)
-                    })
-                });
-                if emptied {
-                    continue;
-                }
                 for (i, a) in args.iter().enumerate() {
                     let Some(u) = uses::operand_local(a) else { continue };
                     match program.rack_flow.comes_back(id, i) {
