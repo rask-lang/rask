@@ -64,6 +64,13 @@ func pair(a: string, take b: JsonValue) -> JsonValue {
     return JsonValue.Array(out)
 }
 
+func opt_bool(b: bool?) -> JsonValue {
+    if b? as v {
+        return JsonValue.Bool(v)
+    }
+    return JsonValue.Null
+}
+
 func opt(s: string?) -> JsonValue {
     if s? as v {
         return JsonValue.String(v)
@@ -144,34 +151,13 @@ func package_json(p: Package) -> JsonValue {
 
     mut profiles = Vec<JsonValue>.new()
     for pr in p.profiles {
-        mut settings = Vec<JsonValue>.new()
-        if pr.inherits? as v {
-            settings.push(pair("inherits", JsonValue.String(v)))
-        }
-        if pr.opt_level? as v {
-            settings.push(pair("opt_level", JsonValue.String(v)))
-        }
-        if pr.debug_info? as v {
-            settings.push(pair("debug_info", JsonValue.String("{v}")))
-        }
-        if pr.overflow_checks? as v {
-            settings.push(pair("overflow_checks", JsonValue.String("{v}")))
-        }
-        if pr.lto? as v {
-            settings.push(pair("lto", JsonValue.String(v)))
-        }
-        if pr.codegen_units? as v {
-            settings.push(pair("codegen_units", JsonValue.String("{v}")))
-        }
-        if pr.strip? as v {
-            settings.push(pair("strip", JsonValue.String("{v}")))
-        }
-        if pr.panic? as v {
-            settings.push(pair("panic", JsonValue.String(v)))
-        }
         mut pm = Map<string, JsonValue>.new()
         pm.insert("name", JsonValue.String(pr.name))
-        pm.insert("settings", JsonValue.Array(settings))
+        pm.insert("inherits", opt(pr.inherits))
+        pm.insert("opt_level", opt(pr.opt_level))
+        pm.insert("debug_info", opt_bool(pr.debug_info))
+        pm.insert("strip", opt_bool(pr.strip))
+        pm.insert("checks", opt_bool(pr.checks))
         profiles.push(JsonValue.Object(pm))
     }
     m.insert("profiles", JsonValue.Array(profiles))

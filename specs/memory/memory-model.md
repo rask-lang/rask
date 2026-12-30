@@ -65,7 +65,7 @@ func bump(mutate v: Vec<i64>, p: *i64) {          // p points into v's buffer
 
 ## What a Debug Build Catches
 
-Release builds check none of these, and neither does a function marked `@unchecked_unsafe` or a `read_unchecked` call. `@checked_unsafe`, or building with `release-safe`, keeps the checks in release (`mem.unsafe`).
+Release builds check none of these, and neither does a function marked `@unchecked_unsafe` or a `read_unchecked` call. `@checked_unsafe`, or a profile with `checks = true` (`struct.build/PR1`), keeps the checks in release (`mem.unsafe`).
 
 | Entry | Debug build |
 |-------|-------------|

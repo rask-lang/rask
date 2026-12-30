@@ -29,7 +29,7 @@ fn a_long_method_chain_checks_on_a_small_stack() {
     let outcome = std::thread::Builder::new()
         .stack_size(1 << 20)
         .spawn(move || {
-            let config = CompilerConfig::new(CfgConfig::from_host("debug", vec![]));
+            let config = CompilerConfig::new(CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]));
             let out = check_source("chain.rk", &src, &config);
             (out.succeeded(), format!("{:?}", out.diagnostics))
         })

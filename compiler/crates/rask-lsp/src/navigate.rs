@@ -48,7 +48,7 @@ fn at_cursor(uri: &Url, source: &str, open: &[(Url, String)], position: Position
 }
 
 fn config() -> CompilerConfig {
-    CompilerConfig::new(CfgConfig::from_host("debug", vec![]))
+    CompilerConfig::new(CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]))
 }
 
 fn location(result: &CheckResult, span: Span) -> Option<Location> {
