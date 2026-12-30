@@ -55,3 +55,39 @@ test "a vector given back after the push is not the one pushed" {
     assert a.fd == 3
     assert w.len() == 1
 }
+
+test "a push after the swap goes into the other vector" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut cur: Vec<Rack<Conn>> = Vec.new()
+    mut spare: Vec<Rack<Conn>> = Vec.new()
+    let tmp = cur
+    cur = spare
+    spare = tmp
+    cur.push(r)
+    mut o: Vec<Vec<Rack<Conn>>> = Vec.new()
+    o.push(spare)
+    o.pop()
+    assert a.fd == 4
+    assert cur.len() == 1
+}
+
+test "a rack pushed after the swap outlives the old vector" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 5))
+    mut r2: Rack<Conn> = Rack.new()
+    let b = r2.insert(Conn(fd: 6))
+    mut cur: Vec<Rack<Conn>> = Vec.new()
+    cur.push(r)
+    mut spare: Vec<Rack<Conn>> = Vec.new()
+    let tmp = cur
+    cur = spare
+    spare = tmp
+    cur.push(r2)
+    let f = || {
+        let _ = spare.pop()
+    }
+    f()
+    assert b.fd == 6
+    assert cur.len() == 1
+}
