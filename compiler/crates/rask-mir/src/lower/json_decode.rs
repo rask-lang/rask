@@ -291,12 +291,31 @@ impl<'a> MirLowerer<'a> {
             }
         }
 
-        // A nominal type is its underlying type's bytes, and is read as that
-        // type (`type Ids = u64` from `5`).
-        if let Type::Named(id) = ty {
-            if let Some(underlying) = self.ctx.type_defs.get_nominal_underlying(*id).cloned() {
-                return self.emit_shape_for(&underlying, purpose);
+        // A newtype is what it wraps' bytes, and is read as that (`type Ids =
+        // u64` from `5`). One that holds itself (`type Tree = Vec<Tree>`)
+        // points back at its own shape where it meets itself again; built
+        // again instead, the compiler never stopped (#3112). Its shape is a
+        // Vec's or Map's, made after its element's, so the back-reference is
+        // made empty and pointed at the shape once that exists.
+        if let Some(wraps) = self.ctx.type_defs.newtype_wraps(ty) {
+            let key = self.ctx.type_defs.resolve_type_names(ty);
+            if let Some(at) = self.json_newtype_shapes.iter().position(|(k, _)| *k == key) {
+                let back = self.emit_shape_call("rask_json_shape_ref", vec![MirOperand::Constant(MirConst::Int(0))]);
+                self.json_newtype_shapes[at].1.push(back);
+                return Some(back);
             }
+            self.json_newtype_shapes.push((key, Vec::new()));
+            let shape = self.emit_shape_for(&wraps, purpose);
+            let backs = self.json_newtype_shapes.pop().map(|(_, backs)| backs).unwrap_or_default();
+            let shape = shape?;
+            for back in backs {
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: None,
+                    func: FunctionRef::reading("rask_json_shape_ref_bind"),
+                    args: vec![MirOperand::Local(back), MirOperand::Local(shape)],
+                }));
+            }
+            return Some(shape);
         }
 
         // `T?`: its size and where its payload sits.
