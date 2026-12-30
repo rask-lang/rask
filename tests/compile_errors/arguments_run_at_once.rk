@@ -18,6 +18,12 @@ struct Node {
     next: Link<Node>?
 }
 
+// Builds a new closure per call; one call's closure is still one closure.
+func counter() -> func() {
+    mut n = 0
+    return || { n += 1 }
+}
+
 func both(f: func(), g: func()) {
     let h = ThreadPool.spawn(requires_pool: false) { f() }
     g()
@@ -67,6 +73,9 @@ func main() {
     let tick = || { count += 1 }
     // ERROR: one closure that writes `count`, twice at once [E0964]
     both(tick, tick)
+    let c = counter()
+    // ERROR: two closures over one call's counter closure, run at once [E0964]
+    both(|| { c() }, || { c() })
     // ERROR: through a closure wrapping the parameter [E0964]
     twice(tick)
     // ERROR: through a name bound to the parameter [E0964]

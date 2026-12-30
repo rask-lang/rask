@@ -190,12 +190,20 @@ pub(super) fn opaque_fn_values(func: &MirFunction, fresh: &HashSet<FuncId>) -> H
     };
     let mut copies: Vec<(LocalId, LocalId)> = Vec::new();
     let mut out = HashSet::new();
+    let mut made_here: Vec<LocalId> = Vec::new();
+    let mut captured: HashSet<LocalId> = HashSet::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+        if let MirStmtKind::ClosureCreate { captures, .. } = &stmt.kind {
+            captured.extend(captures.iter().map(|c| c.local_id));
+        }
         let Some(d) = uses::stmt_def(stmt).filter(|d| is_fn(*d)) else { continue };
         match &stmt.kind {
             MirStmtKind::ClosureCreate { .. } | MirStmtKind::LoadCapture { .. } => {}
             MirStmtKind::Call { func: f, args, .. }
-                if matches!(f.callee, Callee::Func(id) if fresh.contains(&id)) && args.iter().all(plain) => {}
+                if matches!(f.callee, Callee::Func(id) if fresh.contains(&id)) && args.iter().all(plain) =>
+            {
+                made_here.push(d)
+            }
             MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(s)), .. } => copies.push((d, *s)),
             MirStmtKind::Call { func: f, args, .. } if f.shape.is_some_and(|sh| sh.copies_receiver()) => {
                 match args.first() {
@@ -208,6 +216,28 @@ pub(super) fn opaque_fn_values(func: &MirFunction, fresh: &HashSet<FuncId>) -> H
             _ => {
                 out.insert(d);
             }
+        }
+    }
+    // A fresh call's closure is this call's own, so code that calls it
+    // can't be racing a call made elsewhere. Captured by a closure (a task,
+    // or one a task may call), itself or through a copy or clone, it may be
+    // the very closure both sides run: `let c = counter()` called in a task
+    // and beside it shares `c`'s state, however fresh `counter` is.
+    for d in made_here {
+        let mut group = HashSet::from([d]);
+        loop {
+            let before = group.len();
+            for &(to, from) in &copies {
+                if group.contains(&from) {
+                    group.insert(to);
+                }
+            }
+            if group.len() == before {
+                break;
+            }
+        }
+        if !group.is_disjoint(&captured) {
+            out.insert(d);
         }
     }
     loop {

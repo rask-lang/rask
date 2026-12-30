@@ -67,6 +67,24 @@ func through_a_made_closure(f: func()) {
     t.join()!
 }
 
+// `counter` builds a new closure on every call, but this one call's closure
+// is held in `c` and run on both sides, so both bump the same `n`.
+func counter() -> func() -> i64 {
+    mut n = 0
+    return || {
+        n += 1
+        return n
+    }
+}
+
+func one_made_closure_on_both_sides() {
+    let c = counter()
+    let t = ThreadPool.spawn(requires_pool: false) { c() }
+    // ERROR: one call's closure, run in the task and beside it [E0961]
+    c()
+    t.join()!
+}
+
 func through_a_field(h: Holder) {
     // ERROR: reached through a field, the same closure twice [E0961]
     let t = ThreadPool.spawn(requires_pool: false) { (h.f)() }
