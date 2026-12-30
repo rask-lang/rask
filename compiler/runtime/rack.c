@@ -1612,11 +1612,12 @@ void rask_rack_free(RaskRack *r) {
     }
     // What is left pointing in comes from outside. A node of another rack is
     // nulled, or its own teardown would unlink a record from this rack's
-    // freed headers. A heap record is freed, and leaves its container's chain
-    // so the container doesn't walk it later; a struct slot it names is
-    // nulled too. This rack's own payloads aren't
-    // touched: nothing may read them after this, and #1587 is a place where
-    // something still does.
+    // freed headers. A holder outside the rack loses its links the way a
+    // delete takes them (mem.racks/RK15): a struct slot is nulled, a `Vec` or
+    // `Map` loses the entry, so a list of links into a node's inner rack
+    // doesn't keep them when the node goes (#2901). This rack's own payloads
+    // aren't touched: nothing may read them after this, and #1587 is a place
+    // where something still does.
     for (int64_t i = 0; i < r->high_water; i++) {
         if (i < r->dir_cap && r->directory[i]) {
             char *payload = (char *)r->directory[i];
@@ -1630,19 +1631,7 @@ void rask_rack_free(RaskRack *r) {
                 e->next = NULL;
             }
             n->inline_in = NULL;
-            for (RackEdge *e = n->heap_in, *next; e; e = next) {
-                next = e->next;
-                // A struct field outside the rack — a local's, say, whose
-                // frame forgets it on the way out. Nulled like any other link
-                // into the rack, so that forget finds nothing to follow.
-                if (e->kind == RACK_EDGE_SLOT) {
-                    void **slot = (void **)e->holder;
-                    if (*slot == payload) *slot = RASK_LINK_NONE;
-                }
-                chain_unlink((HeapEdge *)e);
-                rask_free(e);
-            }
-            n->heap_in = NULL;
+            null_heap_in(r, payload);
         }
     }
     HeapEdge *pooled = r->edge_pool;
