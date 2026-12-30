@@ -105,10 +105,11 @@ impl TypeChecker {
     /// of whatever encloses it.
     pub(super) fn with_fn_type_params<R>(&mut self, f: &FnDecl, body: impl FnOnce(&mut Self) -> R) -> R {
         let declared: Vec<String> = f.type_params.iter().map(|tp| tp.name.clone()).collect();
-        // A letter the enclosing type already names is the type's: `x: T`
-        // in a method of `Holder<T>`. Implied afresh, it hid the type's `T`,
-        // and in a copy checked at `Holder<string>` hid the `string` it was
-        // bound to, so `return x` handed the caller a bare `T` (#3024).
+        // A letter an enclosing scope already names is that scope's: `x: T`
+        // in a method of `Holder<T>`, or a copy checked at its receiver's
+        // types, where `T` is bound to `string`. Implied afresh, it hid that
+        // meaning, so `return x` handed the caller a bare `T` and `v: T`
+        // stayed `T` while `self.items` was `Vec<i64>` (#3024, #2970).
         let implied: Vec<String> = rask_ast::type_params::signature_type_param_names(f)
             .into_iter()
             .filter(|n| !declared.contains(n) && !self.types.names_type_param(n))
@@ -347,6 +348,12 @@ impl TypeChecker {
                         span: param.name_span,
                     });
                 }
+            }
+            if param.is_take && matches!(self.resolve_named(&ty), Type::ArrayView(_)) {
+                self.errors.push(TypeError::ArrayViewWrite {
+                    how: super::errors::ArrayViewWriteKind::TakeParam,
+                    span: param.name_span,
+                });
             }
             if param.is_mutate && !param.is_take {
                 self.define_mutate_param(param.name.clone(), ty.clone());
@@ -1082,15 +1089,11 @@ impl TypeChecker {
 
             /// A self place, or a local that views one.
             fn self_storage(&self, e: &Expr) -> bool {
-                match &e.kind {
-                    ExprKind::Ident(_) => self
-                        .checker
-                        .resolved
-                        .resolutions
-                        .get(&e.id)
-                        .is_some_and(|s| self.views.contains(s)),
-                    _ => self.moves_self_place(e),
-                }
+                // `self` is an identifier too, and no view: unguarded, this
+                // arm made `return self` a borrow (#3074).
+                let view = matches!(&e.kind, ExprKind::Ident(_))
+                    && self.checker.resolved.resolutions.get(&e.id).is_some_and(|s| self.views.contains(s));
+                view || self.moves_self_place(e)
             }
 
             /// Does returning `e` hand out self storage? Looks through the

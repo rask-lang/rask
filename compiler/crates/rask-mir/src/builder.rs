@@ -2,7 +2,7 @@
 
 //! BlockBuilder - helper for CFG construction during lowering.
 
-use crate::{BlockId, LocalId, MirBlock, MirFunction, MirLocal, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, MirType};
+use crate::{BlockId, LocalId, MirBlock, Locals, MirFunction, MirLocal, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, MirType};
 use rask_ast::Span;
 
 pub struct BlockBuilder {
@@ -62,6 +62,8 @@ impl BlockBuilder {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             field_addrs: Default::default(),
+            array_views: Default::default(),
+            writable_views: Default::default(),
             parts: Default::default(),
             frees: Default::default(),
             hand_drops: Default::default(),
@@ -88,6 +90,7 @@ impl BlockBuilder {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -98,7 +101,7 @@ impl BlockBuilder {
             lends_from: None,
             params: Vec::new(),
             ret_ty,
-            locals: Vec::new(),
+            locals: Locals::new(),
             blocks: vec![MirBlock {
                 id: entry_block,
                 statements: Vec::new(),
@@ -266,9 +269,7 @@ impl BlockBuilder {
     /// Give an existing local a name. Used when a binding takes over a temp
     /// rather than copying out of it, so the dump still shows the source name.
     pub fn name_local(&mut self, id: LocalId, name: String) {
-        if let Some(local) = self.function.locals.iter_mut().find(|l| l.id == id) {
-            local.name = Some(name);
-        }
+        self.function.locals.set_name(id, Some(name));
         self.note_scope(id);
     }
 
@@ -318,9 +319,7 @@ impl BlockBuilder {
         for d in self.function.field_debts.iter_mut().filter(|d| d.owner == from) {
             d.owner = to;
         }
-        if let Some(l) = self.function.locals.iter_mut().find(|l| l.id == from) {
-            l.name = None;
-        }
+        self.function.locals.set_name(from, None);
         self.function.local_scopes.remove(&from);
     }
 
@@ -491,6 +490,17 @@ impl BlockBuilder {
         self.function.views.insert(local, view);
     }
 
+    /// `local` holds a `[T]`.
+    pub fn note_array_view(&mut self, local: LocalId, source: Option<LocalId>) {
+        let at = self.function.array_views.entry(local).or_default();
+        *at = at.or(source);
+    }
+
+    /// `local` is a `[T]` a `with` binds, which writes its source's elements.
+    pub fn note_writable_view(&mut self, local: LocalId) {
+        self.function.writable_views.insert(local);
+    }
+
     /// The function's declaration says its result points into parameter `i`.
     pub fn note_lends_from(&mut self, i: usize) {
         self.function.lends_from = Some(i);
@@ -594,6 +604,11 @@ impl BlockBuilder {
     /// `local`'s checked type holds a rack (`rack_locals`).
     pub fn note_rack_local(&mut self, local: LocalId) {
         self.function.rack_locals.insert(local);
+    }
+
+    /// `local`'s checked type is or holds a link or a rack (`graph_locals`).
+    pub fn note_graph_local(&mut self, local: LocalId) {
+        self.function.graph_locals.insert(local);
     }
 
     pub fn note_carrying_task(&mut self, closure: LocalId, at: rask_ast::Span, sources: Vec<(u32, LocalId)>) {
@@ -806,8 +821,7 @@ impl BlockBuilder {
 
     /// Look up the MIR type of a local by its ID.
     pub fn local_type(&self, id: LocalId) -> Option<MirType> {
-        self.function.locals.iter()
-            .find(|l| l.id == id)
+        self.function.locals.get(id)
             .map(|l| l.ty.clone())
     }
 
@@ -817,9 +831,7 @@ impl BlockBuilder {
     /// destination local before the body is lowered, but the body's type isn't
     /// known until after.
     pub fn set_local_type(&mut self, id: LocalId, ty: MirType) {
-        if let Some(local) = self.function.locals.iter_mut().find(|l| l.id == id) {
-            local.ty = ty;
-        }
+        self.function.locals.set_ty(id, ty);
     }
 
     /// Set the current source span. Subsequent push_stmt/terminate calls

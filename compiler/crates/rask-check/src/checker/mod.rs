@@ -46,7 +46,7 @@ pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConvers
 pub use type_table::{primitive_spelling, Fit, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook, WrittenType};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
-pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion, ExpectTextMisuse, NotIterableShape};
+pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, KeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion, ArrayViewWriteKind, ExpectTextMisuse, NotIterableShape};
 pub use parse_type::resolve_type_expr;
 
 pub use generics::{bind_header_patterns, header_pattern_names};
@@ -74,12 +74,25 @@ pub enum BindingKind {
     Param,
     /// `with expr as v` — read-only with-binding (use `as mut v` to mutate)
     WithRead,
+    /// `with v[a..b] as part`: a writable `[T]` whose elements are written
+    /// but which is never re-pointed (type.arrays/AR7).
+    WithView,
     /// A name a test or a pattern introduced, not a declaration: `if x? as v`
     /// (OPT19 binds a let), a match-arm payload, `catch e =>`, a `for` element
     /// in the default read-only mode (std.iteration/I1). Read-only like `let`,
     /// but there is no `let` to change — the fix depends on where it came from,
     /// which is what `Bound` carries.
     Bound(BoundFrom),
+}
+
+/// The source of an open `with v[a..b] as part`: its place, the depth of
+/// the scope defining its root, and the first binding cut from it.
+#[derive(Debug, Clone)]
+pub(super) struct OpenCut {
+    pub(super) path: Vec<String>,
+    pub(super) depth: Option<usize>,
+    pub(super) binding: String,
+    pub(super) span: rask_ast::Span,
 }
 
 /// Where a `Bound` name came from, so the mutation error can name the remedy
@@ -203,6 +216,16 @@ pub struct TypeChecker {
     pub(super) ctx: InferenceContext,
     /// Types assigned to nodes.
     pub(super) node_types: HashMap<NodeId, Type>,
+    /// Expressions that name a writable `[T]`: a `mutate` parameter, a
+    /// `with` binding over a range, or a cut of one (type.arrays/AR6).
+    pub(super) writable_views: std::collections::HashSet<NodeId>,
+    /// Sources of the `with v[a..b] as part` blocks being checked, which the
+    /// body reaches only through the bindings (type.arrays/AR7).
+    pub(super) open_cut_sources: Vec<OpenCut>,
+    /// While `open_cut_sources` is non-empty: places that are part of a
+    /// larger place (`v` in `v.n`) or the receiver of `.len()`, judged by
+    /// the expression around them instead.
+    pub(super) cut_source_exempt: std::collections::HashSet<NodeId>,
     /// Bindings of the `comptime for` loops enclosing the code being checked.
     /// `has<A>()`, `get<A>()` and `is<T>()` on a reflect item are answered
     /// while the loop unrolls, so only these may ask them.
@@ -687,6 +710,8 @@ pub struct TypeChecker {
     pub(super) pending_method_args: Vec<check_expr::PendingMethodArgs>,
     /// A resolved method call's parameters, in declaration order.
     pub(super) method_call_params: HashMap<NodeId, Vec<check_expr::CallParam>>,
+    /// How each resolved method call's method takes `self`.
+    pub(super) method_self_params: HashMap<NodeId, rask_types::SelfParam>,
     /// `x.method()` where `method` looked like `mutate self` but the receiver
     /// was still a type variable. Judged in `validate_pending_mutations`, where
     /// the receiver has a real type to answer from instead of the union of
@@ -928,6 +953,9 @@ impl TypeChecker {
             types,
             ctx: InferenceContext::new(),
             node_types: HashMap::new(),
+            writable_views: std::collections::HashSet::new(),
+            open_cut_sources: Vec::new(),
+            cut_source_exempt: std::collections::HashSet::new(),
             node_origins: HashMap::new(),
             comptime_for_bindings: Vec::new(),
             pending_reflect_items: Vec::new(),
@@ -1110,6 +1138,7 @@ impl TypeChecker {
             arg_places: HashMap::new(),
             pending_method_args: Vec::new(),
             method_call_params: HashMap::new(),
+            method_self_params: HashMap::new(),
             call_modes: HashMap::new(),
             arg_hoists: HashMap::new(),
             pending_result_validations: Vec::new(),
@@ -1257,7 +1286,6 @@ impl TypeChecker {
         self.check_resource_interfaces();
         self.check_type_names_as_values(decls);
         self.collect_gradual_fns(decls);
-        self.collect_uncalled_generics(decls);
 
         // Global scope for module-level bindings (imports, etc.)
         self.push_scope();
@@ -1291,12 +1319,11 @@ impl TypeChecker {
             }
         }
         let bodies: Vec<&Decl> =
-            decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d) && !self.is_uncalled_generic(d)).collect();
+            decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d)).collect();
         for decl in self.inferred_bodies_first(&bodies) {
             self.in_code_at(decl.span, |this| this.check_decl(decl));
         }
         self.check_gradual_copies();
-        self.check_uncalled_generics(decls);
         self.check_pending_derived();
         self.pop_scope();
 
@@ -1360,6 +1387,7 @@ impl TypeChecker {
         // literal defaults, so `Holder { item: 5 }` is checked as the `i64` it
         // became rather than skipped as an open variable (#1462).
         self.validate_pending_bound_checks();
+        self.drop_copies_failing_a_bound();
         self.validate_pending_staged();
 
         // Every callee is known now, so every label has something to name.
@@ -1850,6 +1878,7 @@ impl TypeChecker {
         match ty {
             Type::Var(_) => true,
             Type::RawPtr(inner)
+            | Type::ArrayView(inner)
             | Type::Array { elem: inner, .. } => Self::contains_type_var(inner),
             Type::Result { ok, err } => {
                 Self::contains_type_var(ok) || Self::contains_type_var(err)

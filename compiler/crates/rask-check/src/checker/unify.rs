@@ -683,6 +683,7 @@ impl TypeChecker {
             }
             // A wrapper is only as settled as what it wraps.
             Type::RawPtr(inner) => self.names_a_concrete_type(inner),
+            Type::ArrayView(inner) => self.names_a_concrete_type(inner),
             Type::Result { ok, err } => {
                 self.names_a_concrete_type(ok) && self.names_a_concrete_type(err)
             }
@@ -1283,7 +1284,7 @@ impl TypeChecker {
     /// `x!` yields the success payload of `x`. Both shapes read the same way —
     /// `T?` is a `Result` whose error side is `none` — so the ok side is the
     /// answer for either. Defers while the operand is still a variable.
-    /// ER2: settle an `ensure … else |e|` binding once the body's type is known.
+    /// ER2: settle an `ensure … catch e =>` binding once the body's type is known.
     ///
     /// An infallible body has no error branch and the handler can never run, so
     /// the binding is left as its own free variable rather than reported — ER1
@@ -1983,6 +1984,17 @@ impl TypeChecker {
         if let Some(node) = value_node {
             if let Some(progress) = self.coerce_chain_head(&ret_ty, &resolved_expected, node, span)? {
                 return Ok(progress);
+            }
+        }
+
+        // AR2: where a `[T]` is wanted, a `Vec<T>` or `[T; N]` passes as all
+        // of it. MIR sees the two checked types differ and builds the view.
+        if let Type::ArrayView(want) = self.resolve_named(&resolved_expected) {
+            let got = self.resolve_named(&self.ctx.apply(&ret_ty));
+            if !matches!(got, Type::ArrayView(_)) {
+                if let Some(elem) = self.array_run_elem(&got) {
+                    return self.unify(&want, &elem, span);
+                }
             }
         }
 
@@ -2798,6 +2810,7 @@ impl TypeChecker {
             }
 
             (Type::RawPtr(inner1), Type::RawPtr(inner2)) => self.unify(inner1, inner2, span),
+            (Type::ArrayView(elem1), Type::ArrayView(elem2)) => self.unify(elem1, elem2, span),
 
             // `any Render<?T>` against `any Render<Html>`: the same interface
             // at arguments that unify. Different interfaces fall through to

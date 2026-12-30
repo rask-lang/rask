@@ -393,6 +393,9 @@ pub struct CallShape {
     /// are in, so it uses none of them: `ptr_check` reads a moved `Vec`'s
     /// header to bound a pointer into it.
     probes: bool,
+    /// Overwrites the storage of this argument in place: a fixed array that
+    /// stood in for a `Vec` gets the view's elements copied back.
+    writes_into: Option<u8>,
 }
 
 impl CallShape {
@@ -413,6 +416,7 @@ impl CallShape {
             writes_pointee: false,
             fills_pointee: false,
             probes: false,
+            writes_into: None,
         }
     }
 
@@ -500,6 +504,7 @@ impl CallShape {
             writes_pointee: false,
             fills_pointee: false,
             probes: false,
+            writes_into: None,
         }
     }
 
@@ -549,6 +554,16 @@ impl CallShape {
     /// Does the call only look at its arguments' bytes?
     pub fn probes(&self) -> bool {
         self.probes
+    }
+
+    /// This operation, but overwriting argument `i`'s storage in place.
+    pub const fn writing_into(self, i: u8) -> Self {
+        Self { writes_into: Some(i), ..self }
+    }
+
+    /// The argument whose storage the call overwrites in place, if any.
+    pub fn writes_into(&self) -> Option<usize> {
+        self.writes_into.map(usize::from)
     }
 
     /// This operation, but running its closure argument to completion.

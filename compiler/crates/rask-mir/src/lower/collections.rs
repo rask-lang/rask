@@ -351,12 +351,10 @@ impl<'a> MirLowerer<'a> {
             return Ok(());
         }
 
-        // A nominal type is written as its underlying type (`type Big = f64`
-        // as a number with its fraction), as the decoder reads it.
-        if let Type::Named(id) = ty {
-            if let Some(underlying) = self.ctx.type_defs.get_nominal_underlying(*id).cloned() {
-                return self.emit_json_value(sink, value, Some(&underlying));
-            }
+        // A newtype is written as what it wraps (`type Big = f64` as a number
+        // with its fraction), as the decoder reads it.
+        if let Some(wraps) = self.ctx.type_defs.newtype_wraps(ty) {
+            return self.emit_json_newtype(sink, value, ty, &wraps);
         }
 
         if let Some(elem) = self.collection_arg(ty, rask_types::LangItem::Vec, 0) {
@@ -475,6 +473,72 @@ impl<'a> MirLowerer<'a> {
             LoweringError::InvalidConstruct(format!("json.encode: no layout for {mir:?}"))
         })?;
         wb.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(text) }));
+        self.synthesized_functions.push(wb.finish());
+        Ok(id)
+    }
+
+    /// A newtype, written as what it wraps. Inline, unless it holds itself
+    /// (`type Tree = Vec<Tree>`): meeting it again inside its own expansion,
+    /// it becomes a function of its own that calls itself where the value
+    /// does, as a struct that holds itself does (`json_encode_aggregate`).
+    /// Inlined all the way down, the compiler never stopped (#3064).
+    fn emit_json_newtype(
+        &mut self,
+        sink: &JsonSink,
+        value: crate::LocalId,
+        ty: &rask_types::Type,
+        wraps: &rask_types::Type,
+    ) -> Result<(), LoweringError> {
+        let key = self.ctx.type_defs.resolve_type_names(ty);
+        let known = self.json_newtype_encoders.iter().find(|(t, _)| *t == key).map(|(_, f)| *f);
+        let encoder = match known {
+            Some(id) => Some(id),
+            None if self.json_newtypes_open.contains(&key) => Some(self.json_newtype_encoder_function(value, key.clone(), wraps)?),
+            None => None,
+        };
+        if let Some(id) = encoder {
+            let text = self.builder.alloc_temp(MirType::Buffer);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(text),
+                func: FunctionRef::func(id),
+                args: vec![MirOperand::Local(value)],
+            }));
+            self.emit_json_raw(sink, MirOperand::Local(text));
+            return Ok(());
+        }
+        self.json_newtypes_open.push(key);
+        let done = self.emit_json_value(sink, value, Some(wraps));
+        self.json_newtypes_open.pop();
+        done
+    }
+
+    /// `func(value: borrow N) -> string`, the JSON text of newtype `N` as
+    /// what it wraps. Registered before its body is lowered, so the body's
+    /// own `N`s call it.
+    fn json_newtype_encoder_function(
+        &mut self,
+        value: crate::LocalId,
+        key: rask_types::Type,
+        wraps: &rask_types::Type,
+    ) -> Result<crate::FuncId, LoweringError> {
+        let mir = self
+            .builder
+            .local_type(value)
+            .unwrap_or_else(|| self.ctx.type_to_mir(wraps));
+        let name = format!("{}__json_encode_{}", self.parent_name, self.closure_counter);
+        self.closure_counter += 1;
+        let id = self.ctx.fresh_func();
+        self.json_newtype_encoders.push((key.clone(), id));
+        let mut wb = crate::builder::BlockBuilder::new(id, name, MirType::Buffer);
+        let param = wb.add_param("__value".to_string(), mir, rask_ast::ty::ParamMode::Borrow);
+        let saved = std::mem::replace(&mut self.builder, wb);
+        let open = std::mem::replace(&mut self.json_newtypes_open, vec![key]);
+        let text = self.builder.alloc_temp(MirType::Buffer);
+        let done = self.emit_json_value(&JsonSink::Text { dst: text }, param, Some(wraps));
+        self.json_newtypes_open = open;
+        let mut wb = std::mem::replace(&mut self.builder, saved);
+        done?;
+        wb.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(MirOperand::Local(text)) }));
         self.synthesized_functions.push(wb.finish());
         Ok(id)
     }

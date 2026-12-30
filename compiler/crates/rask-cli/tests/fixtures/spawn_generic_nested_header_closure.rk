@@ -13,7 +13,8 @@ struct Wrap<T> {
 }
 
 extend Wrap<Wrap<U>> where U: Cloneable {
-    func inner_keep(self) -> func() -> i64 {
+    // `take`: a closure returned from a borrowed `self` may point into it.
+    func inner_keep(take self) -> func() -> i64 {
         let u = self.v.v.clone()
         return || {
             look(u)
