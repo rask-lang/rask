@@ -257,6 +257,9 @@ pub struct TypeChecker {
     /// MN2: where each method name on a type was first defined by a block in
     /// this program, so a second block defining it is reported as a duplicate.
     pub(super) declared_methods: HashMap<(rask_types::TypeId, String), (rask_ast::Span, Option<String>)>,
+    /// The `declared_methods` the compiler wrote for a `@binary` struct
+    /// (type.binary/G1–G3), so writing one again says that, not "two blocks".
+    pub(super) binary_methods: std::collections::HashSet<(rask_types::TypeId, String)>,
     pub(super) reported_ambiguous_conformances:
         std::collections::HashSet<(rask_types::TypeId, String, String)>,
     /// Current function's return type (for checking return statements).
@@ -950,6 +953,7 @@ impl TypeChecker {
             conformance_disambiguation: HashMap::new(),
             conformance_interfaces: HashMap::new(),
             declared_methods: HashMap::new(),
+            binary_methods: std::collections::HashSet::new(),
             reported_ambiguous_conformances: std::collections::HashSet::new(),
             types,
             ctx: InferenceContext::new(),
