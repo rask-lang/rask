@@ -3,6 +3,7 @@
 
 pub mod phase;
 pub mod analysis;
+pub mod api_file;
 pub mod annotate;
 pub mod codegen;
 pub mod compile;
@@ -16,6 +17,7 @@ pub mod mcp;
 pub mod build;
 pub mod link;
 pub mod tools;
+pub mod lint;
 pub mod specs;
 pub mod coverage;
 pub mod deps;

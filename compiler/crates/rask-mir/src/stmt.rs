@@ -2,7 +2,7 @@
 
 //! MIR statements and terminators.
 
-use crate::{BlockId, FunctionRef, LocalId, MirOperand, MirRValue, MirType};
+use crate::{BinOp, BlockId, FunctionRef, LocalId, MirOperand, MirRValue, MirType, UnaryOp};
 
 pub use rask_ast::Span;
 
@@ -29,9 +29,64 @@ pub enum BoxRelease {
     Taken,
 }
 
+/// The operation of a [`MirStmtKind::LaneOp`].
+#[derive(Debug, Clone, Copy)]
+pub enum LaneOp {
+    Binary(BinOp),
+    Unary(UnaryOp),
+}
+
+/// The right operand of a binary [`MirStmtKind::LaneOp`].
+#[derive(Debug, Clone)]
+pub enum LaneRight {
+    /// Another vector of the same type, read lane by lane.
+    Vector(MirOperand),
+    /// A scalar of the lane type, the same in every lane (type.simd/A3).
+    Scalar(MirOperand),
+}
+
+impl LaneOp {
+    /// Whether a vector instruction gives every lane the bits the scalar
+    /// instruction gives and can't trap, so `op` on whole vectors may be
+    /// one `LaneOp` (type.simd/DT1): float `+ - * /` and negation (IEEE,
+    /// correctly rounded, lane by lane on every target), integer `& | ^ ~`,
+    /// and wrapping `+ - *`. A checked integer operation panics on one
+    /// lane's overflow, a shift on an amount at the bit width, and `min`,
+    /// `max` and comparisons differ between the hardware's vector forms and
+    /// the scalar ones, so those stay one scalar operation per lane.
+    pub fn takes_whole_vectors(self, elem: &MirType) -> bool {
+        let float = elem.is_float();
+        let int = elem.is_int_like() && !matches!(elem, MirType::I128 | MirType::U128);
+        match self {
+            LaneOp::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) => float,
+            LaneOp::Binary(BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor) => int || matches!(elem, MirType::Bool),
+            LaneOp::Binary(BinOp::WrappingAdd | BinOp::WrappingSub | BinOp::WrappingMul) => int,
+            LaneOp::Unary(UnaryOp::Neg) => float,
+            LaneOp::Unary(UnaryOp::BitNot) => int,
+            _ => false,
+        }
+    }
+}
+
 /// MIR statement kind — no control flow
 #[derive(Debug, Clone)]
 pub enum MirStmtKind {
+    /// `dst = left op right` lane by lane, on whole SIMD vectors
+    /// (type.simd/A1–A3), for an operation [`LaneOp::takes_whole_vectors`]
+    /// allows. `dst` is a vector local of `lanes` lanes of `elem`, written
+    /// in full; `left` (and a vector `right`) are vector locals of the same
+    /// type, only read. Codegen emits 128-bit vector instructions where the
+    /// target has them, splitting a wider vector into 128-bit pieces and
+    /// any leftover lanes into scalar instructions (T5), and one scalar
+    /// instruction per lane where it has none; the bits are the same.
+    LaneOp {
+        dst: LocalId,
+        op: LaneOp,
+        left: MirOperand,
+        right: Option<LaneRight>,
+        elem: MirType,
+        lanes: u32,
+    },
     Assign {
         dst: LocalId,
         rvalue: MirRValue,

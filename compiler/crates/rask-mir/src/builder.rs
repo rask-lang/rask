@@ -79,7 +79,7 @@ impl BlockBuilder {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
-            task_bound_boxes: Default::default(),
+            refused_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -100,6 +100,7 @@ impl BlockBuilder {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         };
 
         Self {
@@ -420,10 +421,10 @@ impl BlockBuilder {
         self.function.task_bound.insert(local, var);
     }
 
-    /// A task-bound value converted here to an `any I` that may cross tasks.
-    pub fn note_task_bound_box(&mut self, interface: String, var: crate::TaskBoundVar) {
+    /// A value converted here to an `any I` its type rules out.
+    pub fn note_refused_box(&mut self, interface: String, why: crate::BoxRefused) {
         let at = self.current_span;
-        self.function.task_bound_boxes.push(crate::TaskBoundBox { at, interface, var });
+        self.function.refused_boxes.push(crate::RefusedBox { at, interface, why });
     }
 
     /// `local` is a variable declared `let`.
@@ -462,6 +463,49 @@ impl BlockBuilder {
     /// The view `local` holds, if it holds one.
     pub fn view(&self, local: LocalId) -> Option<&crate::View> {
         self.function.views.get(&local)
+    }
+
+    /// `local` is an `if`/`match`/`loop` join whose every value is an element
+    /// a container still holds (`if k == 1 { c[0] } else { c[1] }` on a
+    /// `[Heap<T>; N]`): a name for it is a view like a name for either
+    /// element. A join with no value yet, or with any value that isn't such
+    /// an element, is not.
+    ///
+    /// An arm that panics, breaks or continues still writes its "value" into
+    /// the join, in the dead block lowering opens after the jump. Nothing
+    /// runs there, so only blocks the entry reaches count: counted,
+    /// `match k { 1 => c[1], _ => panic("no") }` read as a second owner.
+    pub fn joins_element_views(&self, local: LocalId) -> bool {
+        let live = crate::analysis::cfg::reachable_blocks(&self.function);
+        self.joins_element_views_from(local, &live, &mut Vec::new())
+    }
+
+    fn joins_element_views_from(
+        &self,
+        local: LocalId,
+        live: &std::collections::HashSet<crate::BlockId>,
+        seen: &mut Vec<LocalId>,
+    ) -> bool {
+        if !self.function.branch_results.contains(&local) || seen.contains(&local) {
+            return false;
+        }
+        seen.push(local);
+        let mut any = false;
+        for block in self.function.blocks.iter().filter(|b| live.contains(&b.id)) {
+            for s in &block.statements {
+                let crate::MirStmtKind::Assign { dst, rvalue } = &s.kind else { continue };
+                if *dst != local {
+                    continue;
+                }
+                let crate::MirRValue::Use(crate::MirOperand::Local(v)) = rvalue else { return false };
+                let element = self.view(*v).is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }));
+                if !element && !self.joins_element_views_from(*v, live, seen) {
+                    return false;
+                }
+                any = true;
+            }
+        }
+        any
     }
 
     /// `local` is a parameter the program wrote, declared at `at`.

@@ -262,6 +262,9 @@ pub struct View {
     /// Bound with `mut`.
     pub mutable: bool,
     pub kind: ViewKind,
+    /// A payload a pattern bound (`Running(job)`): the place it was bound
+    /// out of, `m.state`, which is what a write has to name to free it.
+    pub bound_out_of: Option<String>,
     /// The generic body as written copies this value; only this copy of it,
     /// at the caller's type, lends it (type.generics/G1b).
     pub by_instance: bool,
@@ -388,14 +391,23 @@ pub struct TaskBoundVar {
     pub marked: Option<String>,
 }
 
-/// A task-bound value converted to a plain `any I`, which may cross tasks
-/// (type.interfaces/TR17).
+/// A conversion to `any I` the value's type rules out, found where the
+/// concrete type is known: in a generic body, once per instance.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TaskBoundBox {
+pub struct RefusedBox {
     pub at: rask_ast::Span,
     /// The interface, as the program names it.
     pub interface: String,
-    pub var: TaskBoundVar,
+    pub why: BoxRefused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum BoxRefused {
+    /// It can't cross tasks, and a plain `any I` may (type.interfaces/TR17).
+    TaskBound(TaskBoundVar),
+    /// It has to be consumed, and the box's release would drop it
+    /// unconsumed (type.interfaces/TR19). The type as written.
+    Linear(String),
 }
 
 /// A task spawned with copies of its captures: its block outlives the
@@ -476,6 +488,23 @@ pub struct Owed {
     /// nothing owed (`none`, a payload-free variant) settles it on that
     /// branch; reading the tag alone settles nothing.
     pub variants: Vec<(u64, bool)>,
+}
+
+/// How a sequence loop's body leaves each pass. The sequence calls the body
+/// again after `next`, so whatever of the enclosing frame's the body gave
+/// away on the way there is gone on the next pass, as round a loop's back
+/// edge. `returns` leaves the enclosing function (`return`), `outer` a loop
+/// further out (`break outer`); the enclosing frame tells them apart by the
+/// flag the body raised. A `break` or the sequence running out lands it
+/// after the loop like `next` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeqBody {
+    pub next: BlockId,
+    pub returns: BlockId,
+    pub outer: BlockId,
+    /// The body's view of the flag it raises to say how it left: 1 for
+    /// `return`, `OUTER_EXIT_BASE + i` for the `i`th labelled exit.
+    pub flag: Option<LocalId>,
 }
 
 /// MIR function
@@ -627,8 +656,8 @@ pub struct MirFunction {
     /// conc.sync/SH7). MIR types erase what a `Vec` holds, so lowering
     /// asks the checker's type.
     pub task_bound: std::collections::BTreeMap<LocalId, TaskBoundVar>,
-    /// Task-bound values converted to an `any I` that may cross tasks.
-    pub task_bound_boxes: Vec<TaskBoundBox>,
+    /// Conversions to `any I` the value's type rules out.
+    pub refused_boxes: Vec<RefusedBox>,
     /// The name the program declared: `close` for `Conn_close`. None for
     /// a function lowering made itself. Messages name a callee by it.
     pub source_name: Option<String>,
@@ -669,6 +698,9 @@ pub struct MirFunction {
     /// keeps the item is settled from the body once the program is lowered
     /// (`callee_keeps::settle_loop_item_modes`).
     pub item_mode_from_body: bool,
+    /// A `for` loop's body lowered as a sequence's callback: the blocks it
+    /// leaves by.
+    pub seq_body: Option<SeqBody>,
     /// The declaration this was lowered from, where a stack overflow in it
     /// is reported. `Span::new(0, 0)` for one lowering made up.
     pub span: rask_ast::Span,

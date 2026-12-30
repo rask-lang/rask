@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A vector whose element type is still an unsuffixed integer literal is the
+// expectation when something else is pushed: "expected `i64`, found
+// `string`". It used to say it the other way round (#2405).
+
+func main() {
+    mut v = Vec.new()
+    v.push(1)
+    v.push("x")                      // ERROR: E0308
+}

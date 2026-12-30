@@ -144,7 +144,7 @@ pub(crate) fn body_fn(
             attrs,
             doc: None,
             span,
-            decl_start: span.start,
+            decl_start: span.start, header: None,
         }),
         span,
     }

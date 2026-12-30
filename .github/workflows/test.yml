@@ -22,9 +22,9 @@ on:
 # one build to the others as an artifact would be tidier and about 45s slower,
 # because then every gate waits for that build to finish before it starts.
 #
-# How the gates are split: the differential harness can't be cut, so it gets a
-# job to itself and the cheap gates are packed to match it. The matrix is the
-# other one that can't be packed — it compiles 267 generated programs natively
+# How the gates are split: the differential harness runs in shards of its own
+# and the cheap gates are packed to match one shard. The matrix is the one that
+# can't be packed — it compiles 267 generated programs natively
 # — so it has a job too. If one grows past ~2m, move something out of it rather
 # than letting the whole run stretch.
 #
@@ -74,12 +74,22 @@ on:
 # "the runtime still builds with gcc" step next to the clang one.
 
 jobs:
-  # ── The differential harness, alone. It's the longest single gate (~1m30) and
-  # the other three jobs are sized against it.
+  # ── The differential harness, in shards. It was one job at ~1m30; by the
+  # end of 2026 it took ~16 minutes against a 20-minute limit, and a slow runner
+  # timed it out with no test failing (#2824). Nearly all of that is the ~0.8s
+  # every `rask` run pays before reaching the user's code (#2828), times 1364
+  # files times two backends. Four shards bring a leg back to ~4 minutes.
+  #
+  # Raise `shard` if a leg grows past ~5 minutes; differential.sh reads the
+  # count from the matrix, so that is the only edit needed.
   gates-suite:
-    name: gates-suite (both backends, every suite file)
+    name: gates-suite (both backends, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
       RASK_RUNTIME_DIR: ${{ github.workspace }}/compiler/runtime
       SCCACHE_GHA_ENABLED: "true"
@@ -126,13 +136,16 @@ jobs:
     # DIFF_JOBS overrides the default of one job per core).
     - name: Differential harness (interp vs native)
       if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
+      env:
+        DIFF_SHARDS: ${{ strategy.job-total }}
+        DIFF_SHARD: ${{ matrix.shard }}
       run: tests/differential.sh
 
     # libs/ and the manifest loader ship with the toolchain and have their own
     # test blocks. A multi-file package is also the only place file order can
-    # change what compiles (#1543).
+    # change what compiles (#1543). Once, on the first shard.
     - name: libs/ package tests (both backends)
-      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.compiler.outcome == 'success' && matrix.shard == 1 }}
       run: |
         rask="$PWD/compiler/target/release/rask"
         for d in libs/*/ compiler/crates/rask-manifest/loader/; do

@@ -3,10 +3,10 @@
 //! Generic dataflow framework — block-level transfer with RPO worklist.
 //!
 //! Provides forward and backward dataflow analysis over MIR CFGs.
-//! Uses the dominator tree's RPO for worklist ordering (forward) or
-//! reverse RPO (backward) for fast convergence.
+//! The worklist always hands out the pending block that comes first in
+//! RPO (forward) or reverse RPO (backward).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::analysis::cfg;
 use crate::analysis::dominators::DominatorTree;
@@ -186,25 +186,23 @@ pub fn solve<A: DataflowAnalysis>(
         .map(|b| (b.id, b))
         .collect();
 
-    // Worklist with bitset membership
-    let rpo_index: HashMap<BlockId, usize> = rpo
-        .iter()
-        .enumerate()
-        .map(|(i, &b)| (b, i))
-        .collect();
-
-    let mut in_worklist: HashSet<BlockId> = rpo.iter().copied().collect();
-    let mut worklist: Vec<BlockId> = match analysis.direction() {
+    // The worklist hands out the pending block that comes first in visiting
+    // order: reverse postorder for a forward analysis, its reverse for a
+    // backward one. Then a block is normally visited after everything that
+    // feeds it, and each pass over a loop-free stretch settles it in one go.
+    // It used to be a stack seeded with the order and popped from the end, so
+    // a forward analysis started at the last block and worked backwards
+    // through bottom states; a 1,250-block `main` took 13 s in interval
+    // analysis alone (#2733).
+    let order: Vec<BlockId> = match analysis.direction() {
         Direction::Forward => rpo.to_vec(),
-        Direction::Backward => {
-            let mut rev = rpo.to_vec();
-            rev.reverse();
-            rev
-        }
+        Direction::Backward => rpo.iter().rev().copied().collect(),
     };
+    let rpo_index: HashMap<BlockId, usize> = order.iter().enumerate().map(|(i, &b)| (b, i)).collect();
+    let mut worklist: BTreeSet<usize> = (0..order.len()).collect();
 
-    while let Some(block_id) = worklist.pop() {
-        in_worklist.remove(&block_id);
+    while let Some(k) = worklist.pop_first() {
+        let block_id = order[k];
 
         let Some(block) = block_map.get(&block_id) else {
             continue;
@@ -239,14 +237,7 @@ pub fn solve<A: DataflowAnalysis>(
                     exit.insert(block_id, new_exit);
                     // Add successors to worklist
                     if let Some(block_succs) = succs.get(&block_id) {
-                        for &succ in block_succs {
-                            if !in_worklist.contains(&succ) {
-                                if rpo_index.contains_key(&succ) {
-                                    in_worklist.insert(succ);
-                                    worklist.push(succ);
-                                }
-                            }
-                        }
+                        worklist.extend(block_succs.iter().filter_map(|s| rpo_index.get(s).copied()));
                     }
                 }
             }
@@ -271,14 +262,8 @@ pub fn solve<A: DataflowAnalysis>(
                 if new_entry != entry[&block_id] {
                     entry.insert(block_id, new_entry);
                     // Add predecessors to worklist
-                    let block_preds = preds.get(&block_id).cloned().unwrap_or_default();
-                    for pred in block_preds {
-                        if !in_worklist.contains(&pred) {
-                            if rpo_index.contains_key(&pred) {
-                                in_worklist.insert(pred);
-                                worklist.push(pred);
-                            }
-                        }
+                    if let Some(block_preds) = preds.get(&block_id) {
+                        worklist.extend(block_preds.iter().filter_map(|p| rpo_index.get(p).copied()));
                     }
                 }
             }
@@ -342,7 +327,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
-            task_bound_boxes: Default::default(),
+            refused_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -359,6 +344,7 @@ mod tests {
             inline_hint: false,
             param_modes: Vec::new(),
             item_mode_from_body: false,
+            seq_body: None,
         }
     }
 

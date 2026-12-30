@@ -37,7 +37,7 @@ let value = unsafe { *ptr }
 | Conforming to an unsafe interface | Other unsafe code relies on a contract the compiler can't check (UT1) |
 | Transmute | Reinterprets bytes as different type |
 | Inline assembly | Arbitrary machine code |
-| Union field access | Reading wrong variant is undefined |
+| Union field reads | Nothing records which field was written last. Reading another field reinterprets the bytes, as in C; a result that isn't a valid value is undefined (`mem.model/UB5`) |
 
 **NOT requiring unsafe:**
 
@@ -353,13 +353,10 @@ Instead of "all pointer errors are UB" regardless of build mode, Rask provides d
 
 | Operation | Debug Behavior | Release Behavior |
 |-----------|----------------|------------------|
-| Null pointer deref | Panic with location (built). A `*T` can only be null if it came from outside the types: a C declaration that says `*T` where C returns null, or a `transmute` | UB |
-| Out-of-bounds pointer | Panic with location | UB |
-| Use-after-free | Panic (if detectable) | UB |
-| Double-free | Panic (if detectable) | UB |
-| Unaligned access | Panic | Platform-dependent |
+| Null pointer deref | Panic with location. A `*T` can only be null if it came from outside the types: a C declaration that says `*T` where C returns null, or a `transmute` | UB |
+| Out-of-bounds pointer | Panic with location where the source is known (PT7) | UB |
 
-Of the debug checks, the null check on every access and the bounds check for a pointer whose source is known (PT7) are built. A pointer from C, or one held in a `mut` that is assigned something other than a step from itself, gets the null check only. Use-after-free and double-free aren't built.
+A pointer from C, or one held in a `mut` that is assigned something other than a step from itself, gets the null check only. Use-after-free and double-free aren't caught; the full map of what a debug build catches is in `mem.model`. A misaligned access is defined in every mode.
 
 **Checked/unchecked attributes** (on a function, for every raw-pointer access in it):
 
@@ -387,7 +384,7 @@ func memory_copy(dst: *u8, src: *u8, len: usize) {
 
 ## Memory Model Inside Unsafe
 
-Inside an `unsafe` block the language is the same language. Overflow panics the same way, ownership and linearity are checked the same way, and the pointer rules above apply. What changes is that a dereference is trusted.
+The complete list of what's undefined, and the concurrency model, are in `mem.model`. Inside an `unsafe` block the language is the same language. Overflow panics the same way, ownership and linearity are checked the same way, and the pointer rules above apply. What changes is that a dereference is trusted.
 
 | | Memory the compiler tracks | Memory it doesn't (C, `malloc`, integer casts) |
 |---|---|---|
@@ -396,7 +393,8 @@ Inside an `unsafe` block the language is the same language. Overflow panics the 
 | Bounds of an access through `ptr.add(n)` | Debug-mode check (PT7) | The block's to vouch for |
 | Whether `init`'s target holds nothing yet | Checked where the pointer is `&x` (PT8) | The block's to vouch for |
 | Initialization, valid bit patterns | The block's to vouch for | The block's to vouch for |
-| Data races | Undefined; use atomics | Undefined; use atomics |
+| Changing a lent value's length, buffer or identity | Undefined (`mem.model/UB10`) | Undefined (`mem.model/UB10`) |
+| Data races | Undefined; use atomics (`mem.model/UB1`) | Undefined; use atomics (`mem.model/UB1`) |
 
 Pointer arithmetic wraps rather than panicking, everywhere: a pointer is an address, and only dereferencing one can go wrong.
 
@@ -457,14 +455,14 @@ FIX: Add to clobber list or declare as output:
 | Case | Rule | Handling |
 |------|------|----------|
 | Null pointer dereference | U1 | UB in release; panic in debug |
-| Dangling pointer | U1 | UB in release; panic if detectable in debug |
-| Unaligned access | U1 | Platform-dependent (may fault or be slow) |
+| Dangling pointer | U1 | UB (`mem.model/UB2`); a compile error where the source is tracked (PT3) |
+| Unaligned access | — | Defined; may be slower on some targets |
 | Integer overflow in pointer math | — | Wrapping, inside `unsafe` and out |
 | Pointer used after its source grew | PT3 | Compile error (E0929) |
 | Pointer into a local returned | PT2 | Compile error (E0930) |
-| Double-free | U1 | UB in release; panic if detectable in debug |
-| Use-after-free | U1 | UB in release; panic if detectable in debug |
-| Data race | — | UB even in unsafe; use atomics |
+| Double-free | — | UB (`mem.model/UB3`), not caught in debug |
+| Use-after-free | — | UB (`mem.model/UB2`), not caught in debug |
+| Data race | — | UB (`mem.model/UB1`); use atomics |
 | Calling unsafe func without unsafe block | U1 | Compile error |
 | Implementing an unsafe interface without `unsafe` | UT1 | Compile error (write `unsafe T implements I`) |
 | `unsafe` on an ordinary conformance or an `extend` | UT3 | Compile error (E0932) |

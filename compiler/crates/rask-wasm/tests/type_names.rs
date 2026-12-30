@@ -9,6 +9,7 @@ const FILES: &[&str] = &[
     "t_variant_literal_shares_stdlib_name",
     "t_any_interface_shadows_stdlib",
     "t_module_qualified_type_shadowed",
+    "t_module_named_variant_literal_shadowed",
     "t_type_alias_structured_targets",
 ];
 

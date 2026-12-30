@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Moves inside a `for` over a sequence (`s.chars()`) that leave the loop
+// right after, or put a value back before the next pass (#2624). The body
+// is a callback the sequence calls once per item; the move check now
+// follows what it gives away from one call to the next and back out, so
+// these must keep compiling. The ones it rejects are in
+// tests/compile_errors/seq_loop_moves.rk.
+
+struct Pet {
+    name: string,
+    tags: Vec<i64>,
+}
+
+func first_b(s: string) -> Vec<Pet> {
+    let p = Pet(name: "a", tags: Vec.from([1, 2, 3]))
+    mut out: Vec<Pet> = Vec.new()
+    for c in s.chars() {
+        if c == 'b' {
+            out.push(p)
+            break
+        }
+    }
+    return out
+}
+
+func returned(s: string) -> Pet {
+    let p = Pet(name: "r", tags: Vec.from([1]))
+    for c in s.chars() {
+        if c == 'b' {
+            return p
+        }
+    }
+    return Pet(name: "none", tags: Vec.new())
+}
+
+func refill_each_pass(mutate p: Pet, s: string, mutate out: Vec<Pet>) {
+    for c in s.chars() {
+        out.push(p)
+        p = Pet(name: "n{c}", tags: Vec.from([1]))
+    }
+}
+
+func refill_then_return(mutate p: Pet, s: string, mutate out: Vec<Pet>) -> bool {
+    for c in s.chars() {
+        if c == 'b' {
+            out.push(p)
+            p = Pet(name: "back", tags: Vec.new())
+            return true
+        }
+    }
+    return false
+}
+
+func nested_return(s: string) -> Vec<Pet> {
+    mut out: Vec<Pet> = Vec.new()
+    let p = Pet(name: "a", tags: Vec.new())
+    for c in s.chars() {
+        for d in s.chars() {
+            if d == 'b' {
+                out.push(p)
+                return out
+            }
+        }
+    }
+    return out
+}
+
+func past_both_loops(s: string) -> Vec<Pet> {
+    mut out: Vec<Pet> = Vec.new()
+    let p = Pet(name: "a", tags: Vec.new())
+    outer: for c in s.chars() {
+        for d in s.chars() {
+            if d == 'b' {
+                out.push(p)
+                break outer
+            }
+        }
+    }
+    return out
+}
+
+// `break a` gives `p` away and leaves; `continue a` gives nothing away.
+// Each labelled exit carries only what was given away on its own path.
+func break_or_continue(s: string) -> usize {
+    let p = Pet(name: "a", tags: Vec.from([1]))
+    mut out: Vec<Pet> = Vec.new()
+    mut n: usize = 0
+    a: for c in s.chars() {
+        for d in s.chars() {
+            if d == 'x' {
+                out.push(p)
+                break a
+            }
+            if d == 'y' {
+                continue a
+            }
+        }
+        n += p.tags.len()
+    }
+    return n + out.len()
+}
+
+@resource
+struct Conn {
+    id: i64,
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+// A resource made and closed on each pass is the pass's own: the next pass
+// starts with none.
+func per_pass(s: string) -> i64 {
+    mut t: i64 = 0
+    for ch in s.chars() {
+        let c = Conn(id: 2)
+        t += c.close()
+    }
+    return t
+}
+
+func spawned_per_pass(s: string) -> i64 {
+    mut t: i64 = 0
+    using Multitasking {
+        for c in s.chars() {
+            let h = spawn { return 1 }
+            t += h.join()!
+        }
+    }
+    return t
+}
+
+test "labelled exits and a pass's own locals" {
+    assert break_or_continue("yx") == 0
+    assert break_or_continue("xy") == 1
+    assert break_or_continue("zz") == 2
+    assert per_pass("abc") == 6
+    assert spawned_per_pass("abc") == 3
+}
+
+test "a move that leaves the loop" {
+    let a = first_b("abc")
+    assert a.len() == 1
+    assert a[0].tags.len() == 3
+    assert first_b("xyz").len() == 0
+    assert returned("abc").name == "r"
+    assert returned("xyz").name == "none"
+}
+
+test "a mutate parameter given away and put back" {
+    mut p = Pet(name: "a", tags: Vec.new())
+    mut out: Vec<Pet> = Vec.new()
+    refill_each_pass(mutate p, "xy", mutate out)
+    assert out.len() == 2
+    assert out[0].name == "a"
+    assert out[1].name == "nx"
+    assert p.name == "ny"
+    assert refill_then_return(mutate p, "ab", mutate out)
+    assert p.name == "back"
+    assert out[2].name == "ny"
+}
+
+test "a move out of a nested loop that leaves both" {
+    assert nested_return("ab").len() == 1
+    assert nested_return("xy").len() == 0
+    assert past_both_loops("ab").len() == 1
+}
