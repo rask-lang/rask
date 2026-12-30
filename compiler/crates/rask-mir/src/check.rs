@@ -1161,27 +1161,14 @@ impl Frame<'_> {
         }
     }
 
-    /// Whether `l` is handed on whole somewhere (an operand, not a field
-    /// read): the path that reaches that point gives the temp to its owner.
+    /// Whether some statement hands `l` on (the moves `run_block` counts)
+    /// or a return gives it back: the path through there pays for the temp.
+    /// Lending it to a call that borrows, or reading a field, pays nothing.
     fn consumed_somewhere(&self, l: LocalId) -> bool {
-        let mut hit = false;
-        let mut see = |op: &MirOperand| hit |= uses::operand_reads(op, l);
-        for b in &self.func.blocks {
-            for s in &b.statements {
-                // Reading a field, tag or element leaves the value where it is:
-                // `Holds(c: Conn(id: 1), n: 2).n` is still dropped unread.
-                if let MirStmtKind::Assign {
-                    rvalue: MirRValue::Field { .. } | MirRValue::EnumTag { .. } | MirRValue::ArrayIndex { .. } | MirRValue::Deref(_),
-                    ..
-                } = &s.kind
-                {
-                    continue;
-                }
-                uses::visit_stmt_operands(s, &mut see);
-            }
-            uses::visit_terminator_operands(&b.terminator, &mut see);
-        }
-        hit
+        self.func.blocks.iter().any(|b| {
+            b.statements.iter().any(|s| self.moves(&s.kind).contains(&l))
+                || matches!(&b.terminator.kind, MirTerminatorKind::Return { value: Some(MirOperand::Local(v)) } if *v == l)
+        })
     }
 
     /// Where linear variable `l` first gets its value: a statement that
