@@ -882,8 +882,21 @@ fn held_entry_removed(
     hold: &crate::Hold,
     index: &HashMap<crate::BlockId, usize>,
 ) -> Option<Finding> {
+    // Each name a tuple pattern binds is a part of the entry, and any of
+    // them can make the entry one a delete removes.
+    hold.bindings.iter().find_map(|(binding, name)| binding_removed(frame, program, hold, index, *binding, name))
+}
+
+fn binding_removed(
+    frame: &Frame,
+    program: &Program,
+    hold: &crate::Hold,
+    index: &HashMap<crate::BlockId, usize>,
+    binding: LocalId,
+    name: &str,
+) -> Option<Finding> {
     let func = frame.func;
-    let (binding, name) = hold.binding.as_ref()?;
+    let binding = &binding;
     let ty = func.local_ty(*binding)?;
     let mut nodes = program.edges.required_links(ty);
     if let Some(n) = ty.as_link() {
@@ -910,7 +923,7 @@ fn held_entry_removed(
         if clears || deletes || forwards {
             return Some(Finding::HeldEntryRemoved {
                 collection: hold.collection.clone(),
-                binding: Some(name.clone()),
+                binding: Some(name.to_string()),
                 holder_span: hold.at,
                 holder: if hold.form == crate::HoldForm::ForMutate { EntryHolder::ForMutate } else { EntryHolder::With },
                 at: stmt.span,

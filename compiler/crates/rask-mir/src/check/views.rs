@@ -2286,6 +2286,7 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
             && !func.loop_items.iter().any(|li| {
                 li.at == hold.at && link_like(frame.ty_of(li.local))
             });
+        let mut reported = HashSet::new();
         let report = |operation, via, at| Finding::HeldChanged {
             collection: hold.collection.clone(),
             form: hold.form,
@@ -2296,7 +2297,9 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
         };
         for &(b, i) in &hold.body {
             let Some(stmt) = index.get(&b).and_then(|&bi| func.blocks[bi].statements.get(i)) else { continue };
-            if let (Some((item, name)), MirStmtKind::Call { func: callee, args, .. }) = (&hold.binding, &stmt.kind) {
+            let bound = if matches!(stmt.kind, MirStmtKind::Call { .. }) { hold.bindings.as_slice() } else { &[] };
+            for (item, name) in bound {
+                let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind else { break };
                 let root = frame.place(*item).root;
                 // Handed on whole, or moved out of where it sits
                 // (`consume(row)` takes the element out of its slot).
@@ -2325,6 +2328,7 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                         held_at: hold.at,
                         at: stmt.span,
                     });
+                    break;
                 }
             }
             // The walked collection handed on whole (`keep.push(rows)`): the
@@ -2345,6 +2349,13 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                     continue;
                 }
             }
+            // One source statement lowers to several (`arr[0] = v` releases
+            // the old element, then stores): one mistake, one error.
+            let key = (stmt.span.start, stmt.span.end);
+            if reported.contains(&key) {
+                continue;
+            }
+            let before = found.len();
             if let Some((_, word, via)) = frame.resizes(stmt, replaces).into_iter().find(|(r, ..)| r.overlaps(held)) {
                 found.push(report(word, via.map(|v| v.name(modes)), stmt.span));
             } else if frame.writes(stmt, replaces).iter().any(|w| w.overlaps(held)) {
@@ -2353,7 +2364,7 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                     _ => None,
                 };
                 found.push(report("replace", via, stmt.span));
-            } else if read_only && value_loop_writes(frame, replaces, stmt).iter().any(|w| w.overlaps(held)) {
+            } else if read_only && value_loop_writes(frame, replaces, modes, stmt).iter().any(|w| w.overlaps(held)) {
                 // A value loop lends each item where it sits, so any write
                 // to the collection may free or change the item it reads.
                 let via = match &stmt.kind {
@@ -2361,6 +2372,9 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                     _ => None,
                 };
                 found.push(report("write into", via, stmt.span));
+            }
+            if found.len() > before {
+                reported.insert(key);
             }
         }
     }
@@ -2376,22 +2390,25 @@ fn link_like(ty: Option<&MirType>) -> bool {
     }
 }
 
-/// What one statement writes inside a container's elements, freeing or
-/// not: element stores, element-freeing calls, and a callee's writes into
-/// elements of what it's handed (ctrl.loops/LP8).
-fn value_loop_writes(frame: &Frame, replaces: &Replaces, stmt: &MirStmt) -> Vec<Region> {
-    let mut out = frame.element_writes(stmt, replaces);
+/// Everything one statement writes in place, for a plain `for` that may
+/// write nothing it walks (ctrl.loops/LP8): what `changes` sees (stores,
+/// element writes, resizes, `mutate` loans, each lifted from an element to
+/// its container), stores through an address into the walked storage
+/// (`arr[0].x = 7`, `rows[0].n = 5`), and a callee's writes into the
+/// elements of what it's handed.
+///
+/// An element read out of a container stands for the whole container: which
+/// element it is isn't known, so walking `g[0]` while writing `g[1]` is
+/// refused along with `g[0][0] = …`, which frees the item being read.
+fn value_loop_writes(frame: &Frame, replaces: &Replaces, modes: &Modes, stmt: &MirStmt) -> Vec<Region> {
+    let mut out = frame.changes(stmt, replaces, modes);
     out.extend(frame.element_stores(stmt));
-    // Anything written through an element read out of a container
-    // (`vs[0].push(9)`, `fill(mutate vs[0])`) writes that container.
-    let lifted = frame
-        .resizes(stmt, replaces)
-        .into_iter()
-        .map(|(r, ..)| r)
-        .chain(frame.through_call(replaces, stmt).map(|(r, ..)| r))
-        .filter_map(|r| frame.containers.get(&r.root).copied());
-    out.extend(lifted);
-    out.extend(frame.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::ElementBytes).map(|(r, ..)| r));
+    if let MirStmtKind::Store { addr, offset, store_size, .. } = &stmt.kind {
+        out.push(frame.pointee(*addr, *offset, *store_size));
+    }
+    let lift = |r: Region| frame.containers.get(&r.root).copied().unwrap_or(r);
+    out.extend(frame.through_call(replaces, stmt).filter(|(_, w, _)| *w != Wrote::Bytes).map(|(r, ..)| lift(r)));
+    out.extend(frame.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Bytes).filter_map(|(r, ..)| frame.containers.get(&r.root).copied()));
     out
 }
 

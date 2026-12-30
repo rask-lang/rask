@@ -629,7 +629,7 @@ impl BlockBuilder {
             .position(|p| p.id == id)
             .is_some_and(|i| f.param_modes.get(i).is_some_and(|m| *m != ParamMode::Take));
         f.loop_items.iter().any(|h| h.local == id)
-            || f.holds.iter().any(|h| h.binding.as_ref().is_some_and(|(l, _)| *l == id))
+            || f.holds.iter().any(|h| h.bindings.iter().any(|(l, _)| *l == id))
             || param_lent
             || f.inlined_params.iter().any(|q| q.local == id && q.mode != ParamMode::Take)
             || f.borrowed_captures.iter().any(|c| c.local == id)
@@ -783,9 +783,9 @@ impl BlockBuilder {
         collection: String,
         form: crate::HoldForm,
         at: Span,
-        binding: Option<(LocalId, String)>,
+        bindings: Vec<(LocalId, String)>,
     ) -> usize {
-        self.function.holds.push(crate::Hold { source, part, collection, form, at, binding, body: Vec::new() });
+        self.function.holds.push(crate::Hold { source, part, collection, form, at, bindings, body: Vec::new() });
         let h = self.function.holds.len() - 1;
         self.open_holds.push(h);
         h

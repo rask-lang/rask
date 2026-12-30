@@ -6893,10 +6893,10 @@ impl<'a> MirLowerer<'a> {
             self.open_with_elements.extend(placed);
             let mut opened_holds = Vec::new();
             for (c, name, at, b) in holds {
-                opened_holds.push(self.builder.open_hold(c, None, name, crate::HoldForm::With, at, Some(b)));
+                opened_holds.push(self.builder.open_hold(c, None, name, crate::HoldForm::With, at, vec![b]));
             }
             for (c, size, name, at, b) in part_holds {
-                opened_holds.push(self.builder.open_hold(c, Some((0, size)), name, crate::HoldForm::With, at, Some(b)));
+                opened_holds.push(self.builder.open_hold(c, Some((0, size)), name, crate::HoldForm::With, at, vec![b]));
             }
             let holds = opened_holds;
             let lent = self.lend_captured_elements(bindings, body);

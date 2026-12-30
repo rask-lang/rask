@@ -74,6 +74,35 @@ func copy_elements() {
     }
 }
 
+func element_of_an_element() {
+    mut vs = Vec.from([Vec.from([Vec.from([1, 2])]), Vec.from([Vec.from([2])])])
+    for p in vs {
+        // ERROR: a store into an element's element frees part of `p` [E0814]
+        vs[0][0] = Vec.from([5, 6, 7])
+        println("{p[0].len()}")
+    }
+}
+
+func walking_an_element() {
+    mut g = Vec.from([Vec.from([Vec.from([1, 2])]), Vec.from([Vec.from([2])])])
+    for x in g[0] {
+        for i in 0..1 {
+            // ERROR: the loop walks `g[0]`, so `g` is read-only [E0814]
+            g[0][0] = Vec.from([5, 6, 7])
+        }
+        println("{x.len()}")
+    }
+}
+
+func plain_array_store() {
+    mut arr = [1, 2, 3]
+    for x in arr {
+        // ERROR: a fixed array is held too, numbers or not [E0814]
+        arr[2] = 9
+        println("{x}")
+    }
+}
+
 // These must still compile: writing through a `for mutate` binding, an
 // index loop, and writing some other collection.
 func allowed() {
@@ -100,5 +129,8 @@ func main() {
     inside_an_element()
     field_of_an_element()
     copy_elements()
+    element_of_an_element()
+    walking_an_element()
+    plain_array_store()
     allowed()
 }

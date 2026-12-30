@@ -171,7 +171,7 @@ impl<'f, 'a> Walk<'f, 'a> {
     fn new(frame: &'f Frame<'a>, known: &'f Known<'f>) -> Self {
         let func = frame.func;
         let mut lenders = HashMap::new();
-        let bindings = func.holds.iter().filter_map(|h| h.binding.as_ref().map(|(l, _)| (*l, h.source)));
+        let bindings = func.holds.iter().flat_map(|h| h.bindings.iter().map(|(l, _)| (*l, h.source)));
         let items = func.loop_items.iter().map(|i| (i.local, i.source));
         for (l, source) in bindings.chain(items) {
             let source = frame.place(source).root;
@@ -702,7 +702,7 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<FuncId,
     let held: Vec<(&crate::Hold, LocalId, HashSet<(BlockId, usize)>)> = func
         .holds
         .iter()
-        .filter(|h| h.binding.is_some())
+        .filter(|h| !h.bindings.is_empty())
         .map(|h| (h, frame.place(h.source).root, h.body.iter().copied().collect()))
         .collect();
 

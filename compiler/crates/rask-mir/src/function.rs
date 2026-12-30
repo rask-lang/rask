@@ -483,9 +483,10 @@ pub struct Hold {
     pub form: HoldForm,
     /// The binding (`with`) or the loop header.
     pub at: rask_ast::Span,
-    /// The name bound to the element where it sits, when there is one
-    /// (`with v[0] as x`, `for mutate x in v`): the collection still owns it.
-    pub binding: Option<(LocalId, String)>,
+    /// The names bound to the element, or its parts, where they sit
+    /// (`with v[0] as x`, `for mutate x in v`, `for mutate (a, b) in v`):
+    /// the collection still owns them.
+    pub bindings: Vec<(LocalId, String)>,
     /// The statements of the body, by block and position.
     pub body: Vec<(BlockId, usize)>,
 }

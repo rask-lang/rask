@@ -303,13 +303,13 @@ impl<'a> MirLowerer<'a> {
         source: Option<crate::LocalId>,
         walked: &Expr,
         mutate: bool,
-        binding: Option<(crate::LocalId, String)>,
+        bindings: Vec<(crate::LocalId, String)>,
         part: Option<(u32, u32)>,
         body: &[Stmt],
     ) -> Result<(), LoweringError> {
         let Some(source) = source else { return self.lower_body_scoped(body) };
         let form = if mutate { crate::HoldForm::ForMutate } else { crate::HoldForm::For };
-        let h = self.builder.open_hold(source, part, Self::held_name(walked), form, walked.span, binding);
+        let h = self.builder.open_hold(source, part, Self::held_name(walked), form, walked.span, bindings);
         let lowered = self.lower_body_scoped(body);
         self.builder.close_hold(h);
         lowered
@@ -1116,6 +1116,22 @@ impl<'a> MirLowerer<'a> {
                             .get(name)
                             .cloned()
                             .ok_or_else(|| LoweringError::UnresolvedVariable(name.clone()))?;
+                        // A link slot bound where it sits in a fixed array
+                        // (`for mutate l in arr`, or a tuple's link part) is an
+                        // edge write into that array, as `arr[i] = b` is: the
+                        // rack records the slot, so a delete clears it. A plain
+                        // store left the slot naming a freed node.
+                        let array_slot = matches!(self.placed_locals.get(&local_id), Some(None))
+                            .then(|| self.place_addrs.get(&local_id).copied())
+                            .flatten();
+                        if let (Some(slot), true) = (array_slot, dst_ty.is_link_slot()) {
+                            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                                dst: None,
+                                func: FunctionRef::runtime("rask_link_set".to_string()).storing_link(),
+                                args: vec![MirOperand::Local(slot), val_op],
+                            }));
+                            return Ok(());
+                        }
                         // mem.borrowing/M-rules: `p = expr` on an aggregate `mutate`
                         // param copies bytes through the caller's pointer. Aggregates
                         // are passed by pointer, so lower as a Store — DCE keeps it and
@@ -3848,9 +3864,10 @@ impl<'a> MirLowerer<'a> {
         // Extract fields from the loaded element into each binding. A `for
         // mutate` over a map binds the value in the map itself rather than in
         // the snapshot, because that is the entry it writes.
+        let mut placed_names = Vec::new();
         if let ForBinding::Tuple(names) = binding {
             let lend_from = map_local.filter(|_| mutate);
-            self.split_destructured_element(names, &pair_tys, elem_slot, binding_local, lend_from, placed);
+            placed_names = self.split_destructured_element(names, &pair_tys, elem_slot, binding_local, lend_from, placed);
         }
 
         let ensure_depth = self.ensure_stack.len();
@@ -3867,12 +3884,13 @@ impl<'a> MirLowerer<'a> {
         // its binding is the element in place, lent like a vector's, so
         // moving out of it or replacing the array under it is caught.
         let held = (array_len.is_none() || in_place).then(|| map_local.unwrap_or(collection));
-        // A `for mutate` binding is the element where it sits.
+        // A `for mutate` binding is the element where it sits; a tuple
+        // pattern's names are its fields where they sit.
         let in_place_binding = match binding {
             ForBinding::Single(name) if mutate && !is_map && (array_len.is_none() || in_place) => {
-                Some((elem_slot, name.clone()))
+                vec![(elem_slot, name.clone())]
             }
-            _ => None,
+            _ => placed_names,
         };
         if !mutate {
             self.note_loop_items(binding, elem_slot, map_local.unwrap_or(collection), iter_expr);
@@ -3971,8 +3989,9 @@ impl<'a> MirLowerer<'a> {
         binding_local: crate::LocalId,
         lend_from: Option<crate::LocalId>,
         placed: Option<Placed>,
-    ) {
+    ) -> Vec<(crate::LocalId, String)> {
         if let Some(placed) = placed {
+            let mut bound = Vec::new();
             let offsets = rask_layout::tuple_offsets(pair_tys, self.ctx.target());
             for (i, name) in names.iter().enumerate() {
                 let local = if i == 0 {
@@ -3991,8 +4010,9 @@ impl<'a> MirLowerer<'a> {
                 if let Some(holder) = &placed.holder {
                     self.placed_locals.insert(local, Some(holder.clone()));
                 }
+                bound.push((local, name.clone()));
             }
-            return;
+            return bound;
         }
         let mut second = None;
         for (i, name) in names.iter().enumerate() {
@@ -4028,6 +4048,7 @@ impl<'a> MirLowerer<'a> {
         if let (Some(map), Some(value)) = (lend_from, second) {
             self.bind_element_in_place(value, MirOperand::Local(map), MirOperand::Local(binding_local), true);
         }
+        Vec::new()
     }
 
 
@@ -4841,7 +4862,7 @@ impl<'a> MirLowerer<'a> {
         if lends {
             self.note_loop_items(for_binding, elem_slot, setup.collection, chain.source);
         }
-        self.lower_held_body(held, chain.source, false, None, None, body)?;
+        self.lower_held_body(held, chain.source, false, Vec::new(), None, body)?;
 
         self.close_loop_body(ensure_depth, setup.inc_block);
         self.loop_stack.pop();

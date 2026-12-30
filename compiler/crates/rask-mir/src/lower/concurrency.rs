@@ -290,7 +290,7 @@ impl<'a> MirLowerer<'a> {
                 Self::held_name(object),
                 crate::HoldForm::With,
                 binding.source.span,
-                Some((guard_local, binding.name.clone())),
+                vec![(guard_local, binding.name.clone())],
             )),
             _ => None,
         };
