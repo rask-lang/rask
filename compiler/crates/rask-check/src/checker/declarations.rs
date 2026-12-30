@@ -4018,11 +4018,19 @@ impl TypeChecker {
                             let declared = with_interfaces
                                 .iter()
                                 .any(|i| checker.interface_methods_written(i).iter().any(|m| m.name == family));
-                            declared && {
-                                let mut inner: Vec<String> = params.to_vec();
-                                inner.extend(type_params.iter().cloned());
-                                self.type_has_method_in(underlying, method, &inner)
+                            if !declared {
+                                return false;
                             }
+                            let key = (*id, method.to_string());
+                            if self.newtypes_asked.borrow().contains(&key) {
+                                return true;
+                            }
+                            self.newtypes_asked.borrow_mut().push(key);
+                            let mut inner: Vec<String> = params.to_vec();
+                            inner.extend(type_params.iter().cloned());
+                            let has = self.type_has_method_in(underlying, method, &inner);
+                            self.newtypes_asked.borrow_mut().pop();
+                            has
                         }
                         _ => false,
                     }

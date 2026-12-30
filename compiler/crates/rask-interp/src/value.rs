@@ -1913,6 +1913,10 @@ impl Value {
                 let inner = m.lock().unwrap();
                 Value::RaskMutex(Arc::new(std::sync::Mutex::new(inner.deep_clone())))
             }
+            Value::Nominal { type_name, inner } => Value::Nominal {
+                type_name: type_name.clone(),
+                inner: Box::new(inner.deep_clone()),
+            },
             // Value types — regular clone is sufficient
             other => other.clone(),
         }
