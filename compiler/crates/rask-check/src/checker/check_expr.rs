@@ -6171,10 +6171,19 @@ impl TypeChecker {
             }
         }
         let obj_ty = self.resolve_named(&obj_ty_raw);
-        let obj_ty = match (&object.kind, &obj_ty) {
-            (ExprKind::Ident(name) | ExprKind::GenericName { name, .. }, Type::Named(id))
-                if self.lookup_local(name).is_none() =>
-            {
+        // A type named bare or through its package: `libpkg.Buf<5>.new()`
+        // is `Buf<5>.new()`. The qualified spelling was left a bare
+        // `Named(id)`, so its arguments were dropped (#3129).
+        let names_type = match &object.kind {
+            ExprKind::Ident(name) | ExprKind::GenericName { name, .. } => self.lookup_local(name).is_none(),
+            ExprKind::Field { object: head, field, .. } => {
+                let id = self.package_named_by(head).and_then(|p| self.types.package_type(p, field));
+                id.is_some() && matches!(obj_ty, Type::Named(named) if Some(named) == id)
+            }
+            _ => false,
+        };
+        let obj_ty = match &obj_ty {
+            Type::Named(id) if names_type => {
                 let id = *id;
                 // Arguments written after a method that has none of its own
                 // spell the type's: `Bag.new<i64>()` is `Bag<i64>.new()`, as

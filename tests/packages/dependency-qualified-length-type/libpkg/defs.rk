@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+public struct Buf<comptime N: usize> {
+    public n: usize
+}
+extend Buf<N> {
+    public func new() -> Buf<N> { return Buf(n: N) }
+}

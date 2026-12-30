@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The program spells the library's length type through the package name (#3129).
+import libpkg
+func main() {
+    let b: libpkg.Buf<3> = libpkg.Buf.new()
+    let c = libpkg.Buf<5>.new()
+    let d = libpkg.Buf.new<7>()
+    println("{b.n} {c.n} {d.n}")
+}
