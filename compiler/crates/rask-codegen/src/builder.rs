@@ -511,7 +511,7 @@ impl<'a> CodegenCtx<'a> {
 
 /// No field types: a builder that wasn't handed lowering's table.
 static NO_FIELD_TYPES: rask_mir::FieldTypes =
-    rask_mir::FieldTypes { target: rask_ast::Target::LP64, structs: Vec::new(), variants: Vec::new(), struct_links: Vec::new(), struct_racks: Vec::new() };
+    rask_mir::FieldTypes { target: rask_ast::Target::LP64, structs: Vec::new(), variants: Vec::new(), struct_links: Vec::new(), struct_racks: Vec::new(), struct_offsets: Vec::new() };
 
 impl<'a> FunctionBuilder<'a> {
     /// The machine the code is for: the one lowering laid the types out for.

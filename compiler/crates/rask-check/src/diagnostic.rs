@@ -2183,7 +2183,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_code("E0979")
                     .with_primary(*span, because)
                     .with_help("build each element on its own: push them into a `Vec` in a loop")
-                    .with_why("every slot of `[x; n]` gets a copy of the same `x`, so `x` must be plain data: a type that copies, or a tuple, array or optional of one. A value that owns something would end up with n owners [mem.value/VS11, VS5d]")
+                    .with_why("every slot of `[x; n]` gets a copy of the same `x`, so `x` must be plain data: a type that copies, or a tuple, array or optional of one, and a `@copies` type at any size. A value that owns something would end up with n owners [mem.value/VS11, VS5d]")
             }
 
             CopiesTooBig { type_name, size, field, generic, attr_span, span } => {
@@ -3007,6 +3007,14 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("a primitive's own methods are the compiler's, so an `extend` block on one adds nothing anyone can call — the method silently didn't exist. A conformance is different: it registers against an interface, which is how `2.0 * meters` becomes writable [type.operator-resolution/OR6]")
             }
 
+            BlockOnLanes { ty, span } => {
+                Diagnostic::error(format!("a program can't add to `{}`", ty))
+                    .with_code("E1019")
+                    .with_primary(*span, "this block's methods would never be found")
+                    .with_fix("write a function that takes the vector, or a struct of your own that holds one and carries the methods")
+                    .with_why("`Lanes` is compiler-provided, and its methods are the standard library's. A program's block on it filed its methods nowhere, so they didn't exist and the error turned up at the call instead [type.simd]")
+            }
+
             UnknownAssocType { assoc, interface_name, known, span } => {
                 let d = Diagnostic::error(format!(
                     "no associated type `{}` on `{}`",
@@ -3715,6 +3723,25 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, label)
                     .with_fix(fix)
                     .with_why("a value that must be consumed exactly once can't have two copies: one of them would be closed twice or never [mem.linear/L8]")
+            }
+            InterfaceCloneOtherBox { interface, found, own, span } => {
+                Diagnostic::error(format!("`clone` in `{}` must return `{}`", interface, own))
+                    .with_code("E1018")
+                    .with_primary(*span, format!("returns `{}`, a box of other type arguments", found))
+                    .with_fix(format!("return `{}`", own))
+                    .with_why("a box's `clone` runs the boxed value's own `clone` and boxes the copy, which has the same type arguments as the original: a `Sub<string>` copy is no `Sub<i64>` [type.interfaces/TR11]")
+            }
+            CloneNewtypePart { ty, part, can_write_clone, span } => {
+                let fix = if *can_write_clone {
+                    format!("add `implements Cloneable` to the declaration of `{}`, or write a `clone` for `{}`", part, ty)
+                } else {
+                    format!("add `implements Cloneable` to the declaration of `{}`", part)
+                };
+                Diagnostic::error(format!("`{}` can't be cloned", ty))
+                    .with_code("E1017")
+                    .with_primary(*span, format!("it holds a `{}`, a newtype with no `clone`", part))
+                    .with_fix(fix)
+                    .with_why("a newtype has only the interfaces it lists, so it can't be cloned unless it says so, and neither can what holds it [type.aliases/T10]")
             }
             CloneHandle { ty, method, handle, boxed, span, .. } if method != "clone" => {
                 let why = if *boxed {

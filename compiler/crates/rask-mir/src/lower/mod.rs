@@ -391,9 +391,11 @@ pub struct Folded {
 /// What a `comptime` statement came to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FoldedStmt {
-    /// A `comptime if`: which branch the program keeps — `true` the first.
-    /// Only that branch is code; the other was never there.
-    Branch(bool),
+    /// A `comptime if`: which arm of its `if` / `else if` chain the program
+    /// keeps, counted from 0 (`comptime_if::arm`). One past the last
+    /// condition is the final `else`, or nothing when there is none. Only
+    /// that arm is code; the others were never there.
+    Branch(usize),
     /// A `comptime { … }` of statements: it ran while compiling, and nothing
     /// of it is left to run.
     Ran,
@@ -2096,6 +2098,7 @@ impl<'a> MirContext<'a> {
                 .collect(),
             struct_links: (0..self.struct_layouts.len()).map(|id| self.struct_link_slots(id)).collect(),
             struct_racks: (0..self.struct_layouts.len()).map(|id| self.struct_rack_ranges(id, 0, 0)).collect(),
+            struct_offsets: self.struct_layouts.iter().map(|l| l.fields.iter().map(|f| f.offset).collect()).collect(),
         }
     }
 
@@ -3052,6 +3055,12 @@ pub struct MirLowerer<'a> {
     /// without a return annotation has one of those, `main` included, and
     /// guessing panicked in them with a message about test blocks.
     in_test_body: bool,
+    /// This body is a `comptime func`'s. All of it is compile-time code
+    /// (ctrl.comptime/CT56), so a `comptime if` in it is an ordinary `if` and
+    /// a `comptime` block is its statements, as in the program the fold runs.
+    /// The fold settles only `comptime` positions in run-time code, so read
+    /// any other way these reached lowering with no answer (#2764).
+    comptime_body: bool,
     /// The function is a sequence terminal marked `@keeps_items` or
     /// `@picks_item`: the items of a loop over its own receiver are its to
     /// keep.
@@ -3743,6 +3752,13 @@ impl<'a> MirLowerer<'a> {
     /// statements put theirs, and the yield stops with the flag raised. A plain
     /// `Return` there answered the yield instead: `try` in the loop body ended
     /// the loop and the function carried on as if it had succeeded.
+    /// Is the code being lowered compile-time code, where a `comptime if` is
+    /// an `if` and a `comptime` block its statements: the program the fold
+    /// runs, or a `comptime func`'s body.
+    pub(crate) fn runs_while_compiling(&self) -> bool {
+        self.ctx.comptime_inline || self.comptime_body
+    }
+
     pub(crate) fn terminate_return(&mut self, value: Option<MirOperand>) {
         if let Some((dst, cont, Some(_))) = self.inline_return_target.clone() {
             if let Some(val) = value {
@@ -3751,6 +3767,8 @@ impl<'a> MirLowerer<'a> {
                     rvalue: MirRValue::Use(val),
                 }));
             }
+            // The body's own `ensure`s run on the way out (#2756).
+            self.emit_scope_cleanup(0);
             self.raise_seq_exit();
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: cont }));
             return;
@@ -5224,6 +5242,34 @@ impl<'a> MirLowerer<'a> {
             )
     }
 
+    /// The type of a closure's local for a capture: the type of the outer
+    /// local it stands for.
+    ///
+    /// A `mut` scalar an `ensure` reads lives in a stack cell, registered as
+    /// `Ptr` by name (that is how the capture decision reads it as an
+    /// address), but the local itself is a one-word array. Typing the
+    /// closure's copy `Ptr` made it look like a scalar's address instead of
+    /// an aggregate, so `addr_taken` turned each read into a load through it,
+    /// one dereference too many: the value was read as if it were a pointer.
+    /// That was #1011 for the ensure thunk, and a segfault for any closure,
+    /// or `for` body over a sequence, that wrote such a variable, and for a
+    /// closure that copies it in (returned, stored, spawned).
+    ///
+    /// A borrowed capture points at the outer local, so it is whatever the
+    /// outer local is, pointers included. A copied-in capture holds the bytes
+    /// of the outer value: only an outer aggregate (the cell among them)
+    /// says more than the registered type does.
+    pub(crate) fn capture_local_type(&self, outer: LocalId, registered: &MirType, access: crate::CaptureAccess) -> MirType {
+        let borrowed = access == crate::CaptureAccess::Borrowed;
+        self.builder
+            .local_type(outer)
+            .filter(|t| {
+                t.passed_by_address()
+                    || (borrowed && matches!(t, MirType::Ptr | MirType::RawPtr | MirType::Container(_)))
+            })
+            .unwrap_or_else(|| registered.clone())
+    }
+
     /// Reify an ensure body as a runtime hook thunk so the cleanup runs if the
     /// scope unwinds on a native panic (ctrl.panic/U1). Returns
     /// `(thunk, captures)` on success; `None` keeps inline-only behavior.
@@ -5322,19 +5368,7 @@ impl<'a> MirLowerer<'a> {
         let mut thunk_res_local: Option<LocalId> = None;
         let mut thunk_addressed: std::collections::HashSet<LocalId> = std::collections::HashSet::new();
         for (i, cap) in caps.iter().enumerate() {
-            // A by-ref capture's local in the thunk is the same thing the outer
-            // local is, so it gets the same type. A `mut` scalar's stack cell is
-            // registered as `Ptr` by name — that is how the capture decision
-            // reads it as an address — but the local itself is a one-word array,
-            // and typing the thunk's copy `Ptr` made it look like a scalar's
-            // address instead of an aggregate. `addr_taken` then turned each
-            // read into a load through it, one dereference too many, and the
-            // hook read the value as if it were a pointer (#1011).
-            let cap_ty = self
-                .builder
-                .local_type(cap.outer)
-                .filter(|t| cap.by_ref && (t.passed_by_address() || matches!(t, MirType::Ptr | MirType::RawPtr | MirType::Container(_))))
-                .unwrap_or_else(|| cap.ty.clone());
+            let cap_ty = if cap.by_ref { self.capture_local_type(cap.outer, &cap.ty, crate::CaptureAccess::Borrowed) } else { cap.ty.clone() };
             let dst = thunk_builder.alloc_local(cap.name.clone(), cap_ty.clone());
             thunk_builder.push_stmt(MirStmt::dummy(MirStmtKind::LoadCapture {
                 dst,
@@ -5578,7 +5612,7 @@ impl<'a> MirLowerer<'a> {
                 attrs: Vec::new(),
                 doc: None,
                 span: Span::new(0, 0),
-                decl_start: 0,
+                decl_start: 0, header: None,
             }),
         };
         Self::lower_function_inner(&decl, all_decls, ctx, (id, name, None), Some((key, &c.init)))
@@ -5693,6 +5727,7 @@ impl<'a> MirLowerer<'a> {
             catch_frames: Vec::new(),
             in_ensure_body: 0,
             in_test_body: false,
+            comptime_body: false,
             keeps_own_items: false,
             pending_try_step: None,
             comptime_strings: HashMap::new(),
@@ -5918,6 +5953,7 @@ impl<'a> MirLowerer<'a> {
         lowerer.pointer_checks = PointerChecks::of(&fn_decl.attrs);
         lowerer.const_init_target = const_init.map(|(n, _)| n.to_string());
         lowerer.in_test_body = fn_decl.attrs.iter().any(|a| a.is("test_body"));
+        lowerer.comptime_body = fn_decl.is_comptime;
         lowerer.keeps_own_items = ["keeps_items", "picks_item"].iter().any(|a| rask_ast::attr::has(&fn_decl.attrs, a));
         if let Some(mono) = instance.filter(|m| !m.type_args.is_empty()) {
             let mut args: Vec<&rask_types::TypeBinding> = mono.type_args.iter().collect();
@@ -8425,7 +8461,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: sp(),
-                decl_start: sp().start,
+                decl_start: sp().start, header: None,
             }),
             span: sp(),
         }

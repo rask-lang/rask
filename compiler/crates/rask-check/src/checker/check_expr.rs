@@ -242,6 +242,12 @@ impl TypeChecker {
             // variable that only that same coercion could ever bind. The solver
             // stops when a pass makes no progress and drops what's left without
             // a word, so the binding came out "type is still open here" (#961).
+            //
+            // Only a last resort, once the solver has settled what it can:
+            // pinned at once, `return try read(p).len()` in a `u64 or E`
+            // function bound the deferred `len` call's result to `u64` before
+            // the method said `usize`, and the two have to match exactly. The
+            // `usize` widens into the return like any value does.
             ExprKind::Try { .. } => {
                 let got = self.infer_expr(expr);
                 // `try` peels one branch, so what's expected of it is the
@@ -253,7 +259,7 @@ impl TypeChecker {
                 if matches!(self.ctx.apply(&got), Type::Var(_))
                     && !matches!(self.ctx.apply(&want), Type::Var(_))
                 {
-                    let _ = self.unify(&got, &want, expr.span);
+                    self.open_try_returns.push((got.clone(), want, expr.span));
                 }
                 // An arm of a branch leaves the boxing to the whole branch,
                 // like every other arm: boxed here, a `try` arm next to a
@@ -373,7 +379,11 @@ impl TypeChecker {
                     if want_params.len() == params.len() {
                         self.closure_param_expectations
                             .insert(expr.id, want_params);
-                        if matches!(self.ctx.apply(&want_ret), Type::Result { .. }) {
+                        // An integer return is a typed slot a narrower
+                        // body widens into (CV1a): `|| a` with `a: i32`
+                        // fills a `func() -> i64`.
+                        let ret_now = self.ctx.apply(&want_ret);
+                        if matches!(ret_now, Type::Result { .. }) || Self::is_integer_type(&ret_now) {
                             self.closure_return_expectations.insert(expr.id, *want_ret);
                         }
                     }
@@ -679,7 +689,20 @@ impl TypeChecker {
     /// instance boxes its own type, checked per instantiation (TR17), and the
     /// bound is what every instance promises (#2323).
     pub(super) fn boxes_as(&self, ty: &Type, interface_name: &str, decl: Option<rask_types::TypeId>, args: &[Type]) -> bool {
-        if let Some(bounds) = self.param_bounds_of(ty) {
+        self.boxes_as_bounded(ty, self.param_bounds_of(ty), interface_name, decl, args)
+    }
+
+    /// `boxes_as`, with the bounds of `ty` (when it is a type parameter)
+    /// given rather than read from the scope being checked now.
+    pub(super) fn boxes_as_bounded(
+        &self,
+        ty: &Type,
+        param_bounds: Option<Vec<TypeExpr>>,
+        interface_name: &str,
+        decl: Option<rask_types::TypeId>,
+        args: &[Type],
+    ) -> bool {
+        if let Some(bounds) = param_bounds {
             let interface_id = |name: &str| {
                 self.types.get_type_id(name).filter(|id| matches!(self.types.get(*id), Some(TypeDef::Interface { .. })))
             };
@@ -1043,8 +1066,9 @@ impl TypeChecker {
                     // don't need to agree. Return unit.
                     Type::Unit
                 } else {
-                    self.join_arms(
+                    self.join_arms_in(
                         vec![(then_ty, then_branch.id), (else_ty, else_branch.id)],
+                        slot,
                         expr.span,
                     )
                 }
@@ -1108,6 +1132,11 @@ impl TypeChecker {
                     self.pop_scope();
                 }
                 if !is_stmt {
+                    if let Some(want) = self.integer_slot(slot) {
+                        self.coerce_into(CoercionSite::Branch, then_ty.clone(), want.clone(), Some(then_branch.id), expr.span);
+                        self.coerce_into(CoercionSite::Branch, else_ty, want.clone(), Some(else_branch.id), expr.span);
+                        return self.settle_expr_kind(expr, want);
+                    }
                     self.ctx.add_constraint(TypeConstraint::Equal(
                         then_ty.clone(),
                         else_ty,
@@ -1625,6 +1654,10 @@ impl TypeChecker {
             // operator.
             // Resolve type variables so Generic{} is visible
             let obj_ty = self.ctx.apply(&raw_obj_ty);
+            // GC17: indexing what is waiting on a call waits too.
+            if matches!(obj_ty, Type::Error) {
+                return self.settle_expr_kind(expr, Type::Error);
+            }
             // `p[i]` is `*p.add(i)`: C's indexing, and as unchecked, so it
             // needs `unsafe`. A container still open records the flag for
             // the solver.
@@ -1749,7 +1782,7 @@ impl TypeChecker {
                 // failure leaves behind (#1026).
                 Type::Never
             } else {
-                self.join_arms(arm_types, expr.span)
+                self.join_arms_in(arm_types, slot, expr.span)
             }
         };
         self.settle_expr_kind(expr, ty)
@@ -3041,11 +3074,13 @@ impl TypeChecker {
                     package: self.boxing_package(expr.span),
                 };
                 self.interface_casts.insert(expr.id, boxed);
-                if !matches!(inner_ty, Type::Var(_) | Type::Error) {
-                    if !self.boxes_as(&inner_ty, interface_name, decl, &args) {
-                        self.errors.push(self.not_boxable(&inner_ty, interface_name, args, expr.span));
-                    }
-                }
+                // The value's type may still be open here: `Holder(h: "q")`
+                // is `Holder<_>` until the struct literal's constraints are
+                // solved, and checking it now refused a conformance that
+                // `Holder<string>` has (#2623). So it is checked once every
+                // type is settled, with the bounds in scope at the cast.
+                let boxing = self.pending_boxing(inner_ty, interface_name.clone(), decl, args.clone(), expr.span);
+                self.pending_boxings.push(boxing);
             } else if is_scalar_ty(&target) || matches!(self.ctx.apply(&inner_ty), Type::Var(_)) {
                 // CV1–CV4, CH5, BL3: `as` is lossless widening only. Defer the
                 // check until literal defaults resolve `inner_ty` — for a
@@ -3479,6 +3514,15 @@ impl TypeChecker {
                 Some(want) => self.infer_in_slot(default, want, false),
                 None => self.infer_expr(default),
             };
+            // A narrower integer fallback widens into the payload (CV1a):
+            // `m.get(k) ?? a` with an `i64?` operand and `a: i32`.
+            let def_ty = match payload.as_ref().filter(|p| Self::is_integer_type(p)) {
+                Some(want) if Self::is_integer_widening(&self.ctx.apply(&def_ty), want) && self.ctx.apply(&def_ty) != *want => {
+                    self.coerce_into(CoercionSite::Branch, def_ty, want.clone(), Some(default.id), default.span);
+                    want.clone()
+                }
+                _ => def_ty,
+            };
 
             // ER12 from the other side: `??` supplies the value for a
             // miss, so an operand that can't miss leaves the fallback
@@ -3521,6 +3565,7 @@ impl TypeChecker {
             }
             self.ctx.add_constraint(TypeConstraint::Coalesce {
                 node: expr.id,
+                default_node: default.id,
                 value: val_ty,
                 default: def_ty,
                 result: result.clone(),
@@ -8770,6 +8815,21 @@ impl TypeChecker {
         }
     }
 
+    /// A boxing into `any I` to check once inference is done, with the
+    /// bounds of every type parameter in scope here: the value may turn out
+    /// to be one of them only later (`|take a| a as any Show` inside `func
+    /// f<T: Show>`, where `a` becomes `T` after the cast is read).
+    pub(super) fn pending_boxing(
+        &self,
+        source: Type,
+        interface_name: String,
+        decl: Option<rask_types::TypeId>,
+        args: Vec<Type>,
+        span: Span,
+    ) -> PendingBoxing {
+        PendingBoxing { source, interface_name, decl, args, scope_bounds: self.current_type_param_bounds.clone(), span }
+    }
+
     pub(super) fn validate_pending_casts(&mut self) {
         let pending = std::mem::take(&mut self.pending_casts);
         for pc in pending {
@@ -9628,6 +9688,19 @@ enum Integerness {
     Unknown,
 }
 
+/// A value boxed into `any I` (an `as any I` cast, or a value whose type
+/// was still open where it met an `any I`), checked to conform once its type
+/// is solved.
+pub(super) struct PendingBoxing {
+    pub source: Type,
+    pub interface_name: String,
+    pub decl: Option<rask_types::TypeId>,
+    pub args: Vec<Type>,
+    /// The bounds of the type parameters in scope where it was boxed.
+    pub scope_bounds: std::collections::HashMap<String, Vec<TypeExpr>>,
+    pub span: Span,
+}
+
 /// A cast/convert site validated after inference finalizes (mod.rs).
 pub(super) struct PendingCast {
     pub source: Type,
@@ -10165,6 +10238,26 @@ impl TypeChecker {
     ///
     /// Each arm used to be made equal to the others before anything knew the
     /// target, so `none` and `5` never met in the middle (#1692).
+    /// An integer slot the arms of an `if` or `match` fill.
+    fn integer_slot(&self, slot: Option<&Type>) -> Option<Type> {
+        slot.map(|t| self.ctx.apply(t)).filter(Self::is_integer_type)
+    }
+
+    /// `join_arms`, but into the typed slot the whole expression fills when
+    /// that slot is an integer: each arm widens into it on its own (CV1a).
+    /// Joined with each other first, `let z: i64 = if c { a } else { 0 }`
+    /// with `a: i32` made the `0` an `i32` too and then refused the `i32`
+    /// against the `i64`.
+    pub(super) fn join_arms_in(&mut self, arms: Vec<(Type, rask_ast::NodeId)>, slot: Option<&Type>, span: Span) -> Type {
+        let Some(want) = self.integer_slot(slot) else {
+            return self.join_arms(arms, span);
+        };
+        for (ty, node) in arms {
+            self.coerce_into(CoercionSite::Branch, ty, want.clone(), Some(node), span);
+        }
+        want
+    }
+
     pub(super) fn join_arms(&mut self, arms: Vec<(Type, rask_ast::NodeId)>, span: Span) -> Type {
         if arms.is_empty() {
             return self.ctx.fresh_var();

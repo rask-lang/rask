@@ -93,6 +93,8 @@ impl TypeChecker {
     /// rather than pushing inline because the scope has to come back off on
     /// every path out.
     pub(super) fn check_fn(&mut self, f: &FnDecl) {
+        // The type parameters of the type a method is for, already in scope.
+        let owner = self.types.type_params_in_scope();
         let declared: Vec<String> = f.type_params.iter().map(|tp| tp.name.clone()).collect();
         let implied: Vec<String> = rask_ast::type_params::signature_type_param_names(f)
             .into_iter()
@@ -102,11 +104,11 @@ impl TypeChecker {
         let _ = self.types.push_implied_type_params(implied);
         // A stdlib interface's default copied into a program type is the
         // stdlib's code, written against the stdlib's names (#1624).
-        self.in_code_at(f.span, |this| this.check_fn_scoped(f));
+        self.in_code_at(f.span, |this| this.check_fn_scoped(f, &owner));
         self.types.pop_type_params(outer);
     }
 
-    fn check_fn_scoped(&mut self, f: &FnDecl) {
+    fn check_fn_scoped(&mut self, f: &FnDecl, owner: &[String]) {
         let written = f.params.iter().filter_map(|p| p.ty.as_ref()).chain(f.ret_ty.as_ref());
         self.check_param_kinds(&f.type_params, written, f.span);
         // GC5: public functions must have full type annotations
@@ -360,7 +362,7 @@ impl TypeChecker {
         // written: `T.decode(wire)` and `reflect.DecodeWire<T>` mean something
         // only once `T` is a type. It is written out for each instance the
         // program reaches and checked there (`rask-template`).
-        let instance_checked = rask_ast::comptime_if::is_instance_checked(f);
+        let instance_checked = rask_ast::comptime_if::is_instance_checked(f, owner);
         if !instance_checked {
             for stmt in &f.body {
                 self.check_stmt(stmt);

@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A newtype without `Cloneable` has no `clone`, so nothing holding one can be
+// cloned either: a struct, a generic struct at it, an enum payload, a `Vec`
+// or `Map` of it. These were accepted and copied the vector in place, so both
+// copies freed the same buffer (#2668).
+
+type Names = Vec<string>
+struct Holder { n: Names }
+struct Box2<T> { v: T }
+enum Pick { One(Names), Zero }
+
+func main() {
+    let h = Holder(n: Names(Vec.from(["a"])))
+    // ERROR: Holder holds a Names [E1017]
+    let h2 = h.clone()
+    let b = Box2(v: Names(Vec.from(["a"])))
+    // ERROR: Box2<Names> holds a Names [E1017]
+    let b2 = b.clone()
+    let e = Pick.One(Names(Vec.from(["a"])))
+    // ERROR: Pick holds a Names [E1017]
+    let e2 = e.clone()
+    let v: Vec<Names> = Vec.new()
+    // ERROR: a Vec of them [E1017]
+    let v2 = v.clone()
+    let m: Map<string, Names> = Map.new()
+    // ERROR: a Map of them [E1017]
+    let m2 = m.clone()
+}

@@ -99,6 +99,9 @@ pub struct PackageRegistry {
     c_overrides: HashMap<PackageId, HashMap<String, String>>,
     /// Per header package, what the translator skipped, and why.
     c_skipped: HashMap<PackageId, HashMap<String, String>>,
+    /// Text to use in place of a file's contents on disk, by canonical path:
+    /// a candidate edit checked without writing it (`rask lint --fix`).
+    sources: HashMap<PathBuf, String>,
 }
 
 /// What one translated C header package holds: the headers, canonical, and
@@ -267,10 +270,17 @@ fn parse_rk_files(
     next_id: &mut u32,
     next_file_id: &mut u16,
     paths: Vec<PathBuf>,
+    in_hand: &HashMap<PathBuf, String>,
 ) -> Result<Vec<SourceFile>, PackageError> {
     let mut sources = Vec::new();
     let mut read_errors = Vec::new();
     for file_path in paths {
+        if !in_hand.is_empty() {
+            if let Some(text) = file_path.canonicalize().ok().and_then(|c| in_hand.get(&c)) {
+                sources.push((file_path, text.clone()));
+                continue;
+            }
+        }
         match fs::read_to_string(&file_path) {
             Ok(s) => sources.push((file_path, s)),
             Err(e) => read_errors.push(PackageError::Io(e, file_path)),
@@ -468,6 +478,12 @@ impl PackageRegistry {
     /// Create a new empty registry.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Read these files' text from here instead of from disk, each keyed by
+    /// its canonical path.
+    pub fn use_sources(&mut self, sources: HashMap<PathBuf, String>) {
+        self.sources = sources;
     }
 
     /// Drop every `test` and `benchmark` block from every package
@@ -708,7 +724,7 @@ impl PackageRegistry {
 
         let (files, subdirs) = collect_rk_files(dir)?;
         let source_files =
-            parse_rk_files(&mut self.next_node_id, &mut self.next_file_id, files)?;
+            parse_rk_files(&mut self.next_node_id, &mut self.next_file_id, files, &self.sources)?;
         let mut skipped = HashMap::new();
         let scopes = if external { Vec::new() } else { self.root_scopes.clone() };
         let deps = path_deps(&manifest, &scopes, &mut skipped);
@@ -781,7 +797,7 @@ impl PackageRegistry {
 
         let (files, subdirs) = collect_rk_files(&canonical)?;
         let source_files =
-            parse_rk_files(&mut self.next_node_id, &mut self.next_file_id, files)?;
+            parse_rk_files(&mut self.next_node_id, &mut self.next_file_id, files, &self.sources)?;
         let deps = path_deps(&manifest, &[], &mut HashMap::new());
         let pkg_path = vec![pkg_name.clone()];
 
@@ -918,7 +934,7 @@ impl PackageRegistry {
 
         let (files, _subdirs) = collect_rk_files(cache_dir)?;
         let source_files =
-            parse_rk_files(&mut self.next_node_id, &mut self.next_file_id, files)?;
+            parse_rk_files(&mut self.next_node_id, &mut self.next_file_id, files, &self.sources)?;
         let pkg_path = vec![pkg_name.clone()];
 
         // Build a manifest with the correct version if the package has none
