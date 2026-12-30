@@ -69,6 +69,14 @@ impl Spot {
     }
 }
 
+/// Where a vector read through copies may have come from: another
+/// variable, or bytes of one a field take emptied (`mut old = p.racks`).
+#[derive(Clone, Copy)]
+enum Origin {
+    Var(LocalId),
+    Bytes(Region),
+}
+
 /// Why a local that isn't the link dies with it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Through {
@@ -81,6 +89,9 @@ enum Through {
     /// A value holding a closure that may have captured the link (#2325,
     /// #2333).
     Held(LocalId),
+    /// Handed to a call together with a closure that may delete its node:
+    /// the callee may run the closure while it holds the link (#3102).
+    Handed,
 }
 
 type State = HashMap<LocalId, Death>;
@@ -662,7 +673,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         if handed_on.contains(&l) {
             return false;
         }
-        let root = known.root(l);
+        let root = known.own_root(l);
         (is_rack(l) || holds_rack(l) || racks_in(l)) && owned(root) && known.stays_home(root)
     };
     let overwritten = overwrites(frame, &known, modes, &program.edges, &|l| is_rack(l) || holds_rack(l) || racks_in(l));
@@ -772,9 +783,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let p = frame.place(recv);
         let (mut l, mut point) = (if p.dynamic { recv } else { p.root }, at);
         for _ in 0..16 {
-            let Some(&s) = frame.copied_from.get(&l) else { break };
+            let Some(&s) = frame.copied_through.get(&l).or_else(|| frame.copied_from.get(&l)) else { break };
             let Some(&[d]) = defs_of.get(&l).map(Vec::as_slice) else { return Some((l, point, true)) };
-            (l, point) = (s, d);
+            (l, point) = (s, frame.copy_read.get(&l).copied().unwrap_or(d));
         }
         Some((l, point, false))
     };
@@ -816,6 +827,45 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         (!on_way.is_empty()).then_some(false)
     };
 
+    // The variables whose vector the variable `l`, read at `at`, may hold
+    // there, each with where it was read: copies followed back through
+    // variables given more than one value. After `mut w = v`, `mut t = w`,
+    // `w = Vec.new()`, `t` holds what `v` held when `w = v` ran (#2948);
+    // after `if c { w = v }`, `w` may hold it. A write is what `l` holds at
+    // `at` unless another surely comes between them. A vector moved out of
+    // a field (`mut old = p.racks`) holds what the field's bytes held
+    // there (#2931).
+    let held_from = |l: LocalId, at: (usize, usize)| -> Vec<(Origin, (usize, usize))> {
+        let mut out = Vec::new();
+        let mut seen: HashSet<(LocalId, (usize, usize))> = HashSet::new();
+        let mut todo = vec![(l, at)];
+        while let Some((l, at)) = todo.pop() {
+            if seen.len() > 64 || !seen.insert((l, at)) {
+                continue;
+            }
+            let defs = defs_of.get(&l).map(Vec::as_slice).unwrap_or(&[]);
+            for &d in defs {
+                if !reaches(d, at) || defs.iter().any(|&e| e != d && comes_before(d, e) && surely_before(e, at)) {
+                    continue;
+                }
+                match &func.blocks[d.0].statements[d.1].kind {
+                    MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(u)), .. } => {
+                        out.push((Origin::Var(*u), d));
+                        todo.push((*u, d));
+                    }
+                    MirStmtKind::Call { func: f, args, .. } if f.is_native(crate::runtime_ops::FIELD_TAKE) => {
+                        if let [MirOperand::Local(a), MirOperand::Constant(MirConst::Int(n))] = args.as_slice() {
+                            let r = super::taken_from(frame, *a, *n);
+                            out.push((Origin::Bytes(Region { root: known.root(r.root), ..r }), d));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    };
+
     // The element a call took out of a container (`v[0] = r2` hands back
     // the old `v[0]`), with the index or key it was taken at, if the call
     // names one (`pop` doesn't), where, and for a container inside an
@@ -824,7 +874,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // into that container before, unless it went in at an index or key
     // provably different.
     let mut taken_out: HashMap<LocalId, (Spot, Option<&MirOperand>, (usize, usize), Option<&MirOperand>)> = HashMap::new();
-    let mut read_at: HashMap<LocalId, (Spot, &MirOperand)> = HashMap::new();
+    let mut read_at: HashMap<LocalId, (Spot, Option<&MirOperand>)> = HashMap::new();
     // What a call moved into a container: the value's root, the
     // container's, where, the index or key when the call names one
     // (`v[0] = r`, `m.insert(1, r)`; a push names none), and the element
@@ -933,12 +983,24 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 taken_out.insert(*d, (container, index, (bi, si), elem));
                 continue;
             }
-            let Some(at) = index else { continue };
+            // An element read with no index named (`first()`, `last()`)
+            // is some element of the container.
             if f.returns_a_view() && f.viewed_argument() == Some(0) {
-                read_at.insert(*d, (container, at));
+                read_at.insert(*d, (container, index));
             }
         }
         uses::visit_terminator_operands(&b.terminator, &mut |op| used.extend(uses::operand_local(op)));
+    }
+    // An element read out as an option (`rs.get(0)!`, `m.get(1)!`) is
+    // the same element once unwrapped (#3101).
+    for s in func.blocks.iter().flat_map(|b| &b.statements) {
+        if let MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(o), .. } } = &s.kind {
+            if matches!(func.local_ty(*o), Some(MirType::Option(_))) {
+                if let Some(&r) = read_at.get(o) {
+                    read_at.insert(*dst, r);
+                }
+            }
+        }
     }
     // The constant an index is: written in place, or held by a local
     // written once (`m.insert(1, r)` passes `1` through one).
@@ -1014,13 +1076,38 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let rack_free = |l: LocalId| func.local_ty(l).is_some_and(|t| program.edges.rack_free(t));
     // `moved`, when given, is a move of the whole vector that is followed
     // (`outer.push(inner)`), so it doesn't count.
-    let escaped_but = |on: Spot, moved: Option<(usize, usize)>| -> bool {
+    // Is every read of `w` that may see the value it was given at `given`
+    // a copy into a name `rooted` holds, or its end? A read after a later
+    // write surely replaced that value (`w = Vec.new()`, then `w.push(x)`)
+    // works on the new one.
+    let only_passed_on = |w: LocalId, given: (usize, usize), rooted: &dyn Fn(LocalId) -> bool| -> bool {
+        let defs = defs_of.get(&w).map(Vec::as_slice).unwrap_or(&[]);
+        let sees = |p: (usize, usize)| reaches(given, p) && !defs.iter().any(|&e| e != given && comes_before(given, e) && surely_before(e, p));
+        func.blocks.iter().enumerate().all(|(bi, b)| {
+            !(uses::terminator_uses(&b.terminator).contains(&w) && sees((bi, b.statements.len())))
+                && b.statements.iter().enumerate().all(|(si, st)| {
+                    !uses::stmt_uses(st).contains(&w)
+                        || !sees((bi, si))
+                        || match &st.kind {
+                            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } => *u == w && frame.copied_through.contains_key(dst) && rooted(*dst),
+                            MirStmtKind::Drop { .. } | MirStmtKind::ScopeEnd { .. } => true,
+                            _ => false,
+                        }
+                })
+        })
+    };
+    // `after`, when given, is where the variable got the vector asked
+    // about: what ran surely before it worked on the one it held before.
+    let escaped_since = |on: Spot, moved: Option<(usize, usize)>, after: Option<(usize, usize)>| -> bool {
         let rooted = |l: LocalId| spot(l).at.overlaps(on.at);
         let is_vec = vec_calls.iter().any(|&(c, _, _)| c.same(on));
         is_vec
             && func.blocks.iter().enumerate().any(|(bi, b)| {
                 b.statements.iter().enumerate().any(|(si, st)| {
-                    if moved == Some((bi, si)) || !uses::stmt_uses(st).into_iter().any(rooted) {
+                    if moved == Some((bi, si))
+                        || after.is_some_and(|a| surely_before((bi, si), a))
+                        || !uses::stmt_uses(st).into_iter().any(rooted)
+                    {
                         return false;
                     }
                     match &st.kind {
@@ -1034,6 +1121,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                         {
                             false
                         }
+                        // A variable given several values that only passes
+                        // this one on, into names followed back to it
+                        // (`mut w = v`, `mut t = w`, `w = Vec.new()`):
+                        // nothing reaches the vector through it (#2948).
+                        MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(_)) } if only_passed_on(*dst, (bi, si), &rooted) => false,
                         // Reading another field of the struct (`p.n`, `p.spare`):
                         // the value read is placed at that field, or can't hold
                         // a rack at all. A field read that may be this vector
@@ -1063,6 +1155,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 })
             })
     };
+    let escaped_but = |on: Spot, moved: Option<(usize, usize)>| escaped_since(on, moved, None);
     let escaped = |on: Spot| escaped_but(on, None);
     // A rack taken back out stays out only while what took it is left
     // alone until the take: `v.push(unwrap(back))` puts it back in.
@@ -1265,6 +1358,96 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let took_by = |d: LocalId, took: &HashMap<LocalId, HashMap<LocalId, LinkLoss>>| -> HashMap<LocalId, LinkLoss> {
         let Some(&(recv, at, taken, elem)) = taken_out.get(&d) else { return HashMap::new() };
         let both_sure = |a: LinkLoss, b: LinkLoss| if a == LinkLoss::RackFreed { b } else { LinkLoss::ElementFreed };
+        // The vectors the one taken from may be through copies the spot
+        // doesn't follow: a rack put in one of them before it was copied
+        // out may be the element taken.
+        let recv_var = match &func.blocks[taken.0].statements[taken.1].kind {
+            MirStmtKind::Call { args, .. } if recv.exact() => match args.first().and_then(uses::operand_local).map(|r| frame.place(r)) {
+                Some(p) if !p.dynamic => Some(p.root),
+                _ => None,
+            },
+            _ => None,
+        };
+        let copied: Vec<(Origin, (usize, usize))> = recv_var.map_or_else(Vec::new, |v| held_from(v, taken));
+        // Where the receiver's own variable got the vector it holds, when
+        // one write surely did: what ran on the variable before that ran
+        // on another vector (`cur = spare`, then `spare = tmp`).
+        let got_at = match recv_var.and_then(|v| defs_of.get(&v)).map(Vec::as_slice) {
+            Some(defs) => {
+                let mut own = copied.iter().filter(|&&(_, d)| defs.contains(&d));
+                match (own.next(), own.next()) {
+                    (Some(&(_, d)), None) if surely_before(d, taken) => Some(d),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        // Where the copy a rack put at `put` reached the receiver through
+        // was read, when there is one.
+        let copy_read = |c: Spot, put: (usize, usize)| {
+            if !c.exact() {
+                return None;
+            }
+            copied
+                .iter()
+                .find(|&&(from, read)| {
+                    let at = match from {
+                        Origin::Var(u) => Region { root: known.root(u), ..recv.at },
+                        Origin::Bytes(r) if recv.at.off == 0 => r,
+                        Origin::Bytes(_) => return false,
+                    };
+                    c.same(Spot { at, ..recv }) && reaches(put, read)
+                })
+                .map(|&(_, read)| read)
+        };
+        let through_copy = |c: Spot, put: (usize, usize)| copy_read(c, put).is_some();
+        // Does the pop at `taken` surely take a rack pushed under the
+        // receiver's own name after the copy read at `read`? Pushes that
+        // each surely run once outnumber every pop in between, and
+        // nothing else reaches the vector: `mut w = v`, `w.push(x)`,
+        // `w.pop()` takes `x`.
+        let newer_on_top = |read: (usize, usize)| -> bool {
+            if !matches!(step_at(recv, taken), VecStep::Pop) || reaches(taken, taken) || escaped_since(recv, None, got_at) {
+                return false;
+            }
+            let (mut pushes, mut pops) = (0, 0);
+            for (p, step) in between(recv, read, taken) {
+                match step {
+                    VecStep::Read => {}
+                    VecStep::Push if surely_before(p, taken) && !reaches(p, p) && surely_before(read, p) => pushes += 1,
+                    VecStep::Pop if !reaches(p, p) => pops += 1,
+                    _ => return false,
+                }
+            }
+            pushes > pops
+        };
+        // Does the take at `taken` hand out the rack put at `put` into
+        // `c`, whose vector reached the receiver through the copy read at
+        // `read`? The rack's place is followed through the calls on `c` up
+        // to the copy, then through those on the receiver after it:
+        // `v.push(r)`, `v.push(x)`, `mut old = v`, `old.pop()` takes `x`.
+        let copied_taken = |c: Spot, put: (usize, usize), read: (usize, usize)| -> Option<LinkLoss> {
+            let maybe = Some(LinkLoss::ElementFreed);
+            if reaches(read, read) || reaches(taken, taken) || escaped_since(recv, None, got_at) {
+                return maybe;
+            }
+            let steps: Vec<_> = between(recv, read, taken).into_iter().filter(|&(_, s)| !matches!(s, VecStep::Read)).collect();
+            if !steps.iter().all(|&(p, _)| surely_before(read, p) && surely_before(p, taken)) {
+                return maybe;
+            }
+            let (mut end, mut front) = slots_at(c, put, read, Some(read));
+            let mut steps = steps;
+            steps.sort_unstable_by(|a, b| chain_order(&a.0, &b.0));
+            for (p, step) in steps {
+                for pos in std::iter::once(&mut end).chain(front.as_mut()) {
+                    *pos = pos.after(step, &constant);
+                    if *pos == Slot::Out && !kept_out(p, taken) {
+                        *pos = Slot::Lost;
+                    }
+                }
+            }
+            taken_from((end, front), step_at(recv, taken))
+        };
         // How the rack `r` sits in `recv` while the element is taken: at
         // this index or key for sure, or maybe. Through what holds it too:
         // `inner.push(r)` then `outer.push(inner)`, or an element taken
@@ -1288,9 +1471,20 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
             put_in
                 .iter()
-                .filter(|&&(_, c, put, _, _)| c.same(recv) && comes_before(put, taken) && renewed_between(put, taken) != Some(true))
+                .filter(|&&(_, c, put, _, _)| {
+                    (c.same(recv) || through_copy(c, put)) && comes_before(put, taken) && renewed_between(put, taken) != Some(true)
+                })
                 .filter_map(|&(v, c, put, index, put_elem)| {
                     let held = holders.get(&v).or_else(|| holders.get(&came_from(v))).copied()?;
+                    // Which vector a copy holds isn't followed: the rack may be taken.
+                    if !c.same(recv) {
+                        let how = match copy_read(c, put) {
+                            Some(read) if newer_on_top(read) => None,
+                            Some(read) => copied_taken(c, put, read),
+                            None => Some(LinkLoss::ElementFreed),
+                        }?;
+                        return Some(both_sure(held, how));
+                    }
                     let how = match (c.nested, recv.nested) {
                         // Into a container in one element, out of one in
                         // another (`outer[0].push(r)`, `outer[1].pop()`),
@@ -1355,7 +1549,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             .iter()
             .filter_map(|&l| {
                 let rack = known.inserted_into(l)?;
-                if read_at.get(&rack).is_some_and(|&(c, i)| c.exact() && recv.exact() && c.same(recv) && at.is_some_and(|at| same_index(i, at))) {
+                if read_at.get(&rack).is_some_and(|&(c, i)| c.exact() && recv.exact() && c.same(recv) && i.zip(at).is_some_and(|(i, at)| same_index(i, at))) {
                     return Some((l, LinkLoss::RackFreed));
                 }
                 of.and_then(|of| of.get(&rack)).map(|&how| (l, how))
@@ -1863,8 +2057,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         gone
     };
 
-    // The links a statement kills, after it has read its operands.
-    let kills = |stmt: &MirStmt, at: (usize, usize)| -> Vec<(LocalId, LinkLoss)> {
+    // The links the closures a statement runs or hands on kill.
+    let closures_kill = |stmt: &MirStmt, at: (usize, usize)| -> Vec<(LocalId, LinkLoss)> {
         let mut by_closures: Vec<(LocalId, LinkLoss)> = Vec::new();
         for closure in closures_run(stmt) {
             let Some((body, captures)) = frame.closure_fn.get(&closure) else { continue };
@@ -1886,6 +2080,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 None => Vec::new(),
             });
         }
+        by_closures
+    };
+
+    // The links a statement kills, after it has read its operands.
+    let kills = |stmt: &MirStmt, at: (usize, usize)| -> Vec<(LocalId, LinkLoss)> {
+        let by_closures = closures_kill(stmt, at);
         if matches!(stmt.kind, MirStmtKind::ClosureCall { .. }) {
             return by_closures;
         }
@@ -1984,6 +2184,60 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
     };
 
+    // What `mutate x` hands a callee: `x`'s address.
+    let ref_of: HashMap<LocalId, LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(l) } => Some((*dst, *l)),
+            _ => None,
+        })
+        .collect();
+    // A link read out of a holder: `t.0`.
+    let field_of: HashMap<LocalId, LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(h), .. } } if is_link(*dst) && parts.contains_key(h) => {
+                Some((*dst, *h))
+            }
+            _ => None,
+        })
+        .collect();
+
+    // The links the closures a call is handed may kill when run: what they
+    // delete, empty, or free by writing over a variable they captured (a
+    // rack replaced, `rack = Rack.new()`), and the holders built from those
+    // links (#3102).
+    let handed_kills = |at: (usize, usize), stmt: &MirStmt| -> Vec<(LocalId, LinkLoss)> {
+        let handed = closures_run(stmt);
+        if handed.is_empty() {
+            return Vec::new();
+        }
+        let mut killed = closures_kill(stmt, at);
+        for &c in &handed {
+            killed.extend(closure_emptied(at, c));
+        }
+        let captured: HashSet<LocalId> = handed
+            .iter()
+            .filter_map(|c| frame.closure_fn.get(c))
+            .flat_map(|(_, caps)| caps.iter().map(|x| known.root(x.local_id)))
+            .collect();
+        for (d, old) in overwritten.at.get(&at).into_iter().flatten() {
+            if captured.contains(&known.root(*d)) {
+                killed.extend(freed_old(*d, old));
+            }
+        }
+        for (&h, ps) in &parts {
+            if let Some(&(_, how)) = killed.iter().find(|(l, _)| ps.contains(l)) {
+                killed.push((h, how));
+            }
+        }
+        killed
+    };
+
     let run = |bi: usize, state: &mut State, report: &mut dyn FnMut(LocalId, Span, Death, Option<u32>)| {
         let block = &func.blocks[bi];
         for (si, stmt) in block.statements.iter().enumerate() {
@@ -2010,6 +2264,29 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 stmt.kind,
                 MirStmtKind::ClosureDrop { .. } | MirStmtKind::Drop { .. } | MirStmtKind::RcInc { .. } | MirStmtKind::RcDec { .. }
             );
+            // A callee handed a closure may run it while it holds the
+            // other arguments: a link among them whose node the closure
+            // may delete may be read after the delete (#3102).
+            if let MirStmtKind::Call { args, .. } = &stmt.kind {
+                let handed = handed_kills((bi, si), stmt);
+                let how_of = |l: LocalId| handed.iter().find(|(k, _)| *k == l).map(|&(_, how)| how);
+                for a in args.iter().filter_map(uses::operand_local) {
+                    // `mutate a` hands the callee `a`'s address; `t.0` a
+                    // link read out of the holder `t`.
+                    let a = ref_of.get(&a).copied().unwrap_or(a);
+                    let a = field_of.get(&a).copied().unwrap_or(a);
+                    if state.contains_key(&a) {
+                        continue;
+                    }
+                    let Some(how) = how_of(a) else { continue };
+                    // A holder built on the spot has no name; its link does.
+                    let shown = match frame.name_of(a) {
+                        Some(_) => a,
+                        None => parts.get(&a).and_then(|ps| ps.iter().copied().find(|&p| how_of(p).is_some())).unwrap_or(a),
+                    };
+                    report(shown, stmt.span, Death { at: stmt.span, maybe: true, how, through: Some(Through::Handed) }, None);
+                }
+            }
             for l in uses::stmt_uses(stmt) {
                 if let Some(&d) = state.get(&l) {
                     if d.through.is_some() && (copied.is_some() || releases) {
@@ -2224,6 +2501,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     (link_name(link), Some(LinkReader::View { name, path }))
                 }
                 Some(Through::Held(link)) => (link_name(link), Some(LinkReader::Holder { name })),
+                Some(Through::Handed) => (name.clone(), Some(LinkReader::Callee { name })),
             };
             let why = if reader.is_none() { both(l, used, d) } else { None };
             found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, how: d.how, reader, why });

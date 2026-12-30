@@ -155,7 +155,7 @@ fn link_deleted_diagnostic(
 impl ToDiagnostic for crate::check::error::OwnershipError {
     fn to_diagnostic(&self) -> Diagnostic {
         use crate::check::error::OwnershipErrorKind::*;
-        use crate::check::error::{ClosureEscape, EnsureHold};
+        use crate::check::error::{ClosureEscape, EnsureHold, Limiter};
 
         match &self.kind {
             CarriesUncloneable { captured, ty } => Diagnostic::error(format!(
@@ -240,6 +240,9 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     crate::check::LinkReader::Holder { name } => d.with_note(format!(
                         "`{name}` holds a closure that may have captured `{link}`, so calling it may follow `{link}`"
                     )),
+                    crate::check::LinkReader::Callee { name } => d
+                        .with_note(format!("this call is also handed a closure that may delete `{name}`'s node, and it may run that closure and then read `{name}`"))
+                        .with_fix(format!("delete after the call returns, or let the closure reach the node itself instead of also passing `{name}`")),
                     crate::check::LinkReader::View { name, path } => d
                         .with_note(format!("`{name}` views `{path}` where it sits in the node, so reading `{name}` reads that node"))
                         .with_fix(format!("bind a copy that outlives the node: `let {name} = {path}.clone()`")),
@@ -2338,7 +2341,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("`drop(x)` frees the value where it's written and spends the binding — using it afterwards reads freed memory")
             }
 
-            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Return } => {
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Return, .. } => {
                 let shown = if name == "<closure>" { "the returned value".to_string() } else { format!("`{name}`") };
                 Diagnostic::error(format!("{shown} points at `{local}`, which dies when this function returns"))
                     .with_code("E0862")
@@ -2347,7 +2350,15 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a closure or sequence over a borrowed value lives only as long as that value (SL4), and the limit goes wherever the closure goes, inside a tuple or a struct too (SL5)")
             }
 
-            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Caller } => {
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Caller, limiter: Limiter::LentClosure } => {
+                Diagnostic::error(format!("the closure stored in `{name}` outlives `{local}`, which the caller lent only for this call"))
+                    .with_code("E0862")
+                    .with_primary(self.span, format!("`{name}` is the caller's and outlives this call; `{local}` is lent only for the call"))
+                    .with_fix(format!("take `{local}` (`take {local}: ...`) so what's stored can carry it"))
+                    .with_why("a closure passed to a borrowed parameter may point at the caller's variables instead of carrying them; a clone of it points at them too, and a closure that calls it points at it, so neither can outlive the call (CV2, SL5)")
+            }
+
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Caller, limiter: Limiter::Lent } => {
                 Diagnostic::error(format!("the closure stored in `{name}` outlives `{local}`, which it points at"))
                     .with_code("E0862")
                     .with_primary(self.span, format!("`{name}` is the caller's and outlives this call; `{local}` is lent only for the call"))
@@ -2355,7 +2366,32 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a closure kept past the call carries what it captured, but a borrowed parameter isn't this function's to give, so the closure could only point at it (SL4, SL5)")
             }
 
-            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Block } => {
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Caller, limiter: Limiter::Own } => {
+                Diagnostic::error(format!("the closure stored in `{name}` outlives `{local}`, which it points at"))
+                    .with_code("E0862")
+                    .with_primary(self.span, format!("`{name}` is the caller's and outlives this call; `{local}` dies when this function returns"))
+                    .with_fix(format!("store a closure built right there, so it carries `{local}`, or keep `{local}` in the caller"))
+                    .with_why("a closure that stays in its frame points at what it captured instead of carrying it, and a clone of it points there too, so it can't outlive any of them (CV2, MC3)")
+            }
+
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Task, limiter } => {
+                let shown = if name == "<closure>" { "this closure".to_string() } else { format!("`{name}`") };
+                let whose = match limiter {
+                    Limiter::Own => format!("`{local}` dies with this frame"),
+                    Limiter::Lent | Limiter::LentClosure => format!("`{local}` is the caller's, lent only for this call"),
+                };
+                let fix = match limiter {
+                    Limiter::Own => format!("move the closure itself to the task instead of a clone, so it carries `{local}`; or join the task in this block so it borrows"),
+                    Limiter::Lent | Limiter::LentClosure => format!("take `{local}` (`take {local}: ...`) and move it to the task; or join the task in this block so it borrows"),
+                };
+                Diagnostic::error(format!("{shown} goes to another task but points at `{local}`"))
+                    .with_code("E0862")
+                    .with_primary(self.span, format!("the other task may run after `{local}` is gone; {whose}"))
+                    .with_fix(fix)
+                    .with_why("a closure that stays in its frame points at what it captured instead of carrying it, and a clone of it points there too. A task that leaves its block, or a channel, takes it past that frame (CV2, CV3, conc.async/S5)")
+            }
+
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Block, .. } => {
                 let shown = if name == "<closure>" { "this closure".to_string() } else { format!("the closure in `{name}`") };
                 Diagnostic::error(format!("{shown} outlives `{local}`, which it points at"))
                     .with_code("E0862")

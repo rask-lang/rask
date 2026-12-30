@@ -78,9 +78,12 @@ pub struct Lowered {
     /// Each function's symbol as lowering made it, the ones the passes
     /// then dropped included.
     pub names: HashMap<FuncId, String>,
-    /// The module consts' init thunks, in declaration order: a runner
-    /// replacing `main` calls them first.
-    pub const_inits: Vec<FuncId>,
+    /// The function running every module const's init thunk
+    /// (`CONST_INIT_ALL_FN`): a runner replacing `main` calls it first.
+    pub const_init_all: FuncId,
+    /// The consts with an init thunk, by key, in the order they run.
+    /// Comptime runs them one at a time and keeps to it.
+    pub const_order: Vec<String>,
     pub pipeline: rask_mir::PipelineResult,
     /// Every layout's field types as MIR types, for codegen.
     pub field_types: rask_mir::FieldTypes,
@@ -90,22 +93,48 @@ pub struct Lowered {
 
 /// Lower to MIR and run the pass pipeline.
 pub fn lower(input: &BackEnd, entry: &Entry) -> Result<Lowered, Vec<String>> {
-    lower_then(input, entry, false, |ctx, functions| run_passes(input, entry, ctx, functions))
+    lower_then(input, entry, false, |ctx, functions, consts| {
+        // Comptime runs before the ownership verdict, which reports a cycle
+        // as E1037 at the consts themselves. Refusing here instead turned it
+        // into "can't compute this at compile time" at whichever `comptime`
+        // came first, and E1037 never showed.
+        let order = if matches!(entry, Entry::Comptime) { consts.order } else { consts.ordered()? };
+        run_passes(input, entry, ctx, functions, order)
+    })
 }
 
 /// MIR as lowering made it, before any pass: each function's own locals and
 /// statements, nothing inlined or freed yet. The ownership check reads this.
 pub fn lower_unoptimized(input: &BackEnd, entry: &Entry) -> Result<Vec<MirFunction>, Vec<String>> {
-    lower_then(input, entry, false, |_, functions| Ok(functions))
+    lower_then(input, entry, false, |_, functions, consts| {
+        consts.ordered()?;
+        Ok(functions)
+    })
 }
 
-/// Lower every function, then hand the result and the context it was
-/// lowered in to `then`.
+/// The order the module consts' init thunks run in, or the cycle that
+/// leaves them none.
+struct ConstInits {
+    order: Vec<FuncId>,
+    cycle: Option<crate::const_order::ConstCycle>,
+}
+
+impl ConstInits {
+    fn ordered(self) -> Result<Vec<FuncId>, Vec<String>> {
+        match self.cycle {
+            Some(cycle) => Err(vec![cycle.message()]),
+            None => Ok(self.order),
+        }
+    }
+}
+
+/// Lower every function, then hand the result, the context it was lowered
+/// in and the consts' init order to `then`.
 fn lower_then<R>(
     input: &BackEnd,
     entry: &Entry,
     stand_ins: bool,
-    then: impl FnOnce(&rask_mir::lower::MirContext, Vec<MirFunction>) -> Result<R, Vec<String>>,
+    then: impl FnOnce(&rask_mir::lower::MirContext, Vec<MirFunction>, ConstInits) -> Result<R, Vec<String>>,
 ) -> Result<R, Vec<String>> {
     let all_mono_decls = mono_decls(input.mono, input.decls);
     let type_names = input.typed.types.type_name_map();
@@ -139,7 +168,10 @@ fn lower_then<R>(
 
     // A runner that replaces `main` doesn't get the init thunks `main` would
     // have carried, so they're lowered on their own and the runner calls them.
-    if entry.replaces_main() {
+    // A program with no `main` (a file of tests, checked by `rask check`)
+    // gets them the same way, so the ownership check still sees what each
+    // const reads.
+    if entry.replaces_main() || input.mono.entry.is_none() {
         match rask_mir::lower::MirLowerer::lower_const_init_thunks(&all_mono_decls, &ctx) {
             Ok(thunks) => functions.extend(thunks),
             Err(e) => errors.push(format!("MIR lowering const initializers: {}", e)),
@@ -171,7 +203,9 @@ fn lower_then<R>(
     if !errors.is_empty() {
         return Err(errors);
     }
-    then(&ctx, functions)
+    let declared = module_const_keys(input.decls, input.typed);
+    let (order, cycle) = crate::const_order::add_const_init_all(&mut functions, &ctx, &declared, input);
+    then(&ctx, functions, ConstInits { order, cycle })
 }
 
 fn run_passes(
@@ -179,7 +213,10 @@ fn run_passes(
     entry: &Entry,
     ctx: &rask_mir::lower::MirContext,
     mut functions: Vec<MirFunction>,
+    const_init_order: Vec<FuncId>,
 ) -> Result<Lowered, Vec<String>> {
+    let key_of: HashMap<FuncId, String> = ctx.const_init_fns().into_iter().map(|(key, id)| (id, key)).collect();
+    let const_order: Vec<String> = const_init_order.iter().map(|id| key_of[id].clone()).collect();
     // A `@bits` field shares its storage unit; its stores become
     // read-modify-write before anything reasons about them.
     let target = ctx.target();
@@ -208,14 +245,9 @@ fn run_passes(
     let field_types = ctx.field_types();
     let rack_holders = rask_mir::rack_holding_structs(&field_types);
     let copy_layouts = ctx.copy_layouts(&field_types);
-    let const_init_thunks: HashSet<FuncId> = ctx
-        .const_slot_types
-        .borrow()
-        .keys()
-        .map(|name| ctx.const_init_fn(name))
-        .collect();
+    let const_init_all = ctx.const_init_all_fn();
     let entries = entry_fns(input.mono, entry)?;
-    let outside_roots = outside_roots(input.mono, &const_init_thunks, &entries);
+    let outside_roots = outside_roots(input.mono, const_init_all, &const_init_order, &entries);
     // Monomorphization made each instance for a call. Lowering can fuse that
     // call away (`rows.skip(1).min_by_key(f)` becomes an index loop), and an
     // instance nobody names then isn't a root: alive, `Vec_skip`'s loop body
@@ -229,7 +261,7 @@ fn run_passes(
             rack_holders,
             copy_layouts,
             field_types,
-            const_init_thunks,
+            const_init_order,
             vtable_bodies,
             outside_roots,
             made_for_calls,
@@ -278,12 +310,7 @@ fn run_passes(
             .collect());
     }
 
-    let const_inits = module_const_keys(input.decls, input.typed)
-        .iter()
-        .filter(|name| ctx.const_slot_types.borrow().contains_key(*name))
-        .map(|name| ctx.const_init_fn(name))
-        .collect();
-    Ok(Lowered { functions, entries, calls_as_lowered, names, const_inits, pipeline, field_types: ctx.field_types(), const_slots: ctx.const_slot_types.borrow().clone() })
+    Ok(Lowered { functions, entries, calls_as_lowered, names, const_init_all, const_order, pipeline, field_types: ctx.field_types(), const_slots: ctx.const_slot_types.borrow().clone() })
 }
 
 /// What `emit` produced besides the object file.
@@ -354,17 +381,21 @@ fn entry_fns(mono: &MonoProgram, entry: &Entry) -> Result<Vec<FuncId>, Vec<Strin
 
 /// The functions something other than the program's own calls runs: the
 /// entry points monomorphization started from, what the runner replacing
-/// `main` calls, const init thunks, and every function codegen or the
+/// `main` calls, the const init function, and every function codegen or the
 /// runtime reaches through a table rather than a call (vtable slots, map key
 /// and codec functions).
 fn outside_roots(
     mono: &MonoProgram,
-    const_init_thunks: &HashSet<FuncId>,
+    const_init_all: FuncId,
+    const_init_order: &[FuncId],
     entries: &[FuncId],
 ) -> HashSet<FuncId> {
     let mut roots: HashSet<FuncId> = mono.roots.iter().copied().collect();
     roots.extend(entries.iter().copied());
-    roots.extend(const_init_thunks.iter().copied());
+    roots.insert(const_init_all);
+    // Comptime and a `comptime` caller run one const's thunk by name, so each
+    // stays even when inlining folds it into the init-all function.
+    roots.extend(const_init_order.iter().copied());
     roots.extend(mono.vtables.values().flat_map(|vt| vt.slots.iter().filter_map(|s| s.func)));
     roots.extend(mono.map_key_fns.values().flat_map(|k| [k.hash, k.eq]));
     roots.extend(mono.decode_defaults.values().copied());
@@ -502,6 +533,8 @@ pub struct Interp {
     pub c_companions: Vec<String>,
     /// What each module const's slot holds, by const name.
     pub const_slots: HashMap<String, MirType>,
+    /// The consts with an init thunk, by key, in the order they must run.
+    pub const_order: Vec<String>,
 }
 
 /// The program as Cranelift IR, for the interpreter (`rask-miri`), with the
@@ -532,7 +565,7 @@ fn emit_inner(
     sink: Sink,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), Vec<String>> {
-    let Lowered { mut functions, entries, const_inits, pipeline, field_types, const_slots, .. } = lowered;
+    let Lowered { mut functions, entries, const_init_all, const_order, pipeline, field_types, const_slots, .. } = lowered;
     let has_errors = pipeline.diagnostics.iter().any(|d| d.severity == Severity::Error);
     diagnostics.extend(pipeline.diagnostics);
     if has_errors {
@@ -624,15 +657,15 @@ fn emit_inner(
     match entry {
         Entry::Main | Entry::Comptime => {}
         Entry::Tests(tests) => codegen
-            .gen_test_runner(&named(tests), &const_inits)
+            .gen_test_runner(&named(tests), const_init_all)
             .map_err(|e| vec![format!("test runner: {}", e)])?,
         Entry::Benches(benches) => codegen
-            .gen_benchmark_runner(&named(benches), &const_inits)
+            .gen_benchmark_runner(&named(benches), const_init_all)
             .map_err(|e| vec![format!("benchmark runner: {}", e)])?,
         Entry::Claims(claims) => {
             let claims: Vec<_> = claims.iter().zip(&entries).map(|(c, id)| (c, *id)).collect();
             codegen
-                .gen_claim_runner(&claims, &const_inits)
+                .gen_claim_runner(&claims, const_init_all)
                 .map_err(|e| vec![format!("claim runner: {}", e)])?
         }
     }
@@ -656,6 +689,7 @@ fn emit_inner(
                 program: codegen.finish_interp().map_err(fail)?,
                 c_companions: companions.into_iter().map(|(_, src)| src).collect(),
                 const_slots,
+                const_order,
             });
             Ok(())
         }
@@ -924,13 +958,43 @@ fn field_path(layouts: &[rask_layout::StructLayout], layout: usize, off: u32, le
     })
 }
 
+/// E1037 at the first const of `cycle`, with each read along it.
+fn const_cycle_diagnostic(input: &BackEnd, cycle: &crate::const_order::ConstCycle) -> Diagnostic {
+    let span_of = |key: &str| {
+        input.decls.iter().find_map(|d| match &d.kind {
+            DeclKind::Const(c) if rask_mir::lower::const_key(&input.typed.link_symbols, d, c) == key => Some((d.span, c.name.clone())),
+            _ => None,
+        })
+    };
+    let names: Vec<String> = cycle.keys.iter().map(|k| span_of(k).map(|(_, n)| n).unwrap_or_else(|| k.clone())).collect();
+    let mut d = Diagnostic::error(format!(
+        "module consts read each other while they are initialized: {}",
+        names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(" reads "),
+    ))
+    .with_code("E1037");
+    for (i, pair) in cycle.keys.windows(2).enumerate() {
+        if let Some((span, _)) = span_of(&pair[0]) {
+            let msg = format!("`{}` reads `{}`", names[i], names[i + 1]);
+            d = if i == 0 { d.with_primary(span, msg) } else { d.with_secondary(span, msg) };
+        }
+    }
+    d.with_help("break the loop: give one of them a value that reads neither")
+}
+
 /// What the ownership check on MIR finds (v0.8 part B, #2123). A generic
 /// body lowered at several instances reports each mistake once.
 pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> {
-    let (target, fields, functions) =
-        lower_then(input, &Entry::Main, true, |ctx, functions| Ok((ctx.target(), ctx.field_types(), functions)))?;
+    let (target, fields, copy, functions, cycle) =
+        lower_then(input, &Entry::Main, true, |ctx, functions, consts| {
+            let fields = ctx.field_types();
+            let copy = ctx.copy_layouts(&fields);
+            Ok((ctx.target(), fields, copy, functions, consts.cycle))
+        })?;
+    if let Some(cycle) = cycle {
+        return Ok(vec![const_cycle_diagnostic(input, &cycle)]);
+    }
     let modes = rask_mir::check::modes_of(&functions);
-    let program = rask_mir::check::views::Program::of(&functions, target, fields, &modes);
+    let program = rask_mir::check::views::Program::of(&functions, target, fields, copy, &modes);
     let layouts = &input.mono.struct_layouts;
     let findings: Vec<Vec<rask_mir::check::Finding>> = functions
         .iter()
@@ -1298,7 +1362,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::PointedAtGiven { given, freed, holder, at } => (K::PointedAtGiven { given, freed, holder }, at),
                 Finding::PointedAtChanged { changed, holder, in_body, at } => (K::PointedAtChanged { changed, holder, in_body }, at),
-                Finding::OutlivesLimit { value, limit, into, caller, link, carried, at } => {
+                Finding::OutlivesLimit { value, limit, limiter, into, caller, task, link, carried, at } => {
                     let kind = if link {
                         K::LinkOutlivesRack {
                             link: value.unwrap_or_else(|| limit.clone()),
@@ -1314,10 +1378,12 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             name: into.clone().or(value).unwrap_or_else(|| "<closure>".to_string()),
                             points_at: Some(limit),
                             via: match (&into, caller) {
+                                _ if task => rask_mir::check::error::ClosureEscape::Task,
                                 (None, _) => rask_mir::check::error::ClosureEscape::Return,
                                 (Some(_), true) => rask_mir::check::error::ClosureEscape::Caller,
                                 (Some(_), false) => rask_mir::check::error::ClosureEscape::Block,
                             },
+                            limiter,
                         }
                     };
                     (kind, at)

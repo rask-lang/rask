@@ -119,6 +119,10 @@ pub struct Monomorphizer<'a> {
     /// in it as a person reads them, outermost first. Reachability stops
     /// there.
     pub too_deep: Option<Vec<String>>,
+    /// The generic types an encode or decode walk is inside, outermost
+    /// first. `type Gx<T> = Vec<Gx<Vec<T>>>` reaches a bigger `Gx` at every
+    /// level, so the walk is a CT68 chain like any other (`codec_enter`).
+    codec_path: Vec<Type>,
     /// The innermost expression being visited: its span, and the nodes
     /// whose recorded types say what it queues (`Site`).
     site: Option<Site>,
@@ -524,6 +528,7 @@ impl<'a> Monomorphizer<'a> {
             demanded_by: HashMap::new(),
             shown: HashMap::new(),
             too_deep: None,
+            codec_path: Vec::new(),
             site: None,
             entered_at: HashMap::new(),
             unrendered: None,
@@ -1494,46 +1499,12 @@ impl<'a> Monomorphizer<'a> {
                     self.queue_decode_defaults(&Type::Named(id), seen);
                 }
             }
-            Type::Generic { base, args } => {
-                if !seen.insert(ty.clone()) {
+            Type::Generic { .. } => {
+                if !seen.insert(ty.clone()) || !self.codec_enter(ty) {
                     return;
                 }
-                for rask_types::GenericArg::Type(t) in args {
-                    self.queue_decode_defaults(t, seen);
-                }
-                // A program's generic struct or enum: its fields at these
-                // arguments are built too.
-                let Some(def) = typed.types.get(*base) else { return };
-                let params = def.type_params();
-                if params.is_empty() || params.len() != args.len() || typed.types.declared_by_stdlib(*base) {
-                    return;
-                }
-                let arg_tys: Vec<Type> = args.iter().map(|rask_types::GenericArg::Type(t)| t.as_ref().clone()).collect();
-                let subst: HashMap<String, Type> = params.iter().cloned().zip(arg_tys.iter().cloned()).collect();
-                let held: Vec<Type> = match def {
-                    rask_types::TypeDef::Struct { fields, .. } => {
-                        // Each field default at these arguments: the instance's
-                        // own, which the decoder calls for this layout.
-                        let bindings: Vec<TypeBinding> =
-                            params.iter().zip(&arg_tys).map(|(p, t)| TypeBinding::new(p.clone(), t.clone())).collect();
-                        for (field, _) in fields {
-                            let method = rask_ast::decl::field_attrs::decode_default_method(field);
-                            if let Some(method) = self.generated_method(*base, &method) {
-                                if let Some(instance) = self.enqueue(method, bindings.clone()) {
-                                    let key = rask_layout::LayoutKey { id: *base, args: arg_tys.clone() };
-                                    self.decode_defaults.insert((key, field.clone()), instance);
-                                }
-                            }
-                        }
-                        fields.iter().map(|(_, t)| t.clone()).collect()
-                    }
-                    rask_types::TypeDef::Enum { variants, .. } => variants.iter().flat_map(|(_, p)| p.iter().cloned()).collect(),
-                    _ => return,
-                };
-                self.decoded_instances.push((*base, arg_tys));
-                for t in held {
-                    self.queue_decode_defaults(&rask_check::substitute_type(&t, &subst), seen);
-                }
+                self.queue_decode_defaults_generic(ty, seen);
+                self.codec_path.pop();
             }
             Type::UnresolvedGeneric { args, .. } => {
                 for rask_types::GenericArg::Type(t) in args {
@@ -1552,6 +1523,89 @@ impl<'a> Monomorphizer<'a> {
             }
             _ => {}
         }
+    }
+
+    /// `queue_decode_defaults` for a generic type: its arguments, and a
+    /// program's generic struct, enum or newtype at those arguments.
+    fn queue_decode_defaults_generic(&mut self, ty: &Type, seen: &mut HashSet<Type>) {
+        let Some(typed) = self.typed else { return };
+        let Type::Generic { base, args } = ty else { return };
+        for rask_types::GenericArg::Type(t) in args {
+            self.queue_decode_defaults(t, seen);
+        }
+        // A program's generic struct or enum: its fields at these
+        // arguments are built too.
+        let Some(def) = typed.types.get(*base) else { return };
+        let params = def.type_params();
+        if params.is_empty() || params.len() != args.len() || typed.types.declared_by_stdlib(*base) {
+            return;
+        }
+        let arg_tys: Vec<Type> = args.iter().map(|rask_types::GenericArg::Type(t)| t.as_ref().clone()).collect();
+        let subst: HashMap<String, Type> = params.iter().cloned().zip(arg_tys.iter().cloned()).collect();
+        let held: Vec<Type> = match def {
+            rask_types::TypeDef::Struct { fields, .. } => {
+                // Each field default at these arguments: the instance's
+                // own, which the decoder calls for this layout.
+                let bindings: Vec<TypeBinding> =
+                    params.iter().zip(&arg_tys).map(|(p, t)| TypeBinding::new(p.clone(), t.clone())).collect();
+                for (field, _) in fields {
+                    let method = rask_ast::decl::field_attrs::decode_default_method(field);
+                    if let Some(method) = self.generated_method(*base, &method) {
+                        if let Some(instance) = self.enqueue(method, bindings.clone()) {
+                            let key = rask_layout::LayoutKey { id: *base, args: arg_tys.clone() };
+                            self.decode_defaults.insert((key, field.clone()), instance);
+                        }
+                    }
+                }
+                fields.iter().map(|(_, t)| t.clone()).collect()
+            }
+            rask_types::TypeDef::Enum { variants, .. } => variants.iter().flat_map(|(_, p)| p.iter().cloned()).collect(),
+            // A newtype has no layout of its own: what it wraps, at
+            // these arguments, is what gets built.
+            rask_types::TypeDef::NominalAlias { .. } => {
+                if let Some(wraps) = typed.types.newtype_wraps(ty) {
+                    self.queue_decode_defaults(&wraps, seen);
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.decoded_instances.push((*base, arg_tys));
+        for t in held {
+            self.queue_decode_defaults(&rask_check::substitute_type(&t, &subst), seen);
+        }
+    }
+
+    /// Step an encode or decode walk into generic type `ty`. False, with the
+    /// chain recorded, once one of the program's generic types is on the
+    /// path more than `INSTANTIATION_LIMIT` times (CT68).
+    ///
+    /// Only the program's own generics count. A chain of different types,
+    /// `S0` holding `Vec<S1>` holding `Vec<S2>` and so on, is finite however
+    /// long it is, and counting every `Vec` on the way refused it. A stdlib
+    /// generic can't grow by itself: growth comes back through a program
+    /// type, `Gx` inside `Gx` inside `Gx`.
+    fn codec_enter(&mut self, ty: &Type) -> bool {
+        if self.too_deep.is_some() {
+            return false;
+        }
+        let Some(typed) = self.typed else { return false };
+        self.codec_path.push(ty.clone());
+        let base = match ty {
+            Type::Generic { base, .. } if !typed.types.declared_by_stdlib(*base) => *base,
+            _ => return true,
+        };
+        let copies = self
+            .codec_path
+            .iter()
+            .filter(|t| matches!(t, Type::Generic { base: b, .. } if *b == base))
+            .count();
+        if copies <= INSTANTIATION_LIMIT {
+            return true;
+        }
+        self.too_deep = Some(self.codec_path.iter().map(|t| typed.types.display_type_names(t).to_string()).collect());
+        self.codec_path.clear();
+        false
     }
 
     /// A `json.encode` of `value` writes every type with its own `encode` that
@@ -1630,7 +1684,7 @@ impl<'a> Monomorphizer<'a> {
             }
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
                 // `type Tree<T> = Vec<Tree<T>>` holds itself.
-                if !seen.insert(ty.clone()) {
+                if !seen.insert(ty.clone()) || !self.codec_enter(ty) {
                     return;
                 }
                 for arg in args {
@@ -1641,6 +1695,7 @@ impl<'a> Monomorphizer<'a> {
                 if let Some(wraps) = typed.types.newtype_wraps(ty) {
                     self.queue_custom_encodes(&wraps, seen);
                 }
+                self.codec_path.pop();
             }
             Type::Result { ok, .. } => self.queue_custom_encodes(ok, seen),
             Type::Array { elem, .. } => self.queue_custom_encodes(elem, seen),

@@ -269,6 +269,9 @@ pub enum LinkReader {
     /// field or vector element it was stored in, or what a call the link
     /// went into handed back.
     Holder { name: String },
+    /// A call handed the link together with a closure that may delete its
+    /// node: the callee may run the closure, then read the link.
+    Callee { name: String },
 }
 
 /// Why a delete that named one link revoked another, when it can be said.
@@ -436,12 +439,16 @@ pub enum Finding {
     /// `into` a variable that lives longer. The value is a closure or
     /// sequence pointing at it, or a link (`link`) into it as a rack;
     /// `carried`: the value holds links rather than being one.
-    /// `caller`: `into` is a `mutate` parameter.
+    /// `caller`: `into` is a `mutate` parameter. `task`: the value goes to
+    /// another task, carried by one that leaves its block or sent on a
+    /// channel.
     OutlivesLimit {
         value: Option<String>,
         limit: String,
+        limiter: error::Limiter,
         into: Option<String>,
         caller: bool,
+        task: bool,
         link: bool,
         carried: bool,
         at: Span,
@@ -1336,6 +1343,13 @@ impl Frame<'_> {
     /// number or a string can't, so reading one out of a resource hands
     /// nothing on.
     fn can_hold_linear(&self, l: LocalId) -> bool {
+        // A `@handle` resource lowers to a bare `ptr`, so its MIR type
+        // alone says nothing: the variable being linear, or lowering
+        // marking the temp as holding one or taking a value, does.
+        let marked = self.func.handle_temps.contains(&l) || self.func.taking_temps.contains(&l);
+        if self.func.linear_locals.contains_key(&l) || marked {
+            return true;
+        }
         self.func.locals.get(l).is_some_and(|x| {
             !matches!(
                 x.ty,
@@ -1813,9 +1827,13 @@ impl Frame<'_> {
                 let only = reads.next()?;
                 reads.next().is_none().then_some(only).and_then(read)
             })?;
+            // A part with no variants of its own (`s.c` of a struct owed
+            // field by field) has none to read here: `proves_part_empty`
+            // looks the field up instead.
+            const NONE: &Vec<(u64, bool)> = &Vec::new();
             match self.linear(l) {
                 Some(v) => Some((v, &self.func.linear_locals.get(&v)?.variants)),
-                None => Some((*self.part_of.get(&l)?, self.func.part_variants.get(&l)?)),
+                None => Some((*self.part_of.get(&l)?, self.func.part_variants.get(&l).unwrap_or(NONE))),
             }
         };
         // The tags the edge allows, as (tested variable, allowed?).

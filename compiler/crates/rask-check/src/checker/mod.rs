@@ -257,6 +257,9 @@ pub struct TypeChecker {
     /// MN2: where each method name on a type was first defined by a block in
     /// this program, so a second block defining it is reported as a duplicate.
     pub(super) declared_methods: HashMap<(rask_types::TypeId, String), (rask_ast::Span, Option<String>)>,
+    /// The `declared_methods` the compiler wrote for a `@binary` struct
+    /// (type.binary/G1–G3), so writing one again says that, not "two blocks".
+    pub(super) binary_methods: std::collections::HashSet<(rask_types::TypeId, String)>,
     pub(super) reported_ambiguous_conformances:
         std::collections::HashSet<(rask_types::TypeId, String, String)>,
     /// Current function's return type (for checking return statements).
@@ -331,8 +334,11 @@ pub struct TypeChecker {
     /// `current_type_param_bounds` from this before layering the method's own
     /// bounds on top (#838).
     pub(super) current_impl_type_param_bounds: HashMap<String, Vec<TypeExpr>>,
-    /// The current function's `comptime` parameters (`N` in `<comptime N: usize>`).
-    pub(super) current_comptime_params: Vec<String>,
+    /// The lengths in scope in the function body being checked: its own
+    /// `comptime` parameters (`N` in `<comptime N: usize>`) and its type's.
+    /// `None` outside a body, where a bare parameter name could be either a
+    /// type or a length.
+    pub(super) current_comptime_params: Option<Vec<String>>,
     /// Derived bodies written and not yet checked (`derive.rs`), with the
     /// type whose methods they are.
     pub(super) pending_derived: Vec<(Decl, Option<rask_types::TypeId>)>,
@@ -357,6 +363,11 @@ pub struct TypeChecker {
     /// While auto-derive runs: which types will derive which methods, decided
     /// up front so a type can lean on its own (`derivable_methods`).
     pub(super) derive_assumed: std::collections::HashSet<(rask_types::TypeId, &'static str)>,
+    /// The newtypes `type_has_method_in` is answering for, with the method.
+    /// `type Tree = Vec<Tree>` has `clone` when `Vec<Tree>` does, which asks
+    /// `Tree` again; asked a second time, the answer is yes, the same as a
+    /// recursive struct is assumed to derive (#3119).
+    pub(super) newtypes_asked: std::cell::RefCell<Vec<(rask_types::TypeId, String)>>,
     /// The `eq`/`hash` pairs written for wrapper types, and their symbols.
     pub(super) wrapper_fns: Vec<derive::WrapperFns>,
     pub(super) wrapper_symbols: HashMap<String, rask_resolve::SymbolId>,
@@ -824,12 +835,13 @@ pub struct TypeChecker {
     /// Method calls whose receiver was still an inference variable when solving
     /// finished — retried after literal defaults land (`retry_deferred_methods`).
     pub(super) deferred_methods: Vec<TypeConstraint>,
-    /// The type parameters and bounds in scope where a put-off method call
-    /// was written, keyed by the call. A retry can run after the checker has
-    /// left that function, and then `T` would mean nothing: `inner(xs) + x`
-    /// in a `T: Numeric` generic, where `inner`'s result is only known once
-    /// its copy is checked, came back "no method `add` on `T`" (#2587).
-    pub(super) deferred_method_scopes: HashMap<NodeId, std::rc::Rc<resolve::GenericScope>>,
+    /// The type parameters and bounds in scope where a put-off method call or
+    /// `for` source was written, keyed by its node. A retry can run after the
+    /// checker has left that function, and then `T` would mean nothing:
+    /// `inner(xs) + x` in a `T: Numeric` generic came back "no method `add` on
+    /// `T`" (#2587), and `for x in f(item)` with `f` a closure parameter
+    /// slipped past "`T` can't be iterated" (#3002).
+    pub(super) deferred_scopes: HashMap<NodeId, std::rc::Rc<resolve::GenericScope>>,
     /// Field accesses and `for` items whose receiver or source was still open
     /// when the leftovers pass ran — a closure parameter, or the result of a
     /// call that itself deferred, which settle later.
@@ -951,6 +963,7 @@ impl TypeChecker {
             conformance_disambiguation: HashMap::new(),
             conformance_interfaces: HashMap::new(),
             declared_methods: HashMap::new(),
+            binary_methods: std::collections::HashSet::new(),
             reported_ambiguous_conformances: std::collections::HashSet::new(),
             types,
             ctx: InferenceContext::new(),
@@ -980,7 +993,7 @@ impl TypeChecker {
             current_self_type: None,
             current_type_param_bounds: HashMap::new(),
             current_impl_type_param_bounds: HashMap::new(),
-            current_comptime_params: Vec::new(),
+            current_comptime_params: None,
             pending_derived: Vec::new(),
             in_derived_body: false,
             derive_span: rask_ast::Span::new(0, 0),
@@ -988,6 +1001,7 @@ impl TypeChecker {
             derived_decls: Vec::new(),
             derived_written: std::collections::HashSet::new(),
             derive_assumed: std::collections::HashSet::new(),
+            newtypes_asked: std::cell::RefCell::new(Vec::new()),
             wrapper_fns: Vec::new(),
             wrapper_symbols: HashMap::new(),
             generic_wrapper_clones: Vec::new(),
@@ -1107,7 +1121,7 @@ impl TypeChecker {
             pending_comptime_field_names: Vec::new(),
             type_param_static_calls: std::collections::HashSet::new(),
             deferred_methods: Vec::new(),
-            deferred_method_scopes: HashMap::new(),
+            deferred_scopes: HashMap::new(),
             deferred_shapes: Vec::new(),
             pending_index: Vec::new(),
             pending_lane_index: Vec::new(),
@@ -1384,6 +1398,7 @@ impl TypeChecker {
         // A method call that deferred on an unsuffixed literal receiver can be
         // resolved now that the literal has a type.
         self.retry_deferred_methods();
+        self.file_open_method_returns();
 
         // #314: verify generic type args satisfy their declared bounds. After
         // literal defaults, so `Holder { item: 5 }` is checked as the `i64` it

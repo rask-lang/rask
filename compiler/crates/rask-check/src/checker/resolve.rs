@@ -533,7 +533,16 @@ impl TypeChecker {
             if subst.contains_key(name.as_str()) {
                 continue;
             }
-            let bound = written.next().unwrap_or_else(|| self.ctx.fresh_var());
+            let bound = match written.next() {
+                Some(arg) => match self.method_arg_kind(method_sig, name, &arg, span) {
+                    Some(err) => {
+                        self.errors.push(err);
+                        Type::Error
+                    }
+                    None => arg,
+                },
+                None => self.ctx.fresh_var(),
+            };
             subst.insert(name.as_str(), bound);
         }
         self.note_method_type_args(call_node, method_sig, span, &subst);
@@ -580,9 +589,17 @@ impl TypeChecker {
             }
         }
 
-        let ret_ty = self.project_method_type(method_sig, &method_sig.ret, &subst, span);
-        let ret_substituted = Self::substitute_type_params(&ret_ty, &subst);
-        let ret_substituted = self.freshen_free_type_params(&ret_substituted, &mut method_params);
+        // A return the checker infers sits behind a variable, and
+        // substitution matches names: applied first, as for a free function.
+        // Still open, the call waits for the body to settle it (#3027).
+        let declared_ret = self.ctx.apply(&method_sig.ret);
+        let ret_substituted = if matches!(declared_ret, Type::Var(_)) && !subst.is_empty() {
+            self.open_generic_return(declared_ret, &subst, span)
+        } else {
+            let ret_ty = self.project_method_type(method_sig, &declared_ret, &subst, span);
+            let ret_substituted = Self::substitute_type_params(&ret_ty, &subst);
+            self.freshen_free_type_params(&ret_substituted, &mut method_params)
+        };
         if self.settle_call_value(&ret_substituted, ret, call_node, span)? {
             progress = true;
         }
@@ -614,6 +631,27 @@ impl TypeChecker {
             }
         }
         self.unify(actual, ret, span)
+    }
+
+    /// A number written for a method's type parameter, `p.mk<4>()`, or a
+    /// type for its `comptime` length, `p.len<i64>()`. Bound as written,
+    /// lowering met a length where a value's type goes, or a type with no
+    /// length, and crashed (#3021).
+    fn method_arg_kind(&self, method_sig: &MethodSig, param: &str, arg: &Type, span: Span) -> Option<TypeError> {
+        let is_length = match arg {
+            Type::Len(_) => true,
+            Type::UnresolvedNamed(n) => self.is_length_param(n),
+            Type::Var(_) | Type::Error => return None,
+            _ => false,
+        };
+        let wants_length = method_sig.lengths.iter().any(|l| l == param);
+        (is_length != wants_length).then(|| TypeError::TypeArgKind {
+            name: method_sig.name.clone(),
+            param: param.to_string(),
+            wants_length,
+            found: self.fmt_ty(arg),
+            span,
+        })
     }
 
     fn note_method_type_args(
@@ -929,18 +967,24 @@ impl TypeChecker {
     }
 
     /// Put a method call off until its receiver settles, remembering the
-    /// generic scope it was written in (`deferred_method_scopes`).
+    /// generic scope it was written in.
     pub(super) fn defer_method(&mut self, constraint: TypeConstraint) {
         if let TypeConstraint::HasMethod { call_node: Some(node), .. } = &constraint {
-            if !self.types.type_param_scope.is_empty() && !self.deferred_method_scopes.contains_key(node) {
-                let scope = GenericScope {
-                    params: self.types.type_param_scope.clone(),
-                    bounds: self.current_type_param_bounds.clone(),
-                };
-                self.deferred_method_scopes.insert(*node, std::rc::Rc::new(scope));
-            }
+            self.remember_scope(*node);
         }
         self.deferred_methods.push(constraint);
+    }
+
+    /// Record the generic scope `node` was written in, for a retry that runs
+    /// after the checker has left it (`deferred_scopes`).
+    pub(super) fn remember_scope(&mut self, node: NodeId) {
+        if !self.types.type_param_scope.is_empty() && !self.deferred_scopes.contains_key(&node) {
+            let scope = GenericScope {
+                params: self.types.type_param_scope.clone(),
+                bounds: self.current_type_param_bounds.clone(),
+            };
+            self.deferred_scopes.insert(node, std::rc::Rc::new(scope));
+        }
     }
 
     /// Resolve a method call in the generic scope it was written in: a
@@ -959,8 +1003,8 @@ impl TypeChecker {
 
     /// Run `f` with the type parameters and bounds in scope where the call
     /// was written, if it was put off and the checker has left that scope.
-    fn in_written_scope<R>(&mut self, call_node: Option<NodeId>, f: impl FnOnce(&mut Self) -> R) -> R {
-        let Some(scope) = call_node.and_then(|n| self.deferred_method_scopes.get(&n)).cloned() else {
+    pub(super) fn in_written_scope<R>(&mut self, call_node: Option<NodeId>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(scope) = call_node.and_then(|n| self.deferred_scopes.get(&n)).cloned() else {
             return f(self);
         };
         let params = std::mem::replace(&mut self.types.type_param_scope, scope.params.clone());

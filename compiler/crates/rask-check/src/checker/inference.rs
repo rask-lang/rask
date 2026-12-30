@@ -48,6 +48,19 @@ pub enum TypeConstraint {
         call: NodeId,
         span: Span,
     },
+    /// A call to a generic function whose return type the checker infers,
+    /// made before that return settled. `ret` is the callee's own return
+    /// type, still spelled with its parameters' names once it settles;
+    /// `args` are this call's type arguments and `result` the call's type.
+    /// Once `ret` is more than a variable, `result` is `ret` with `args`
+    /// filled in. Substituting the open variable at the call matched no name,
+    /// so the caller got the callee's bare `T` (#2876).
+    GenericReturn {
+        ret: Type,
+        args: Vec<(String, Type)>,
+        result: Type,
+        span: Span,
+    },
     /// Type must have a method with given signature.
     HasMethod {
         ty: Type,

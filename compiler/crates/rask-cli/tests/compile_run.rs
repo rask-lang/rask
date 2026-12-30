@@ -957,6 +957,17 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// A name bound inside `unsafe p.q? as q` ends with the `unsafe`, so the
+/// branch's `q` is the parameter: one unused-binding error, no mismatch
+/// (#2932).
+#[test]
+fn an_unsafe_binding_ends_with_the_unsafe() {
+    let (failed, out) = compile_error_output("unsafe_binding_ends_with_block.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[").count(), 1, "{out}");
+    assert!(out.contains("error[E0220]"), "{out}");
+}
+
 /// A refused hand-on of a borrowed part is one error: the value went on,
 /// wrongly, so the leak checks don't also ask for the drop (#2542).
 #[test]
@@ -2116,6 +2127,7 @@ fn error_decode_malformed() {
         "`decode` is written with `self`",
         "`decode` takes 2 parameters, it needs one",
         "the parameter is `mutate` or `take`",
+        "write the parameter plain, `func decode(raw: i64)",
         "`decode` returns `NoReject`, it needs to return `NoReject or SomeError`",
         "`Opaque` can't be decoded, so nothing can read it from the input",
         "`Boxed<T>` is generic",
@@ -3511,6 +3523,25 @@ fn polymorphic_recursion_stops_at_the_depth_limit() {
 // `Vec<Grow<(i64, i64)>>`, whose `eq` needs a bigger `Grow` again. The type
 // doubles each level, so building copies hung `rask check` before the
 // size limit caught it (#2471 review).
+// The same limit for json: encoding a `Gx<i64>` encodes a `Gx<Vec<i64>>`,
+// and decoding a `Nest<i64>` decodes a `Nest<Vec<i64>>`, each a bigger type
+// again. Building their encoders and decoders overflowed the compiler's
+// stack (#3121).
+#[test]
+fn json_on_a_growing_type_stops_at_the_limit() {
+    for (file, chain) in [
+        ("json_type_grows.rk", "`Gx<i64>` needs `Vec<Gx<Vec<i64>>>`"),
+        ("json_decode_type_grows.rk", "`Nest<i64>` needs `Vec<Nest<Vec<i64>>>`"),
+    ] {
+        for backend in ["--native", "--interp"] {
+            let (_stdout, stderr, code) = run_capture(backend, file);
+            assert_ne!(code, 0, "{file} {backend}: {stderr}");
+            assert!(stderr.contains("E0927"), "{file} {backend}: {stderr}");
+            assert!(stderr.contains(chain), "{file} {backend}: {stderr}");
+        }
+    }
+}
+
 #[test]
 fn derived_eq_on_a_growing_type_stops_at_the_limit() {
     for backend in ["--native", "--interp"] {
@@ -5891,9 +5922,9 @@ fn a_task_bound_closure_is_refused_at_spawn() {
     for (file, line) in [
         ("spawn_generic_closure_empty_vec.rk", 25),
         ("spawn_generic_closure_none_link.rk", 31),
-        ("spawn_generic_method_closure.rk", 34),
+        ("spawn_generic_method_closure.rk", 36),
         ("spawn_generic_tuple_header_closure.rk", 36),
-        ("spawn_generic_nested_header_closure.rk", 34),
+        ("spawn_generic_nested_header_closure.rk", 35),
         ("spawn_generic_fn_value_apply.rk", 31),
     ] {
         for mode in ["--interp", "--native"] {

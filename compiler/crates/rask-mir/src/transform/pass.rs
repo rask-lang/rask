@@ -37,10 +37,9 @@ pub struct PassContext {
     /// What each struct and variant field is, so a pass can ask whether a
     /// value owns anything (`frees::owns`).
     pub field_types: crate::FieldTypes,
-    /// The init thunk of every module-level const that has a slot, by the
-    /// function's name. Lowering made them from the const declarations, so
-    /// it says which they are; `const_free` reads them.
-    pub const_init_thunks: HashSet<crate::FuncId>,
+    /// Every module const's init thunk, in the order they run;
+    /// `const_free` frees in reverse.
+    pub const_init_order: Vec<crate::FuncId>,
     /// What each vtable slot calls, from monomorphization's vtables.
     pub vtable_bodies: crate::vtable_layout::VtableBodies,
     /// Functions run from outside the program's own calls: the entry, test
@@ -213,7 +212,7 @@ impl MirPass for ConstFreePass {
     fn name(&self) -> &str { "const_free" }
     fn run(&self, fns: &mut Vec<MirFunction>, ctx: &mut PassContext) {
         let id = ctx.fresh_func();
-        crate::add_const_free(fns, &ctx.const_init_thunks, id);
+        crate::add_const_free(fns, &ctx.const_init_order, id);
     }
 }
 

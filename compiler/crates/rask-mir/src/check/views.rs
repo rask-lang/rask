@@ -377,10 +377,12 @@ pub struct Program {
     /// Per sequence loop body, the captures the enclosing frame can't take
     /// apart (`Frame::seq_kept`).
     pub seq_kept: HashMap<FuncId, HashMap<u32, KeptWhole>>,
+    /// Which types copy: handing on a value of one leaves the original.
+    pub copy: crate::CopyLayouts,
 }
 
 impl Program {
-    pub fn of(fns: &[MirFunction], target: Target, fields: crate::FieldTypes, modes: &Modes) -> Self {
+    pub fn of(fns: &[MirFunction], target: Target, fields: crate::FieldTypes, copy: crate::CopyLayouts, modes: &Modes) -> Self {
         let bodies: HashSet<FuncId> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| f.id).collect();
         let edges = Edges::new(fields);
         let mut frames: Vec<Frame> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| Frame::new(f, target)).collect();
@@ -471,6 +473,7 @@ impl Program {
         let call_flows = dead_links::call_flows_of(&frames);
         let (fresh_closures, opaque_fn_use) = tasks::fresh_and_opaque(fns);
         let mut program = Program {
+            copy,
             seq_uses: HashMap::new(),
             seq_kept,
             call_flows,
@@ -595,7 +598,16 @@ struct Frame<'a> {
     view_copy: HashMap<LocalId, LocalId>,
     /// A local assigned once, from another local or a clone of one
     /// (`let g = f.clone()`).
+    /// Also one assigned once from a variable given several values, when
+    /// one plain copy is surely what that variable holds there: after
+    /// `mut w = v`, `mut t = w`, `w = Vec.new()`, `t` is a copy of `v`
+    /// (#2948).
     copied_from: HashMap<LocalId, LocalId>,
+    /// For such a copy, where the variable it was followed back to was
+    /// read (`w = v` above): what that variable is given after doesn't
+    /// reach the copy.
+    pub(super) copy_read: HashMap<LocalId, (usize, usize)>,
+    pub(super) copied_through: HashMap<LocalId, LocalId>,
     /// A temporary assigned once from a variable's own slot (`_t = *v`,
     /// `v` a variable a closure borrows), mapped to that variable.
     slot_read: HashMap<LocalId, LocalId>,
@@ -659,7 +671,7 @@ impl<'a> Frame<'a> {
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), fn_choices: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), view_ptr: HashMap::new(), view_copy: HashMap::new(), copied_from: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new(), in_place_read: HashMap::new(), seq_kept: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), fn_choices: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), view_ptr: HashMap::new(), view_copy: HashMap::new(), copied_from: HashMap::new(), copy_read: HashMap::new(), copied_through: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new(), in_place_read: HashMap::new(), seq_kept: HashMap::new() };
         // Locals read out of a struct field, as opposed to an element.
         let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -945,12 +957,28 @@ impl<'a> Frame<'a> {
             }
             // A name given a function value twice (`mut pick = both`, then
             // `pick = in_turn`) runs whichever it holds: neither is known.
-            for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            let sources = CopySources::new(func);
+            for (at, stmt) in func.blocks.iter().enumerate().flat_map(|(bi, b)| b.statements.iter().enumerate().map(move |(si, s)| ((bi, si), s))) {
                 if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } = &stmt.kind {
                     if !once(*dst) {
                         continue;
                     }
+                    let (mut from, mut read) = (*s, None);
+                    for _ in 0..8 {
+                        if once(from) {
+                            break;
+                        }
+                        // Only into another variable: a vector built for
+                        // this one (`v = Vec.new()` through a temporary)
+                        // goes by the variable's name.
+                        let Some((u, d)) = sources.copied_into(from, read.unwrap_or(at)).filter(|&(u, _)| named(u)) else { break };
+                        (from, read) = (u, Some(d));
+                    }
                     frame.copied_from.insert(*dst, *s);
+                    if let Some(d) = read {
+                        frame.copied_through.insert(*dst, from);
+                        frame.copy_read.insert(*dst, d);
+                    }
                     if let Some(c) = frame.closure_fn.get(s).copied() {
                         frame.closure_fn.insert(*dst, c);
                         if let Some(more) = frame.other_views.get(s).cloned() {
@@ -2546,9 +2574,17 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
     }
     for rvalue in defs {
         match rvalue {
-            MirRValue::Field { .. } => {
-                if let (Some(part), Some(p)) = (part, frame.place_of_rvalue(rvalue, false)) {
-                    out.push((part, region_of(p), p.through()));
+            MirRValue::Field { base: MirOperand::Local(b), field_index, byte_offset, access } => {
+                let Some(part) = part else { continue };
+                // `(o ?? p ?? fresh()).tags`: the payload is read out of a
+                // temporary that joins `o` and `p` whole, so the field is
+                // that field of each of them, not of the temporary.
+                let sources = join_sources(frame, *b, &mut HashSet::new()).unwrap_or_else(|| vec![*b]);
+                for src in sources {
+                    let field = MirRValue::Field { base: MirOperand::Local(src), field_index: *field_index, byte_offset: *byte_offset, access: access.clone() };
+                    if let Some(p) = frame.place_of_rvalue(&field, false) {
+                        out.push((part, region_of(p), p.through()));
+                    }
                 }
             }
             MirRValue::Use(MirOperand::Local(s)) => {
@@ -2569,6 +2605,37 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
             _ => {}
         }
     }
+}
+
+/// The values a temporary joins whole, when every path assigns it one
+/// (`_18 = o` or `_18 = p` for `o ?? p`), through joins of joins. `None`
+/// for anything else.
+fn join_sources(frame: &Frame, l: LocalId, seen: &mut HashSet<LocalId>) -> Option<Vec<LocalId>> {
+    let func = frame.func;
+    if !seen.insert(l) || !func.locals.iter().any(|x| x.id == l && x.name.is_none()) {
+        return None;
+    }
+    let defs: Vec<&MirRValue> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue } if *dst == l => Some(rvalue),
+            _ => None,
+        })
+        .collect();
+    if defs.len() < 2 {
+        return None;
+    }
+    let mut out = Vec::new();
+    for d in defs {
+        let MirRValue::Use(MirOperand::Local(s)) = d else { return None };
+        match join_sources(frame, *s, seen) {
+            Some(more) => out.extend(more),
+            None => out.push(*s),
+        }
+    }
+    Some(out)
 }
 
 /// Parts moved out of a value and then read, or the value used whole,
@@ -2701,7 +2768,12 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
             // a value this frame owns, handed on.
             for (l, into) in handed_on(frame, stmt, modes) {
                 // A part that copies (`let l = t.at!`, a link) leaves the
-                // original where it was, so `handed_parts` skips it.
+                // original where it was, so `handed_parts` skips it. So does
+                // a copied field of a part (`newest_seq = found.seq`), which
+                // `handed_parts` narrows to without asking its type (#3030).
+                if func.local_ty(l).is_some_and(|ty| program.copy.is_copy(ty)) {
+                    continue;
+                }
                 for (part, region, through) in handed_parts(frame, l) {
                     if region.root != part.root || !owns_parts(frame, region.root) || through {
                         continue;
@@ -3758,5 +3830,105 @@ fn run_block(
     }
     for l in uses::terminator_uses(&block.terminator) {
         read(l, block.terminator.span, state, report);
+    }
+}
+
+/// Where a variable given several values got the one it holds at a
+/// statement, when that is surely one plain copy (`w = v`) (#2948).
+struct CopySources<'a> {
+    func: &'a MirFunction,
+    defs: HashMap<LocalId, Vec<(usize, usize)>>,
+    after_entry: Vec<HashSet<crate::BlockId>>,
+    dom: crate::analysis::dominators::DominatorTree,
+    /// Variables whose address is taken or that a closure captures: they
+    /// can be written without a definition.
+    reached: HashSet<LocalId>,
+}
+
+impl<'a> CopySources<'a> {
+    fn new(func: &'a MirFunction) -> Self {
+        let mut defs: HashMap<LocalId, Vec<(usize, usize)>> = HashMap::new();
+        let mut reached = HashSet::new();
+        for (bi, b) in func.blocks.iter().enumerate() {
+            for (si, s) in b.statements.iter().enumerate() {
+                if let Some(l) = uses::stmt_def(s) {
+                    defs.entry(l).or_default().push((bi, si));
+                }
+                match &s.kind {
+                    MirStmtKind::Assign { rvalue: MirRValue::Ref(l), .. } => {
+                        reached.insert(*l);
+                    }
+                    MirStmtKind::ClosureCreate { captures, .. } => reached.extend(captures.iter().map(|c| c.local_id)),
+                    _ => {}
+                }
+            }
+        }
+        let after_entry = func
+            .blocks
+            .iter()
+            .map(|b| cfg::successors(&b.terminator).into_iter().flat_map(|s| cfg::reachable_from(func, s)).collect())
+            .collect();
+        CopySources { func, defs, after_entry, dom: crate::analysis::dominators::DominatorTree::build(func), reached }
+    }
+
+    /// May the statement at `a` run before the one at `b`, on some path?
+    fn reaches(&self, a: (usize, usize), b: (usize, usize)) -> bool {
+        (a.0 == b.0 && a.1 < b.1) || self.after_entry[a.0].contains(&self.func.blocks[b.0].id)
+    }
+
+    /// Does the statement at `a` run exactly once on every path to `b`?
+    fn surely_before(&self, a: (usize, usize), b: (usize, usize)) -> bool {
+        (a.0 == b.0 && a.1 < b.1)
+            || a.0 != b.0
+                && !self.reaches(a, a)
+                && !self.reaches(b, a)
+                && self.dom.dominates(self.func.blocks[a.0].id, self.func.blocks[b.0].id)
+    }
+
+    /// The variable `l` was copied from, and where, when that copy is
+    /// surely the value `l` holds at `at`: no other write to `l` may reach
+    /// `at` after it, and nothing but a look (`w.len()`) touches `l` in
+    /// between. A use in between (`w.push(x)`, `reset(mutate w)`) would act
+    /// on the vector under `l`'s name, which isn't followed as the source's.
+    fn copied_into(&self, l: LocalId, at: (usize, usize)) -> Option<(LocalId, (usize, usize))> {
+        if self.reached.contains(&l) {
+            return None;
+        }
+        let defs = self.defs.get(&l)?;
+        let mut live = defs
+            .iter()
+            .copied()
+            .filter(|&d| self.reaches(d, at) && !defs.iter().any(|&e| e != d && self.reaches(d, e) && self.surely_before(e, at)));
+        let d = live.next()?;
+        if live.next().is_some() || !self.surely_before(d, at) {
+            return None;
+        }
+        let MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(u)), .. } = &self.func.blocks[d.0].statements[d.1].kind else {
+            return None;
+        };
+        let touched = self.func.blocks.iter().enumerate().any(|(bi, b)| {
+            b.statements.iter().enumerate().any(|(si, s)| {
+                let p = (bi, si);
+                p != d && p != at && self.reaches(d, p) && self.reaches(p, at) && uses::stmt_uses(s).contains(&l) && !Self::only_looks(s, l)
+            })
+        }) || self.func.blocks.iter().enumerate().any(|(bi, b)| {
+            let mut hit = false;
+            uses::visit_terminator_operands(&b.terminator, &mut |op| hit |= uses::operand_local(op) == Some(l));
+            hit && self.reaches(d, (bi, b.statements.len())) && self.reaches((bi, b.statements.len()), at)
+        });
+        (!touched).then_some((*u, d))
+    }
+
+    /// Does the statement only look at the vector under `l`: a call that
+    /// borrows it as the receiver and neither changes what it holds nor
+    /// hands out a view into it (`w.len()`)?
+    fn only_looks(s: &crate::MirStmt, l: LocalId) -> bool {
+        let MirStmtKind::Call { func: f, args, .. } = &s.kind else { return false };
+        let e = f.effects();
+        args.first().and_then(uses::operand_local) == Some(l)
+            && args.iter().skip(1).all(|a| uses::operand_local(a) != Some(l))
+            && f.borrows_receiver()
+            && !f.returns_a_view()
+            && !(e.grows || e.shrinks || e.reorders || e.drops_elements || e.empties || e.moves_out || e.stages_elements || e.eager_callback || e.deferred_callback || e.crosses_task)
     }
 }
