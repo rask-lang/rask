@@ -208,7 +208,7 @@ impl Interpreter {
     }
 
     /// Call a built-in function.
-    fn call_builtin(&self, kind: BuiltinKind, args: Vec<Value>) -> Result<Value, RuntimeError> {
+    fn call_builtin(&mut self, kind: BuiltinKind, args: Vec<Value>) -> Result<Value, RuntimeError> {
         match kind {
             // Assemble the whole line first, then write it once. Writing the
             // pieces separately let another thread's output land between them,

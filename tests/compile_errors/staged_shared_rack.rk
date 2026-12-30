@@ -225,13 +225,36 @@ func in_a_map() {
     println("{h.join()!}")
 }
 
+func run_it(f: func()) {
+    f()
+}
+
+// A closure that frees a rack frees it where it runs: called here, or by a
+// function it is handed to (#3031).
+func in_a_closure() {
+    mut r: Rack<Entity> = Rack.new()
+    let a = r.insert(Entity(id: 1, health: 1, target: none))
+    let h = ThreadPool.spawn(requires_pool: false) { a.health }
+    let renew = || { r = Rack.new() }
+    // ERROR: the closure replaces `r`, freeing the rack the task reads [E0962]
+    renew()
+    println("{h.join()!}")
+    mut rs: Vec<Rack<Entity>> = Vec.new()
+    rs.push(Rack.new())
+    let b = rs[0].insert(Entity(id: 2, health: 1, target: none))
+    let h2 = ThreadPool.spawn(requires_pool: false) { b.health }
+    // ERROR: `run_it` calls the closure, which empties the vector [E0962]
+    run_it(|| { rs.clear() })
+    println("{h2.join()!}")
+}
+
 func add_one(mutate rs: Vec<Rack<Entity>>) {
     rs.push(Rack.new())
 }
 
 // Adding racks, reordering them and reading the collection keep every rack
 // it holds. So does a function taking it plain `mutate`: one that frees its
-// racks has to say `deleting`.
+// racks has to say `deleting`. So does a closure that only reads it.
 func kept() {
     mut rs: Vec<Rack<Entity>> = Vec.new()
     rs.push(Rack.new())
@@ -242,5 +265,7 @@ func kept() {
     rs.reverse()
     add_one(mutate rs)
     println("{rs.len()}")
+    let count = || { return rs.len() }
+    println("{count()}")
     println("{h.join()!}")
 }

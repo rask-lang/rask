@@ -1698,12 +1698,13 @@ impl<'a> MirContext<'a> {
             _ => return None,
         };
         let value = self.container_value(ty)?;
-        // A link key names its node as a link value does: the delete drops the
+        // A key holding a link — the link itself, or a tuple or struct with one
+        // inside — names its node as a link value does: the delete drops the
         // entry either way.
         let key_is_link = register == "rask_link_register_map"
             && self.lang_args(ty, rask_types::LangItem::Map).and_then(|a| a.first()).is_some_and(|k| {
                 let rask_types::GenericArg::Type(k) = k;
-                self.is_link_type(k.as_option().unwrap_or(k))
+                self.type_holds_link_directly(k, 0)
             });
         // `Vec<Link<T>?>` holds edges the same as `Vec<Link<T>>`; its `none`
         // entries are skipped by the registration. So does a `Vec<Cursor>`,
@@ -2869,10 +2870,20 @@ pub struct MirLowerer<'a> {
     json_shapes_building: Vec<(MirType, crate::LocalId)>,
     json_encoding: Vec<MirType>,
     json_encoders: Vec<(MirType, crate::FuncId)>,
+    /// Newtypes whose JSON encoding is being expanded inline, and the
+    /// encoder functions made for those that hold themselves.
+    json_newtypes_open: Vec<rask_types::Type>,
+    json_newtype_encoders: Vec<(rask_types::Type, crate::FuncId)>,
     /// The function rendering each struct and enum's derived `{:debug}`
     /// (#2897), keyed by the checker's type as well: a generic declaration's
     /// instances share one layout and render their fields differently.
     debug_renderers: Vec<(DebugKey, crate::FuncId)>,
+    /// The function rendering a newtype that holds itself, `type Tree =
+    /// Vec<Tree>`, as what it wraps; and the newtypes whose rendering is
+    /// being written inline right now. One met again inside its own
+    /// rendering calls its function instead of expanding forever.
+    debug_newtype_renderers: Vec<(DebugKey, crate::FuncId)>,
+    debug_newtypes_open: Vec<DebugKey>,
     /// Whether the task block just lowered boxes its result.
     ///
     /// Written by `lower_closure_expecting` and read by `lower_spawn`, right
@@ -5693,7 +5704,11 @@ impl<'a> MirLowerer<'a> {
             json_encoding: Vec::new(),
             json_shapes_building: Vec::new(),
             json_encoders: Vec::new(),
+            json_newtypes_open: Vec::new(),
+            json_newtype_encoders: Vec::new(),
             debug_renderers: Vec::new(),
+            debug_newtype_renderers: Vec::new(),
+            debug_newtypes_open: Vec::new(),
             spawn_result_boxed: false,
             task_sources: Vec::new(),
             c_callback: false,

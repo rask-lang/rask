@@ -1236,6 +1236,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1246,7 +1247,7 @@ mod tests {
             lends_from: None,
             params: vec![],
             ret_ty: MirType::I64,
-            locals: vec![temp(0, MirType::Ptr), temp(1, MirType::I64)],
+            locals: vec![temp(0, MirType::Ptr), temp(1, MirType::I64)].into(),
             blocks: vec![
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
@@ -1330,6 +1331,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1340,7 +1342,7 @@ mod tests {
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Ptr,
-            locals: vec![temp(0, MirType::Ptr)],
+            locals: vec![temp(0, MirType::Ptr)].into(),
             blocks: vec![
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
@@ -1417,6 +1419,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1427,7 +1430,7 @@ mod tests {
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,
-            locals: vec![temp(0, MirType::Ptr)],
+            locals: vec![temp(0, MirType::Ptr)].into(),
             blocks: vec![
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
@@ -1510,6 +1513,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1520,7 +1524,7 @@ mod tests {
             lends_from: None,
             params: vec![param(0, MirType::Ptr)],
             ret_ty: MirType::I64,
-            locals: vec![param(0, MirType::Ptr), temp(1, MirType::I64)],
+            locals: vec![param(0, MirType::Ptr), temp(1, MirType::I64)].into(),
             blocks: vec![
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCall {
@@ -1586,6 +1590,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1596,7 +1601,7 @@ mod tests {
             lends_from: None,
             params: vec![],
             ret_ty: MirType::I64,
-            locals: vec![temp(0, MirType::Ptr), temp(1, MirType::I64)],
+            locals: vec![temp(0, MirType::Ptr), temp(1, MirType::I64)].into(),
             blocks: vec![
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
@@ -1680,6 +1685,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1690,7 +1696,7 @@ mod tests {
             lends_from: None,
             params: vec![param(0, MirType::Ptr)],
             ret_ty: MirType::Void,
-            locals: vec![param(0, MirType::Ptr), temp(1, MirType::Ptr)],
+            locals: vec![param(0, MirType::Ptr), temp(1, MirType::Ptr)].into(),
             blocks: vec![
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::Store {
@@ -1757,6 +1763,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1767,7 +1774,7 @@ mod tests {
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,
-            locals: vec![temp(0, MirType::Ptr)],
+            locals: vec![temp(0, MirType::Ptr)].into(),
             blocks: vec![
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
@@ -1868,6 +1875,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1882,7 +1890,7 @@ mod tests {
                 param(0, MirType::Ptr),
                 temp(1, MirType::Ptr),   // inner closure
                 temp(2, MirType::I64),   // call result
-            ],
+            ].into(),
             blocks: vec![
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
@@ -1956,6 +1964,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1966,7 +1975,7 @@ mod tests {
             lends_from: None,
             params: vec![],
             ret_ty: MirType::I64,
-            locals: vec![temp(0, MirType::Ptr), temp(1, MirType::I64)],
+            locals: vec![temp(0, MirType::Ptr), temp(1, MirType::I64)].into(),
             blocks: vec![
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
@@ -2072,6 +2081,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -2085,7 +2095,7 @@ mod tests {
             locals: vec![
                 param(0, MirType::Ptr),
                 temp(1, MirType::Ptr),   // inner closure
-            ],
+            ].into(),
             blocks: vec![
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
@@ -2153,6 +2163,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -2167,7 +2178,7 @@ mod tests {
                 temp(0, MirType::Ptr),  // outer closure
                 temp(1, MirType::Ptr),  // inner (from ClosureCall)
                 temp(2, MirType::I64),  // final result
-            ],
+            ].into(),
             blocks: vec![
                 block(0, vec![
                     MirStmt::dummy(MirStmtKind::ClosureCreate {
@@ -2283,6 +2294,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -2297,7 +2309,7 @@ mod tests {
                 temp(0, MirType::I64),  // counter
                 temp(1, MirType::Ptr),  // closure
                 temp(2, MirType::I64),  // call result
-            ],
+            ].into(),
             blocks: vec![
                 block(0, vec![], MirTerminator::dummy(MirTerminatorKind::Goto { target: BlockId(1) })),
                 block(1, vec![], MirTerminator::dummy(MirTerminatorKind::Branch {
@@ -2398,6 +2410,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -2414,7 +2427,7 @@ mod tests {
                 temp(2, MirType::I64),   // call result 1
                 temp(3, MirType::Ptr),   // closure in arm 2
                 temp(4, MirType::I64),   // call result 2
-            ],
+            ].into(),
             blocks: vec![
                 block(0, vec![], MirTerminator::dummy(MirTerminatorKind::Switch {
                     value: MirOperand::Local(LocalId(0)),
@@ -2533,6 +2546,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             rack_locals: Default::default(),
+            graph_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -2546,7 +2560,7 @@ mod tests {
             locals: vec![
                 param(0, MirType::I64),
                 temp(1, MirType::Ptr),  // closure
-            ],
+            ].into(),
             blocks: vec![
                 block(0, vec![], MirTerminator::dummy(MirTerminatorKind::Branch {
                     cond: MirOperand::Local(LocalId(0)),

@@ -277,7 +277,7 @@ fn all_registered_module_methods_implemented() {
 #[test]
 fn rust_built_enums_carry_the_declared_tags() {
     let mut interp = Interpreter::new();
-    interp.register_stdlib_enums();
+    interp.register_stdlib_enums(&Default::default());
     let tag = |v: &Value| match v {
         Value::Enum { variant_index, .. } => *variant_index,
         other => panic!("not an enum: {other:?}"),

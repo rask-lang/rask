@@ -99,7 +99,7 @@ test "a map in a node keyed by its neighbours" {
     assert a2.seen.get(a2) == 8
     r.delete(b)
     assert a.seen.len() == 1
-    assert (try copy.corresponding(a)).seen.len() == 2
+    assert a2.seen.len() == 2
 }
 
 // The copy closes the holes, so a node's slot can differ from the original's
