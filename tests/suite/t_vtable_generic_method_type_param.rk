@@ -11,7 +11,7 @@ interface Shape {
     func label(self) -> string
 }
 
-struct Sq<T> {
+struct Sq<T: Displayable> {
     side: T
     scale: f64
 }

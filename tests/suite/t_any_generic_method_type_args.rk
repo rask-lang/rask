@@ -12,11 +12,11 @@ import std.reflect
 interface Shape {
     func label(self) -> string
 }
-struct Sq<T> { side: T }
+struct Sq<T: Displayable> { side: T }
 Sq<U> implements Shape {
     func label(self) -> string { return "{reflect.name_of<U>()}:{self.side}" }
 }
-func make<V>(take x: V) -> Sq<V> { return Sq(side: x) }
+func make<V: Displayable>(take x: V) -> Sq<V> { return Sq(side: x) }
 
 enum Maybe<T> {
     Yes(v: T)
