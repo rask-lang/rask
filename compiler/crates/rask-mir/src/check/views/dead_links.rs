@@ -400,15 +400,24 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     };
 
     // A delete naming `victim` kills the links with its origin and revokes
-    // those this body can't vouch for.
-    let named_delete = |victim: LocalId| -> Vec<(LocalId, LinkLoss)> {
+    // those this body can't vouch for, unless they point into another rack
+    // that never moves: that one can't hold the node a delete through
+    // `through` took (#2894). A link to another node type is not spared:
+    // the deleted node can own the rack it points into, and that rack dies
+    // with the node.
+    let named_delete = |victim: LocalId, through: Option<LocalId>| -> Vec<(LocalId, LinkLoss)> {
         let named = known.origin(victim);
+        let elsewhere = |l: LocalId| {
+            through.is_some_and(|r| known.rack_of(l).is_some_and(|x| x != known.root(r)) && known.stays_put(l))
+        };
         links
             .iter()
             .filter_map(|&l| match (named, known.origin(l)) {
                 (Some(x), Some(y)) if x == y => Some((l, LinkLoss::Deleted)),
                 (Some(_), Some(_)) => None,
-                _ => Some((l, if l == victim { LinkLoss::Deleted } else { LinkLoss::Revoked })),
+                _ if l == victim => Some((l, LinkLoss::Deleted)),
+                _ if elsewhere(l) => None,
+                _ => Some((l, LinkLoss::Revoked)),
             })
             .collect()
     };
@@ -1818,7 +1827,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 Some(Kill::Captures { named, .. }) => captures
                     .iter()
                     .filter(|c| named.contains(&c.offset))
-                    .flat_map(|c| named_delete(c.local_id))
+                    .flat_map(|c| named_delete(c.local_id, None))
                     .collect(),
                 None => Vec::new(),
             };
@@ -1860,8 +1869,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let racks = Racks { params: &program.rack_params, flow: &program.rack_flow, took: &program.take_kills, fresh: &program.fresh_links };
         match deletes(stmt, &program.deleting, &racks, modes, &is_link, &rack, &holds_rack) {
             // `take` moves the node out whole, racks and all.
-            Some(Deletes::Named(victim)) => {
-                let mut killed = named_delete(victim);
+            Some(Deletes::Named { victim, through }) => {
+                let mut killed = named_delete(victim, through);
                 let MirStmtKind::Call { func: f, .. } = &stmt.kind else { unreachable!() };
                 if !f.moves_out() {
                     killed.extend(inner_of(victim));
@@ -1881,7 +1890,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             Some(Deletes::Gave(given)) => with_inner(given.iter().flat_map(|&g| gave(g)).collect()),
             Some(Deletes::Took(victims)) => victims
                 .iter()
-                .flat_map(|&(v, frees)| named_delete(v).into_iter().chain(if frees { inner_of(v) } else { Vec::new() }))
+                .flat_map(|&(v, frees)| named_delete(v, None).into_iter().chain(if frees { inner_of(v) } else { Vec::new() }))
                 .collect(),
             None => Vec::new(),
         }
@@ -2378,8 +2387,9 @@ fn holder_parts(
 
 /// What a statement deletes.
 enum Deletes {
-    /// The node a link names.
-    Named(LocalId),
+    /// The node a link names, deleted through the rack `through` when the
+    /// call names one.
+    Named { victim: LocalId, through: Option<LocalId> },
     /// Every node of a rack: `clear`. The rack's node layout, when known.
     Every(Option<crate::StructLayoutId>),
     /// Every node of the racks that moved to another task, by their node
@@ -2512,7 +2522,9 @@ fn deletes(
     if !f.effects().shrinks {
         return None;
     }
-    (0..args.len()).filter_map(|i| arg(i).filter(|&l| is_link(l) && keeps_arg(modes, f, i))).next().map(Deletes::Named)
+    let (i, victim) = (0..args.len()).find_map(|i| arg(i).filter(|&l| is_link(l) && keeps_arg(modes, f, i)).map(|l| (i, l)))?;
+    let through = arg(0).filter(|&r| i != 0 && rack(r).is_some());
+    Some(Deletes::Named { victim, through })
 }
 
 /// What calling a closure deletes, as its caller sees it.
@@ -2627,7 +2639,7 @@ pub(super) fn closure_kills(
         match deletes(stmt, deleting, racks, modes, &is_link, &rack, &holds_rack) {
             Some(Deletes::Every(_) | Deletes::Left(..) | Deletes::Gave(_)) => return Some(Kill::Every),
             Some(Deletes::Unnamed) => unnamed = true,
-            Some(Deletes::Named(victim)) => match capture_of(victim) {
+            Some(Deletes::Named { victim, .. }) => match capture_of(victim) {
                 Some(o) => offsets.push(o),
                 None if known.origin(victim).is_some() => {}
                 None => return Some(Kill::Every),
