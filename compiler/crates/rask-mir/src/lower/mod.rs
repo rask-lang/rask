@@ -7725,13 +7725,14 @@ impl<'a> MirLowerer<'a> {
                 if self.builder.is_const(*local_id) {
                     return;
                 }
-                let moves = self
-                    .meta(name)
-                    .and_then(|m| m.checked_type.clone())
-                    .filter(|t| !self.ctx.is_copy(t))
-                    .map(|t| self.ctx.move_cause_of(&t));
                 seen.insert(name.clone());
-                free.push(FreeVar { name: name.clone(), outer: *local_id, ty: ty.clone(), moves, read: None });
+                free.push(FreeVar {
+                    name: name.clone(),
+                    outer: *local_id,
+                    ty: ty.clone(),
+                    moves: self.ctx.move_cause(stmt.id),
+                    read: Some(stmt.id),
+                });
             }
         }
     }

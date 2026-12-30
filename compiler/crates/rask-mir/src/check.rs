@@ -107,6 +107,17 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         }
         return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
     }
+    // A sequence loop's body reaches the enclosing frame's variables by
+    // address. One the frame only borrows (a loop item, a closure's capture)
+    // is as lent here; a `mutate` parameter may be taken whole and refilled,
+    // as in the frame itself.
+    if let Some((_, lent)) = func.seq_body.as_ref().and_then(|s| s.lenders.iter().find(|(c, _)| *c == l)) {
+        let lent = match lent {
+            Lender::Param { is_mutate: true, .. } if handing_on => None,
+            other => Some(other.clone()),
+        };
+        return lent.filter(|_| func.moving_locals.contains_key(&l));
+    }
     if let Some(h) = func.loop_items.iter().find(|h| h.local == l) {
         return func
             .moving_locals
@@ -138,6 +149,20 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
                 func.moving_locals.get(&l),
                 Some(rask_check::MoveCause::Resource { .. } | rask_check::MoveCause::HeapBox)
             );
+        // A part a sequence loop's body binds out of a capture is as lent as
+        // it is in the enclosing frame (`SeqBody::lenders`).
+        if let Some((_, lent)) = func.seq_body.as_ref().and_then(|s| s.lenders.iter().find(|(c, _)| *c == p.root)) {
+            return match lent {
+                Lender::Param { declared_at, is_mutate, of_closure, .. } => (!*is_mutate || !refillable).then(|| Lender::Part {
+                    from: p.from.clone(),
+                    matched_at: p.at,
+                    declared_at: *declared_at,
+                    is_mutate: *is_mutate,
+                    of_closure: *of_closure,
+                }),
+                other => Some(other.clone()),
+            };
+        }
         if let Some(q) = func.inlined_params.iter().find(|q| q.local == p.root) {
             let lent = q.mode == ParamMode::Borrow || (q.mode == ParamMode::Mutate && !refillable);
             return lent.then(|| Lender::Part {
@@ -641,7 +666,7 @@ pub fn modes_of(fns: &[MirFunction]) -> Modes {
 /// The captures sequence loop body `func` may have given away by the time
 /// it returns, by offset in its environment, by the way it returns.
 fn body_gives(func: &MirFunction, modes: &Modes) -> Exits<u32> {
-    let (Some(seq), false) = (func.seq_body, func.blocks.is_empty()) else { return Exits::default() };
+    let (Some(seq), false) = (&func.seq_body, func.blocks.is_empty()) else { return Exits::default() };
     let captures: BTreeMap<LocalId, u32> = func
         .blocks
         .iter()
@@ -2278,7 +2303,11 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } = &stmt.kind else { continue };
             // `mut x = match p { Full(items) => items … }`: a writable name
             // for the part would let the caller's value change under it.
-            if !frame.keeps(*dst) || frame.rebound.contains_key(dst) || mut_joins.contains(dst) {
+            // A sequence loop's body writing a part into a capture (`r = v`)
+            // hands it to the enclosing frame's variable, which outlives
+            // the match: that is giving it away, not a new name for it.
+            let enclosing = func.seq_body.is_some() && frame.captures.contains(dst);
+            if !frame.keeps(*dst) || frame.rebound.contains_key(dst) || mut_joins.contains(dst) || enclosing {
                 continue;
             }
             if let Some(part) = frame.lent_part(op) {
@@ -2909,7 +2938,7 @@ fn settle_entries(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Option<
     let mut work = vec![func.entry_block];
     loop {
         flow(frame, index, &mut entry, work);
-        let Some(next) = func.seq_body.and_then(|b| index.get(&b.next)).and_then(|&ci| entry[ci].as_ref()) else {
+        let Some(next) = func.seq_body.as_ref().and_then(|b| index.get(&b.next)).and_then(|&ci| entry[ci].as_ref()) else {
             break;
         };
         let mut again = start.clone();

@@ -782,7 +782,11 @@ impl TypeChecker {
                     else {
                         self.pending_discards.push((name.clone(), resolved, stmt.span));
                     }
-                    self.span_types.insert((name_span.start, name_span.end, name_span.file_id), ty);
+                    self.span_types.insert((name_span.start, name_span.end, name_span.file_id), ty.clone());
+                    // The variable's type, for lowering: a name a pattern
+                    // bound (`for x in xs`, `if o? as v`) has none recorded
+                    // there, so `discard x` didn't count as moving `x`.
+                    self.node_types.insert(stmt.id, ty);
                 } else {
                     self.errors.push(TypeError::UndefinedName {
                         name: name.clone(),

@@ -131,6 +131,59 @@ func closure_refills(k: i64) -> usize {
     return t.a.len()
 }
 
+// `break outer` from a nested sequence loop leaves both: the outer loop's
+// next pass never comes, so the part isn't taken twice, and the outer loop
+// may still not have run at all.
+func nested_break_outer(s: string) -> Vec<Vec<i64>> {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2, 3]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    outer: for c in s.chars() {
+        for d in s.chars() {
+            out.push(t.a)
+            break outer
+        }
+    }
+    out.push(t.b)
+    return out
+}
+
+func break_outer_vec_loop(s: string) -> usize {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    outer: for x in Vec.from([1]) {
+        for c in s.chars() {
+            out.push(t.a)
+            break outer
+        }
+    }
+    return out.len() + t.b.len()
+}
+
+// Reading a `mutate` parameter's payload inside the body, and giving away
+// a payload of a value the function owns, are both fine.
+func peek_payload(mutate o: Vec<i64>?, s: string) -> i64 {
+    mut n = 0
+    for c in s.chars() {
+        if o? as v {
+            let w = v
+            n += w.len().to<i64>()!
+        }
+    }
+    return n
+}
+
+func own_payload(s: string) -> Vec<i64> {
+    let o: Vec<i64>? = Vec.from([1, 2])
+    mut r: Vec<i64> = Vec.new()
+    for c in s.chars() {
+        if o? as v {
+            r = v
+            break
+        }
+    }
+    return r
+}
+
 test "a part moved by a pass that leaves the loop" {
     mut x = payload_then_break("ab")
     x[0].push(9)
@@ -161,4 +214,19 @@ test "a variable discarded inside the loop" {
 test "a closure storing over a variable it holds by reference" {
     assert closure_refills(1) == 2
     assert closure_refills(5) == 2
+}
+
+test "break outer from a nested sequence loop" {
+    let x = nested_break_outer("ab")
+    assert x.len() == 2 && x[0].len() == 1 && x[1].len() == 2
+    assert nested_break_outer("").len() == 1
+    assert break_outer_vec_loop("ab") == 2
+    assert break_outer_vec_loop("") == 1
+}
+
+test "payloads in a sequence loop's body" {
+    mut o: Vec<i64>? = Vec.from([1])
+    assert peek_payload(mutate o, "ab") == 2
+    assert own_payload("ab").len() == 2
+    assert own_payload("").len() == 0
 }

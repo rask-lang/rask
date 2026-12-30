@@ -1944,7 +1944,11 @@ impl<'a> MirLowerer<'a> {
             // later use and reports it against this `discard`.
             StmtKind::Discard { name, .. } => {
                 if let Some(&(local, _)) = self.locals.get(name) {
-                    let ty = self.meta(name).and_then(|m| m.checked_type.clone());
+                    let ty = self
+                        .ctx
+                        .lookup_raw_type(stmt.id)
+                        .map(std::borrow::Cow::into_owned)
+                        .or_else(|| self.meta(name).and_then(|m| m.checked_type.clone()));
                     if let Some(ty) = &ty {
                         self.note_carrier_loss(ty, "discard", stmt.span);
                     }

@@ -15,6 +15,9 @@ pub struct BlockBuilder {
     /// Answers built from an element where its collection keeps it, with no
     /// viewing call to say so: a pick over a fixed array or an `enumerate`.
     lent_answers: std::collections::HashSet<LocalId>,
+    /// As a sequence loop's body, `SeqBody::lenders`, for a body nested in
+    /// this one to ask.
+    seq_lenders: Vec<(LocalId, crate::check::Lender)>,
     /// Copy values bound out of borrowed storage with references of their own.
     own_copies: std::collections::HashSet<LocalId>,
     /// The holds whose bodies are being lowered: every statement pushed
@@ -111,6 +114,7 @@ impl BlockBuilder {
             next_block_id: 1,
             current_span: Span::new(0, 0),
             lent_answers: Default::default(),
+            seq_lenders: Vec::new(),
             own_copies: Default::default(),
             open_holds: Vec::new(),
             scope_stack: Vec::new(),
@@ -409,6 +413,35 @@ impl BlockBuilder {
     /// A `with` block's value, which outlives its bindings.
     pub fn note_with_value(&mut self, value: crate::WithValue) {
         self.function.with_values.push(value);
+    }
+
+    pub fn set_seq_lenders(&mut self, lenders: Vec<(LocalId, crate::check::Lender)>) {
+        self.seq_lenders = lenders;
+    }
+
+    /// Who lends `id` to this frame, for a sequence loop body that captures
+    /// it (`SeqBody::lenders`): this frame's loop item, `mutate` parameter
+    /// or closure capture, or what lends this body's own capture. A
+    /// parameter the caller lent is `lent_param`'s.
+    pub fn seq_lender(&self, id: LocalId) -> Option<crate::check::Lender> {
+        use crate::check::Lender;
+        use rask_ast::ty::ParamMode;
+        let f = &self.function;
+        if let Some((_, l)) = self.seq_lenders.iter().find(|(c, _)| *c == id) {
+            return Some(l.clone());
+        }
+        if let Some(h) = f.loop_items.iter().find(|h| h.local == id) {
+            return Some(Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
+        }
+        if let Some(c) = f.borrowed_captures.iter().find(|c| c.local == id && c.param.is_none()) {
+            return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
+        }
+        if let Some(i) = f.params.iter().position(|p| p.id == id).filter(|&i| f.param_modes.get(i) == Some(&ParamMode::Mutate)) {
+            let d = f.declared_params.iter().find(|d| d.local == f.params[i].id)?;
+            return Some(Lender::Param { declared_at: d.at, is_mutate: true, of_closure: d.of_closure, cloneable: d.cloneable, captured: true });
+        }
+        let q = f.inlined_params.iter().find(|q| q.local == id && q.mode == ParamMode::Mutate)?;
+        Some(Lender::Param { declared_at: q.at, is_mutate: true, of_closure: true, cloneable: false, captured: true })
     }
 
     /// `local` holds an element where its collection keeps it.

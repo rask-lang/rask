@@ -283,6 +283,7 @@ impl<'a, 'b> Frame<'a, 'b> {
             moved: &'c HashMap<NodeId, Vec<(String, SymbolId, NodeId)>>,
             task: NodeId,
             symbols: &'c HashSet<SymbolId>,
+            own: Range<u32>,
             found: bool,
         }
         impl<'a> Visit<'a> for Gives<'_> {
@@ -295,12 +296,15 @@ impl<'a, 'b> Frame<'a, 'b> {
                 !self.found
             }
             fn stmt(&mut self, s: &'a Stmt) -> bool {
+                // `discard v` names `v` in a statement, not an expression,
+                // so `captures_of` never lists it: any variable it spends
+                // that the block didn't bind is the frame's.
                 let given = match &s.kind {
-                    StmtKind::Discard { .. } => self.statements.get(&s.id),
-                    StmtKind::Ensure { .. } => self.subjects.get(&s.id),
+                    StmtKind::Discard { .. } => self.statements.get(&s.id).filter(|g| !self.own.contains(&g.0)),
+                    StmtKind::Ensure { .. } => self.subjects.get(&s.id).filter(|g| self.symbols.contains(g)),
                     _ => None,
                 };
-                if given.is_some_and(|g| self.symbols.contains(g)) {
+                if given.is_some() {
                     self.found = true;
                 }
                 !self.found
@@ -312,6 +316,7 @@ impl<'a, 'b> Frame<'a, 'b> {
             moved,
             task: task.id,
             symbols: &symbols,
+            own: self.own(task),
             found: false,
         };
         visit::visit_expr(task, &mut gives);

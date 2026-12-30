@@ -501,7 +501,7 @@ pub struct Owed {
 /// further out (`break outer`); the enclosing frame tells them apart by the
 /// flag the body raised. A `break` or the sequence running out lands it
 /// after the loop like `next` does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeqBody {
     pub next: BlockId,
     pub returns: BlockId,
@@ -509,6 +509,12 @@ pub struct SeqBody {
     /// The body's view of the flag it raises to say how it left: 1 for
     /// `return`, `OUTER_EXIT_BASE + i` for the `i`th labelled exit.
     pub flag: Option<LocalId>,
+    /// The captures of what the enclosing frame itself only borrows, with
+    /// who lends it there: a `mutate` parameter, a loop item, a capture of
+    /// its own. The body may give one away whole, as that frame could
+    /// (#2624), but a part bound out of one stays the lender's, as it does
+    /// there. A parameter the caller lent is a `BorrowedCapture` instead.
+    pub lenders: Vec<(LocalId, crate::check::Lender)>,
 }
 
 /// MIR function
