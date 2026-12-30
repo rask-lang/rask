@@ -10,6 +10,10 @@ struct Node {
     next: Link<Node>?
 }
 
+struct Hp {
+    hp: i64
+}
+
 func run_then_read(a: Link<Node>, f: func()) {
     f()
     println("{a.name}")
@@ -29,6 +33,49 @@ func handed_with_the_link_it_deletes() {
     run_then_read(a, f)                       // ERROR: E0328 — `f` may delete `a`'s node
 }
 
+func run_then_read_pair(t: (Link<Node>, i64), f: func()) {
+    f()
+    println("{t.0.name}")
+}
+
+func run_then_hit(mutate p: Link<Hp>, f: func()) {
+    f()
+    p.hp = p.hp - 1
+}
+
+func handed_with_a_closure_that_replaces_the_rack() {
+    mut rack: Rack<Node> = Rack.new()
+    let a = rack.insert(Node(name: "a", next: none))
+    run_then_read(a, || { rack = Rack.new() })   // ERROR: E0328 — the closure frees `a`'s rack
+}
+
+func handed_inside_a_tuple() {
+    mut rack: Rack<Node> = Rack.new()
+    let a = rack.insert(Node(name: "a", next: none))
+    let t = (a, 1)
+    run_then_read_pair(t, || { rack.delete(a) })   // ERROR: E0328 — `t` holds the link the closure may kill
+}
+
+func handed_inside_a_tuple_built_on_the_spot() {
+    mut rack: Rack<Node> = Rack.new()
+    let a = rack.insert(Node(name: "a", next: none))
+    run_then_read_pair((a, 1), || { rack.delete(a) })   // ERROR: E0328 — the tuple holds `a`
+}
+
+func handed_out_of_a_tuple() {
+    mut rack: Rack<Node> = Rack.new()
+    let a = rack.insert(Node(name: "a", next: none))
+    let t = (a, 1)
+    run_then_read(t.0, || { rack.delete(a) })   // ERROR: E0328 — `t.0` is `a`
+}
+
+func handed_for_mutating() {
+    mut rack: Rack<Hp> = Rack.new()
+    mut a = rack.insert(Hp(hp: 3))
+    let b = a
+    run_then_hit(mutate a, || { rack.delete(b) })   // ERROR: E0328 — the closure may delete `a`'s node
+}
+
 func handed_with_another_link() {
     mut rack: Rack<Node> = Rack.new()
     let a = rack.insert(Node(name: "a", next: none))
@@ -39,5 +86,10 @@ func handed_with_another_link() {
 func main() {
     handed_with_a_copy_of_its_link()
     handed_with_the_link_it_deletes()
+    handed_with_a_closure_that_replaces_the_rack()
+    handed_inside_a_tuple()
+    handed_inside_a_tuple_built_on_the_spot()
+    handed_out_of_a_tuple()
+    handed_for_mutating()
     handed_with_another_link()
 }
