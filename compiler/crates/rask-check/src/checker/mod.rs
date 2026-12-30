@@ -1083,6 +1083,72 @@ impl TypeChecker {
     /// Declarations that carry a body to check, as opposed to ones that only
     /// introduce a name or a value. Bodies are checked in a second pass so
     /// they see module-level consts already typed.
+    /// The order bodies are checked in: a function whose signature is left
+    /// to inference before anything that names it, the rest as written.
+    ///
+    /// A caller checked first sees the callee's error side still open, and
+    /// the first thing it does with it pins it: `main` matching `both(n)` on
+    /// a `Bad as b` arm made `both`'s error `Bad`, and `both`'s own
+    /// `try small(n)` was then refused for propagating `Worse`. With `main`
+    /// written last the same program ran. Among inferred functions, each
+    /// one's callees go first; a cycle is checked in source order.
+    fn inferred_bodies_first<'d>(&self, bodies: &[&'d Decl]) -> Vec<&'d Decl> {
+        use rask_ast::decl::DeclKind;
+        let inferred: HashMap<&str, usize> = bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| match &d.kind {
+                DeclKind::Fn(f) if self.inferred_fn_types.contains_key(&f.id) => Some((f.name.as_str(), i)),
+                _ => None,
+            })
+            .collect();
+        struct Names<'a>(Vec<&'a str>);
+        impl<'a> rask_ast::visit::Visit<'a> for Names<'a> {
+            fn expr(&mut self, e: &'a rask_ast::expr::Expr) -> bool {
+                if let rask_ast::expr::ExprKind::Ident(n) = &e.kind {
+                    self.0.push(n);
+                }
+                true
+            }
+        }
+        fn place<'d>(
+            i: usize,
+            bodies: &[&'d Decl],
+            inferred: &HashMap<&str, usize>,
+            state: &mut [u8],
+            order: &mut Vec<&'d Decl>,
+        ) {
+            if state[i] != 0 {
+                return;
+            }
+            state[i] = 1;
+            if let rask_ast::decl::DeclKind::Fn(f) = &bodies[i].kind {
+                let mut names = Names(Vec::new());
+                rask_ast::visit::visit_body(&f.body, &mut names);
+                for n in names.0 {
+                    if let Some(&j) = inferred.get(n) {
+                        place(j, bodies, inferred, state, order);
+                    }
+                }
+            }
+            state[i] = 2;
+            order.push(bodies[i]);
+        }
+        let mut state = vec![0u8; bodies.len()];
+        let mut order = Vec::with_capacity(bodies.len());
+        let mut firsts: Vec<usize> = inferred.values().copied().collect();
+        firsts.sort_unstable();
+        for i in firsts {
+            place(i, bodies, &inferred, &mut state, &mut order);
+        }
+        for (i, d) in bodies.iter().enumerate() {
+            if state[i] == 0 {
+                order.push(d);
+            }
+        }
+        order
+    }
+
     fn is_body_decl(decl: &Decl) -> bool {
         use rask_ast::decl::DeclKind;
         matches!(
@@ -1179,10 +1245,10 @@ impl TypeChecker {
                 self.in_code_at(decl.span, |this| this.check_decl(decl));
             }
         }
-        for decl in decls {
-            if Self::is_body_decl(decl) && !self.is_gradual_original(decl) {
-                self.in_code_at(decl.span, |this| this.check_decl(decl));
-            }
+        let bodies: Vec<&Decl> =
+            decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d)).collect();
+        for decl in self.inferred_bodies_first(&bodies) {
+            self.in_code_at(decl.span, |this| this.check_decl(decl));
         }
         self.check_gradual_copies();
         self.check_pending_derived();

@@ -25,6 +25,47 @@ func validate(n: i64) {
     try positive(n)
 }
 
+// Written above the function it calls, and it still sees `both`'s whole error
+// union. `both` was checked after `classify`, which pinned its open error side
+// to `Bad` at the first arm; `try small(n)` was then refused for `Worse`.
+func classify(n: i64) -> string {
+    match both(n) {
+        Bad as b => return "bad {b.n}"
+        Worse as w => return "worse {w.n}"
+        _ => return "ok"
+    }
+}
+
+func both(n: i64) {
+    try positive(n)
+    try small(n)
+}
+
+struct Worse {
+    n: i64
+}
+
+extend Worse {
+    func message(self) -> string {
+        return "worse {self.n}"
+    }
+}
+
+func small(n: i64) -> void or Worse {
+    if n > 100 {
+        return Worse(n: n)
+    }
+}
+
+// A recursive call passes on the function's own error: `walk`'s union is `Bad`.
+// It came out `<error>`, so a caller could drop the result without a word.
+func walk(n: i64) {
+    try positive(n)
+    if n > 1 {
+        try walk(n - 1)
+    }
+}
+
 func validate_untyped(n) {
     try positive(n)
 }
@@ -49,6 +90,20 @@ test "a body that only propagates is void or E" {
     }
     assert !(validate_untyped(2) is Bad)
     assert validate_untyped(0) is Bad
+}
+
+test "a caller above its callee sees the whole union" {
+    assert classify(5) == "ok"
+    assert classify(-2) == "bad -2"
+    assert classify(500) == "worse 500"
+}
+
+test "a recursive call passes on its own error" {
+    assert !(walk(3) is Bad)
+    match walk(-4) {
+        Bad as b => assert b.n == -4
+        _ => assert false
+    }
 }
 
 test "a handled block leaves nothing to propagate" {
