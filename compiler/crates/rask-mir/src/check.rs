@@ -590,6 +590,9 @@ pub struct Modes {
     /// may give away, by their offset in its environment, and where. The
     /// enclosing frame has them back only maybe.
     seq_gives: HashMap<crate::FuncId, Exits<u32>>,
+    /// Each sequence loop body's flag (`SeqBody::flag`), by its offset in
+    /// the body's environment.
+    seq_flags: HashMap<crate::FuncId, u32>,
 }
 
 /// What a sequence loop's body has given away of the enclosing frame's by
@@ -618,6 +621,16 @@ impl Modes {
 
     /// How a message names the program function `id`: as the program
     /// declared it (`close`), or by its symbol when lowering made it.
+    /// The enclosing frame's variable that sequence loop body `body`,
+    /// built with `captures`, raises to say how it left; the frame tests
+    /// it right after the call (`switch flag [1: …, k: …, default: …]`).
+    /// A user's `match n` on another captured variable can sit in that
+    /// same place, so the flag is known by which capture it is.
+    pub fn seq_flag(&self, body: crate::FuncId, captures: &[crate::ClosureCapture]) -> Option<LocalId> {
+        let offset = self.seq_flags.get(&body)?;
+        captures.iter().find(|c| c.offset == *offset).map(|c| c.local_id)
+    }
+
     pub fn name(&self, id: crate::FuncId) -> String {
         self.names.get(&id).cloned().unwrap_or_else(|| id.to_string())
     }
@@ -643,6 +656,17 @@ pub fn modes_of(fns: &[MirFunction]) -> Modes {
         modes: fns.iter().map(|f| (f.id, f.param_modes.clone())).collect(),
         names: fns.iter().map(|f| (f.id, f.source_name.clone().unwrap_or_else(|| f.name.clone()))).collect(),
         seq_gives: HashMap::new(),
+        seq_flags: fns
+            .iter()
+            .filter_map(|f| {
+                let flag = f.seq_body.as_ref()?.flag?;
+                let offset = f.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+                    MirStmtKind::LoadCapture { dst, offset, .. } if *dst == flag => Some(*offset),
+                    _ => None,
+                })?;
+                Some((f.id, offset))
+            })
+            .collect(),
     };
     // A body that gives away a capture inside a nested sequence loop gives
     // it away too, once the nested one's answer is in: settle innermost out.
@@ -883,9 +907,9 @@ struct Frame<'a> {
     rebound: HashMap<LocalId, LocalId>,
     /// A sequence loop's body built as a closure, mapped to the variables of
     /// this frame it may give away and where (`Modes::seq_gives`): calling
-    /// it leaves them maybe gone. With them, the variables it reaches, one
-    /// of which is the flag it raises to say how it left.
-    body_gives: HashMap<LocalId, (Exits<LocalId>, Vec<LocalId>)>,
+    /// it leaves them maybe gone. With them, the flag it raises to say how
+    /// it left (`Modes::seq_flag`).
+    body_gives: HashMap<LocalId, (Exits<LocalId>, Option<LocalId>)>,
     /// The variables a closure names out of its environment.
     captures: std::collections::HashSet<LocalId>,
 }
@@ -972,7 +996,7 @@ impl Frame<'_> {
             args.iter()
                 .filter_map(uses::operand_local)
                 .filter_map(|a| self.body_gives.get(&a))
-                .find(|(_, reached)| reached.contains(flag))
+                .find(|(_, raised)| *raised == Some(*flag))
                 .map(|(exits, _)| (exits, cases.as_slice()))
         })
     }
@@ -2293,7 +2317,7 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             outer: gives.outer.iter().map(|(k, g)| (*k, vars(g))).collect(),
         };
         if exits != Exits::default() {
-            frame.body_gives.insert(*dst, (exits, captures.iter().map(|c| c.local_id).collect()));
+            frame.body_gives.insert(*dst, (exits, modes.seq_flag(*body, captures)));
         }
     }
     let mut_joins: std::collections::HashSet<LocalId> = func.mut_joins.iter().map(|(l, ..)| *l).collect();

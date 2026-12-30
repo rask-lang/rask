@@ -1991,12 +1991,14 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
     let mut made: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     let mut walks_astray = Vec::new();
     // The sequence loop bodies this frame makes, by the closure's local.
-    let seq_bodies: HashMap<LocalId, (&SeqUse, &Vec<ClosureCapture>)> = func
+    let seq_bodies: HashMap<LocalId, (&SeqUse, &Vec<ClosureCapture>, Option<LocalId>)> = func
         .blocks
         .iter()
         .flat_map(|b| &b.statements)
         .filter_map(|s| match &s.kind {
-            MirStmtKind::ClosureCreate { dst, func: body, captures, .. } => Some((*dst, (program.seq_uses.get(body)?, captures))),
+            MirStmtKind::ClosureCreate { dst, func: body, captures, .. } => {
+                Some((*dst, (program.seq_uses.get(body)?, captures, modes.seq_flag(*body, captures))))
+            }
             _ => None,
         })
         .collect();
@@ -2026,7 +2028,7 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
                 MirStmtKind::Call { args, .. } | MirStmtKind::ClosureCall { args, .. } => args.as_slice(),
                 _ => &[],
             };
-            for (body, captures) in args.iter().filter_map(uses::operand_local).filter_map(|a| seq_bodies.get(&a)) {
+            for (body, captures, flag) in args.iter().filter_map(uses::operand_local).filter_map(|a| seq_bodies.get(&a)) {
                 let take_of = |part: &SeqPart, maybe: bool| {
                     let c = captures.iter().find(|c| c.offset == part.offset)?;
                     let at = frame.region(c.local_id).unwrap_or(Region { root: c.local_id, off: 0, len: u32::MAX });
@@ -2038,7 +2040,7 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
                 // leaves moved what the body moved on its way there. The
                 // sequence may have been empty unless the body raised it.
                 let test = match &b.terminator.kind {
-                    MirTerminatorKind::Switch { value: MirOperand::Local(f), cases, .. } if captures.iter().any(|c| c.local_id == *f) => {
+                    MirTerminatorKind::Switch { value: MirOperand::Local(f), cases, .. } if Some(*f) == *flag => {
                         Some(cases)
                     }
                     _ => None,
@@ -2160,7 +2162,7 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
             // reads of a capture isn't known here, so a capture counts as
             // reading all of it.
             MirStmtKind::ClosureCreate { dst, captures, .. } => match seq_bodies.get(dst) {
-                Some((body, _)) => {
+                Some((body, _, _)) => {
                     for c in captures.iter() {
                         if !c.by_ref {
                             out.extend(whole(c.local_id));
