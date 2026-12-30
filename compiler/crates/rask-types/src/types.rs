@@ -563,7 +563,7 @@ impl Type {
             // One the compiler provides has no declaration to point at.
             Type::InterfaceObject { interface_name, decl: None, args } => TypeExpr::Any(Box::new(TypeExpr::Named {
                 path: vec![interface_name.clone()],
-                args: args.iter().map(w).collect(),
+                args: args.iter().map(w).collect(), at: rask_ast::WrittenAt::NONE
             })),
             Type::Never => TypeExpr::NoReturn,
             other => TypeExpr::named(other.to_string()),

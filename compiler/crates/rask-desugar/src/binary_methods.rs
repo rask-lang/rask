@@ -96,6 +96,7 @@ pub(crate) fn inject(decls: &mut Vec<Decl>, injected: &mut Injected) {
                 implicit: true,
                 from_glob: false,
                 member_span: None,
+                name_span: None,
             }),
             span,
         });
