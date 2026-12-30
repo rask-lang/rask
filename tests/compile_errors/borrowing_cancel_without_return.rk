@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A cancel that falls through to the join is a second use of the handle, so
+// the task is not borrowing (conc.async/B1) and needs cleanup committed.
+struct Big { n: i64 }
+extend Big {
+    func message(self) -> string { return "big" }
+}
+func work(mutate v: Vec<i64>) { v.push(1) }
+func other(mutate v: Vec<i64>) -> void or Big {
+    v.push(2)
+    if v.len() > 5 { return Big(n: 1) }
+}
+func run(mutate left: Vec<i64>, mutate right: Vec<i64>, stop: bool) -> void or Big {
+    using Multitasking {
+        let t = spawn { work(mutate left) }
+        // ERROR: no cleanup committed for a task that is not borrowing [E0882]
+        if stop {
+            t.cancel() catch _ => {}
+        }
+        t.join() catch _ => return Big(n: 2)
+    }
+}
+func main() {
+    mut a: Vec<i64> = Vec.new()
+    mut b: Vec<i64> = Vec.new()
+    run(mutate a, mutate b, true) catch _ => {}
+    println("{a.len()} {b.len()}")
+}

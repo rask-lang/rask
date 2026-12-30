@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// mem.value/VS11: `[x; n]` repeats a `@copies` type whose fields are plain
+// data at any size. `Pair<i128>` is 32 bytes, over the 16-byte cap, so it
+// moves; a tuple of the same fields repeated fine and the pair was refused
+// (#2609). The cap keeps a hidden copy cheap; a repeat writes its n copies out.
+
+@copies
+struct Pair<T> {
+    a: T
+    b: T
+}
+
+func pairs<T: Copy>(x: T) -> [Pair<T>; 3] {
+    return [Pair<T>(a: x, b: x); 3]
+}
+
+test "a @copies pair over 16 bytes repeats" {
+    let x: i128 = 170141183460469231731687303715884105727
+    let ps = [Pair<i128>(a: x, b: 1); 4]
+    assert ps[3].a == x
+    assert ps[0].b == 1
+    let t = [(x, x); 4]
+    assert t[2].1 == x
+}
+
+test "a generic body repeats its @copies pair at a wide type" {
+    let ps = pairs(7i128)
+    assert ps[2].a == 7
+    let nested = [(Pair<i128>(a: 1, b: 2), 3); 2]
+    assert nested[1].0.b == 2
+}

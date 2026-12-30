@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A borrowing task (conc.async/B1) whose error path cancels it and returns.
+// The cancel is the handle's one other use: that path never reaches the join,
+// so the task still borrows `left` instead of carrying it.
+struct Big { n: i64 }
+extend Big {
+    func message(self) -> string { return "big {self.n}" }
+}
+
+func work(mutate v: Vec<i64>) { v.push(1) }
+
+func other(mutate v: Vec<i64>, fail: bool) -> void or Big {
+    v.push(2)
+    if fail { return Big(n: 1) }
+}
+
+func run(mutate left: Vec<i64>, mutate right: Vec<i64>, fail: bool) -> void or Big {
+    using Multitasking {
+        let t = spawn { work(mutate left) }
+        other(mutate right, fail) catch e => {
+            t.cancel() catch _ => {}
+            return e
+        }
+        t.join() catch _ => return Big(n: 2)
+    }
+}
+
+test "the join path keeps both writes" {
+    mut a: Vec<i64> = Vec.new()
+    mut b: Vec<i64> = Vec.new()
+    run(mutate a, mutate b, false) catch _ => { assert false }
+    assert a.len() == 1
+    assert b.len() == 1
+}
+
+test "the error path cancels the task and returns the error" {
+    mut a: Vec<i64> = Vec.new()
+    mut b: Vec<i64> = Vec.new()
+    mut got = 0
+    run(mutate a, mutate b, true) catch e => { got = e.n }
+    assert got == 1
+    assert b.len() == 1
+    // The task is over once cancel returns, so `left` is ours again.
+    a.push(7)
+    assert a[a.len() - 1] == 7
+}

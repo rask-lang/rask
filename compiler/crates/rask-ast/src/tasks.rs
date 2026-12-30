@@ -10,9 +10,10 @@
 //! blocks that may run at once are.
 //!
 //! The shape is read off the statement list: `let h = <spawn>` and, later in
-//! the same list, `h.join()` as the handle's only use. Anything else (the
-//! handle stored, passed, joined in a closure, used twice) leaves the task
-//! carrying, as before.
+//! the same list, `h.join()` as the handle's only use, apart from an
+//! `h.cancel()` on a path that then returns. Anything else (the handle
+//! stored, passed, joined in a closure, used twice on one path) leaves the
+//! task carrying, as before.
 
 use crate::expr::{Expr, ExprKind};
 use crate::stmt::{Stmt, StmtKind};
@@ -31,6 +32,9 @@ pub struct Window<'s> {
     pub join: &'s Stmt,
     /// The `h.join()` call itself.
     pub join_call: &'s Expr,
+    /// The `h.cancel()` calls before the join, each on a path that returns
+    /// right after it. Each ends the task as the join does.
+    pub cancels: Vec<&'s Expr>,
 }
 
 /// The borrowing tasks spawned directly in this statement list.
@@ -41,19 +45,20 @@ pub fn windows(stmts: &[Stmt]) -> Vec<Window<'_>> {
             continue;
         };
         let ExprKind::Spawn { body, .. } = &init.kind else { continue };
-        if let Some(j) = joined_at(name, &stmts[i + 1..]) {
+        if let Some((j, cancels)) = joined_at(name, &stmts[i + 1..]) {
             let j = i + 1 + j;
-            let Some(join_call) = join_on_every_path(&stmts[j], name) else { continue };
-            out.push(Window { spawn: init, body, between: &stmts[i + 1..j], join: &stmts[j], join_call });
+            let Some(join_call) = on_every_path(&stmts[j], name, "join") else { continue };
+            out.push(Window { spawn: init, body, between: &stmts[i + 1..j], join: &stmts[j], join_call, cancels });
         }
     }
     out
 }
 
-/// Where `handle`'s one use is, when that use is `handle.join()` outside any
-/// closure: the index into `rest`.
-fn joined_at(handle: &str, rest: &[Stmt]) -> Option<usize> {
+/// Where `handle` is joined, when that is its one use outside any closure
+/// apart from exit cancels before it: the index into `rest`, and the cancels.
+fn joined_at<'s>(handle: &str, rest: &'s [Stmt]) -> Option<(usize, Vec<&'s Expr>)> {
     let mut found: Option<usize> = None;
+    let mut cancels = Vec::new();
     for (k, stmt) in rest.iter().enumerate() {
         // A new binding of the name ends the old one's uses.
         if let StmtKind::Let { name, .. } | StmtKind::Mut { name, .. } = &stmt.kind {
@@ -65,37 +70,80 @@ fn joined_at(handle: &str, rest: &[Stmt]) -> Option<usize> {
         if uses.total == 0 {
             continue;
         }
-        if found.is_some() || uses.total != 1 || uses.joins != 1 || uses.in_closure != 0 {
+        if found.is_some() || uses.in_closure != 0 {
             return None;
         }
-        found = Some(k);
+        if uses.total == 1 && uses.joins == 1 {
+            found = Some(k);
+            continue;
+        }
+        cancels.extend(exit_cancels(stmt, handle, uses.total)?);
     }
-    found
+    Some((found?, cancels))
 }
 
-/// The `handle.join()` in this statement, when every run of the statement
+/// The `handle.cancel()` calls in `stmt`, when they are all of its `total`
+/// uses and each is followed, in its own statement list, by nothing that
+/// names the handle and then a `return`. Leaving the function is the only
+/// exit taken: a `break` or `continue` may land before the join, which would
+/// then end the task a second time. An `ensure` body runs after the join, so
+/// a cancel there doesn't count.
+fn exit_cancels<'s>(stmt: &'s Stmt, handle: &str, total: usize) -> Option<Vec<&'s Expr>> {
+    struct Lists<'s>(Vec<&'s [Stmt]>);
+    impl<'s> visit::Visit<'s> for Lists<'s> {
+        fn expr(&mut self, e: &'s Expr) -> bool {
+            !matches!(e.kind, ExprKind::Closure { .. } | ExprKind::Spawn { .. })
+        }
+        fn stmt(&mut self, s: &'s Stmt) -> bool {
+            !matches!(s.kind, StmtKind::Ensure { .. })
+        }
+        fn list(&mut self, stmts: &'s [Stmt], _: bool) {
+            self.0.push(stmts);
+        }
+    }
+    let mut lists = Lists(Vec::new());
+    visit::visit_stmt(stmt, &mut lists);
+    let mut out = Vec::new();
+    for list in lists.0 {
+        for (k, s) in list.iter().enumerate() {
+            if count_uses(s, handle).total != 1 {
+                continue;
+            }
+            let Some(cancel) = on_every_path(s, handle, "cancel") else { continue };
+            let after = &list[k + 1..];
+            let returns = matches!(list.last().map(|l| &l.kind), Some(StmtKind::Return(_)));
+            if returns && after.iter().all(|a| count_uses(a, handle).total == 0) {
+                out.push(cancel);
+            }
+        }
+    }
+    (out.len() == total).then_some(out)
+}
+
+/// The `handle.<method>()` in this statement, when every run of the statement
 /// reaches it: the statement is a binding, an assignment, an expression or a
 /// `return`, and the path down to the join goes only through parts that are
 /// always evaluated. A join after `&&` or `??`, in a branch, in a loop or in a
 /// closure may not run, and a frame that returns without it would leave the
 /// task pointing into it.
-fn join_on_every_path<'s>(stmt: &'s Stmt, handle: &str) -> Option<&'s Expr> {
+fn on_every_path<'s>(stmt: &'s Stmt, handle: &str, method: &str) -> Option<&'s Expr> {
     let root = match &stmt.kind {
         StmtKind::Let { init, .. } | StmtKind::Mut { init, .. } => init,
         StmtKind::Assign { value, .. } => value,
         StmtKind::Expr(e) | StmtKind::Return(Some(e)) => e,
         _ => return None,
     };
-    always_reaches(root, handle)
+    always_reaches(root, handle, method)
 }
 
-fn always_reaches<'s>(e: &'s Expr, handle: &str) -> Option<&'s Expr> {
+fn always_reaches<'s>(e: &'s Expr, handle: &str, wanted: &str) -> Option<&'s Expr> {
     use crate::expr::BinOp;
     if let ExprKind::MethodCall { object, method, args, .. } = &e.kind {
-        if method == "join" && args.is_empty() && matches!(&object.kind, ExprKind::Ident(n) if n == handle) {
+        if method == wanted && args.is_empty() && matches!(&object.kind, ExprKind::Ident(n) if n == handle) {
             return Some(e);
         }
     }
+    let always_reaches = |e: &'s Expr, handle: &str| always_reaches(e, handle, wanted);
     let first = |kids: &[&'s Expr]| kids.iter().find_map(|k| always_reaches(k, handle));
     match &e.kind {
         ExprKind::Unwrap { expr, .. }

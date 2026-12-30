@@ -87,3 +87,28 @@ test "a bare type test still means the program's type" {
     }
     assert mine_or(4) is i64
 }
+
+
+func theirs(e: io.IoError) -> string {
+    return match e {
+        io.IoError.BrokenPipe => "pipe",
+        io.IoError.NotFound(path) => "missing {path}",
+        _ => "other",
+    }
+}
+
+func ours(e: IoError) -> string {
+    return match e {
+        IoError.Mine => "mine",
+    }
+}
+
+// The module stayed on the pattern only as far as the checker: with the
+// program's `IoError` in scope, `io.IoError.BrokenPipe` was read as the
+// program's enum and rejected, E0954 (#2298).
+test "a qualified variant pattern means the module's enum" {
+    assert theirs(io.IoError.BrokenPipe) == "pipe"
+    assert theirs(io.IoError.NotFound("x")) == "missing x"
+    assert ours(IoError.Mine) == "mine"
+    assert io.IoError.BrokenPipe is io.IoError.BrokenPipe
+}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-//! Publishing — struct.build/PB1-PB7, SG1-SG2.
+//! Publishing — struct.build/PB1-PB7, PB9, SG1-SG2.
 //!
 //! `rask publish` validates metadata, builds a reproducible tarball,
 //! signs it with Ed25519 (SG1), and uploads it to the registry.
@@ -118,6 +118,9 @@ pub fn cmd_publish(path: &str, dry_run: bool, unsigned: bool, verbose: bool) {
             process::exit(1);
         }
     }
+
+    // PB9: a reminder that sketches shipped, never a gate.
+    report_inferred_signatures(&root);
 
     // PB6: Build reproducible tarball
     // A file of this process's own, so two publishes or dry runs at once
@@ -299,4 +302,29 @@ pub fn cmd_yank(pkg_name: &str, version: &str) {
             process::exit(1);
         }
     }
+}
+
+/// PB9: count the non-public functions whose signatures are inferred.
+fn report_inferred_signatures(root: &Path) {
+    let found = super::lint::inferred_signatures(root);
+    if found.is_empty() {
+        return;
+    }
+    const SHOWN: usize = 2;
+    let n = found.len();
+    eprintln!(
+        "{} [struct.build/PB9]: {n} non-public {}",
+        "WARNING".yellow().bold(),
+        if n == 1 { "function has an inferred signature" } else { "functions have inferred signatures" },
+    );
+    eprintln!("   |");
+    for (path, line, text) in found.iter().take(SHOWN) {
+        let shown = path.strip_prefix(root).unwrap_or(path);
+        eprintln!("{}:{line}  {text}", shown.display());
+    }
+    if n > SHOWN {
+        eprintln!("   ... {} more (rask lint --rule idiom/inferred-signature for the full list)", n - SHOWN);
+    }
+    eprintln!("   |");
+    eprintln!("FIX: `rask lint --rule idiom/inferred-signature --fix` writes them, or ignore: this is not a gate.");
 }

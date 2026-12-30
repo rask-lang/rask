@@ -1,0 +1,4 @@
+struct 1!
+other!
+5
+struct 2!

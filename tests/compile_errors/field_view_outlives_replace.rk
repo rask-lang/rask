@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A field read is a view until its block ends, and writing over the field
+// A field read is a view until its last use, and writing over the field
 // frees what it views (mem.borrowing/S1, S5, E0958, #1838).
 //
 // `let old = p.f` followed by `p.f = …` in the same block, with nothing in

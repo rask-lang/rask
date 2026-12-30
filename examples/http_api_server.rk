@@ -24,12 +24,6 @@ struct CreateUserRequest {
     public email: string
 }
 
-struct UserResponse {
-    public id: i64
-    public name: string
-    public email: string
-}
-
 struct ErrorResponse {
     public error: string
 }
@@ -81,18 +75,14 @@ func handle(req: Request) -> Response {
 
 func list_users() -> Response {
     let users = with db.read() as d {
-        d.users.values().map(|u| UserResponse(
-            id: u.id
-            name: u.name
-            email: u.email
-        )).to_vec()
+        d.users.values().map(|u| u.clone()).to_vec()
     }
     return Response.json(json.encode(users))
 }
 
 func get_user(id: i64) -> Response {
-    let found: UserResponse? = with db.read() as d {
-        if d.users.get(id)? as u { UserResponse(id: u.id, name: u.name, email: u.email) } else { none }
+    let found: User? = with db.read() as d {
+        if d.users.get(id)? as u { u.clone() } else { none }
     }
 
     if found? as view {
@@ -111,7 +101,7 @@ func create_user(body: string) -> Response {
         d.next_id += 1
         let user = User(id, name: req.name, email: req.email)
         d.users.insert(id, user.clone())
-        UserResponse(id: user.id, name: user.name, email: user.email)
+        user
     }
 
     return Response.json(json.encode(user)).with_status(201)

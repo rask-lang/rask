@@ -2918,7 +2918,7 @@ impl<'a> MirLowerer<'a> {
     /// before lowering or the program doesn't compile, so reaching this means
     /// a block was made after the fold ran.
     fn lower_comptime(&mut self, body: &[Stmt]) -> Result<TypedOperand, LoweringError> {
-        if self.ctx.comptime_inline {
+        if self.runs_while_compiling() {
             return self.lower_block(body);
         }
         Err(LoweringError::InvalidConstruct(
@@ -2934,13 +2934,13 @@ impl<'a> MirLowerer<'a> {
         if let Some(taken) = self.try_eval_comptime_if_locally(stmt) {
             return self.lower_block(taken);
         }
-        if let Some(super::FoldedStmt::Branch(first)) = self.ctx.folded.statements.get(&stmt.id) {
+        if let Some(super::FoldedStmt::Branch(arm)) = self.ctx.folded.statements.get(&stmt.id) {
             let taken = rask_ast::comptime_if::parts(stmt)
-                .and_then(|(_, then_branch, else_branch)| rask_ast::comptime_if::branch(*first, then_branch, else_branch))
+                .and_then(|(_, then_branch, else_branch)| rask_ast::comptime_if::arm(then_branch, else_branch, *arm))
                 .ok_or_else(|| LoweringError::InvalidConstruct("a settled `comptime if` has no branch to keep".to_string()))?;
             return self.lower_block(taken);
         }
-        if self.ctx.comptime_inline {
+        if self.runs_while_compiling() {
             return self.lower_expr(if_expr);
         }
         Err(LoweringError::InvalidConstruct(
@@ -4013,6 +4013,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind,
+            bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(dst, view);
@@ -4169,6 +4170,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Field,
+            bound_out_of: None,
             by_instance,
         };
         self.builder.note_view(*t, view);
@@ -4288,6 +4290,7 @@ impl<'a> MirLowerer<'a> {
             bound: None,
             mutable: false,
             kind: crate::ViewKind::Element { holder, lender },
+            bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
         };
         self.builder.note_view(*t, view);
@@ -5246,6 +5249,7 @@ impl<'a> MirLowerer<'a> {
                                     bound: None,
                                     mutable: false,
                                     kind: crate::ViewKind::Field,
+                                    bound_out_of: None,
                                     by_instance: false,
                                 };
                                 self.builder.note_view(tmp, view);
@@ -9923,6 +9927,33 @@ impl<'a> MirLowerer<'a> {
         let vec_ty = MirType::SimdVector { elem: Box::new(out_elem.clone()), lanes };
         let result = self.builder.alloc_temp(vec_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
+        // An operation whose vector instruction gives each lane the scalar
+        // instruction's bits stays whole, for codegen to emit as vector
+        // instructions (type.simd/DT1). The rest are one scalar operation
+        // per lane, below.
+        let whole = match &op {
+            Op::Binary(bin, rhs, rhs_is_vector) => Some((
+                crate::LaneOp::Binary(*bin),
+                Some(if *rhs_is_vector {
+                    crate::LaneRight::Vector(rhs.clone())
+                } else {
+                    crate::LaneRight::Scalar(rhs.clone())
+                }),
+            )),
+            Op::Unary(un) => Some((crate::LaneOp::Unary(*un), None)),
+            Op::Copy => None,
+        };
+        if let Some((lane_op, right)) = whole.filter(|(o, _)| o.takes_whole_vectors(elem)) {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::LaneOp {
+                dst: result,
+                op: lane_op,
+                left: obj_op.clone(),
+                right,
+                elem: elem.clone(),
+                lanes,
+            }));
+            return Ok(Some((MirOperand::Local(result), vec_ty)));
+        }
         let lane_of = |this: &mut Self, base: &MirOperand, i: u32| -> MirOperand {
             let lane = this.builder.alloc_temp(elem.clone());
             this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
