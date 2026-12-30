@@ -24,7 +24,7 @@ result = select {
 }!
 ```
 
-Timeouts use `Timer.after(duration)` which returns a receiver that fires once — regular receive arm, no special syntax.
+Timeouts use `Timer.after(duration)` which returns a receiver that fires once — regular receive arm, no special syntax. It fires once in total, not once per clone (`conc.async/CH5`).
 
 ## Selection Policy
 

@@ -57,3 +57,16 @@ func main() {
     let b = Bits(i: 1065353216)
     println("{unsafe b.f}")
 }
+
+// `usize` and `isize` are plain numbers like any other integer (#2608).
+union Word {
+    a: usize
+    b: isize
+    c: f64
+}
+
+test "a union holds pointer-sized integers" {
+    let w = Word(a: 5)
+    assert unsafe w.b == 5
+    assert reflect.size_of<Word>() == 8
+}

@@ -223,7 +223,7 @@ Fences enforce ordering without an atomic variable. Both are free functions in `
 | `fence(MemoryOrder.SeqCst)` | Full memory barrier |
 | `compiler_fence(order)` | Prevents compiler reordering only (no CPU barrier) |
 
-`compiler_fence` is for signal handlers, memory-mapped I/O, or when hardware provides ordering guarantees.
+`compiler_fence` is for signal handlers, or when hardware provides ordering guarantees. Memory-mapped I/O needs volatile access, which Rask doesn't have yet (`mem.model/OP2`).
 
 <!-- test: skip -->
 ```rask
@@ -393,7 +393,7 @@ The cost of the generic surface — operation families that vary by payload — 
 
 Users who need an "empty" state add their own sentinel field — visible in the struct definition, checked by their own code.
 
-**C interop:** Atomic types are ABI-compatible with C11 `_Atomic` types and C++ `std::atomic`.
+**C interop:** Atomic types are ABI-compatible with C11 `_Atomic` types and C++ `std::atomic`. Their orders mean what C11's do (`mem.model/MM1`).
 
 ### Patterns & Guidance
 

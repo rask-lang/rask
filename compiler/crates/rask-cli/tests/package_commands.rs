@@ -508,6 +508,7 @@ fn publish_does_not_use_a_tarball_path_another_process_holds() {
         "schema = \"rask-package@1\"\n\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"d\"\nlicense = \"MIT\"\n",
     );
     dir.write("main.rk", "func main() {\n    println(\"hi\")\n}\n");
+    ok(dir.path(), &["api", "--write", "."]);
     let tmp = TempDir::new("tmp");
     fs::create_dir_all(tmp.path().join("demo-0.1.0.tar.gz")).unwrap();
     let run = rask_env(dir.path(), &["publish", "--dry-run", "--unsigned", "."], &[("TMPDIR", tmp.path())]);

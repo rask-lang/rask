@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual/GC17: an uncalled function's untyped parameter waits for a
+// call, and so does what depends on it, but the rest of the body is checked.
+
+func unused(x) {
+    let n = x.len()
+    // ERROR: couldn't work out the type of `w` [E0361]
+    let w = Vec.new()
+    // ERROR: mismatched types [E0308]
+    let k: string = 5
+    return n
+}
+
+func main() {
+    println("ok")
+}

@@ -8,7 +8,7 @@ use rask_ast::ty::TypeExpr;
 
 use super::type_defs::Callee;
 
-use rask_types::{MethodSig, SelfParam, TypeDef};
+use rask_types::{MethodOrigin, MethodSig, SelfParam, TypeDef};
 use super::type_table::{Fit, TypeOwner};
 use super::generics::bind_header_patterns;
 use super::errors::TypeError;
@@ -584,10 +584,37 @@ impl TypeChecker {
         let ret_ty = self.project_method_type(method_sig, &method_sig.ret, &subst, span);
         let ret_substituted = Self::substitute_type_params(&ret_ty, &subst);
         let ret_substituted = self.freshen_free_type_params(&ret_substituted, &mut method_params);
-        if self.unify(&ret_substituted, ret, span)? {
+        if self.settle_call_value(&ret_substituted, ret, call_node, span)? {
             progress = true;
         }
         Ok(progress)
+    }
+
+    /// The call's value, once its method is known, meets what its result was
+    /// already pinned to. A deferred call (a method on an unsuffixed literal)
+    /// can find `ret` settled by the slot it went into: `let n: u32 =
+    /// (1.5).to_bits()` pinned it to `u32` before `to_bits` was looked up. An
+    /// integer then goes into that slot by the slot rule (CV1a): it widens at
+    /// the call, or it doesn't fit.
+    fn settle_call_value(
+        &mut self,
+        actual: &Type,
+        ret: &Type,
+        call_node: Option<NodeId>,
+        span: Span,
+    ) -> Result<bool, TypeError> {
+        let pinned = self.ctx.apply(ret);
+        let value = self.ctx.apply(actual);
+        if let Some(node) = call_node {
+            if value != pinned && Self::int_shape(&value).is_some() && Self::int_shape(&pinned).is_some() {
+                if Self::is_integer_widening(&value, &pinned) {
+                    self.arm_widenings.entry(node).or_insert_with(|| pinned.clone());
+                    return Ok(false);
+                }
+                return Err(TypeError::NarrowingNeedsPolicy { from: value, to: pinned, span });
+            }
+        }
+        self.unify(actual, ret, span)
     }
 
     fn note_method_type_args(
@@ -639,18 +666,87 @@ impl TypeChecker {
     }
 
     /// The newtype a clone of `ty` would reach without one to run: `ty`
-    /// itself, or a part an optional, tuple, array or result clones part by
-    /// part. A newtype has `clone` only from its `extend` blocks or its
-    /// `implements` list (type.aliases/T10).
+    /// itself, or a part that `ty`'s clone copies part by part. A newtype
+    /// has `clone` only from its `extend` blocks or its `implements` list
+    /// (type.aliases/T10).
+    ///
+    /// The parts are an optional's, tuple's, array's or result's, a `Vec`'s
+    /// elements, a `Map`'s keys and values, and the fields or payloads of a
+    /// struct or enum that writes no `clone` of its own. A struct holding a
+    /// `Names` derived no clone, and `h.clone()` then copied it in place,
+    /// leaving both copies owning the one vector (#2668).
+    /// The `where` clause of the written `clone` a generic receiver runs,
+    /// noted as obligations on the receiver's arguments.
+    fn note_written_clone_bounds(&mut self, settled: &Type, span: rask_ast::Span) {
+        let Type::Generic { base, args } = settled else { return };
+        let (methods, type_params) = match self.types.get(*base) {
+            Some(TypeDef::Struct { methods, type_params, .. })
+            | Some(TypeDef::Enum { methods, type_params, .. })
+            | Some(TypeDef::NominalAlias { methods, type_params, .. }) => (methods, type_params),
+            _ => return,
+        };
+        let Some(sig) = methods
+            .iter()
+            .find(|m| m.name == "clone" && m.origin == MethodOrigin::Declared && !m.owner_bounds.is_empty())
+        else {
+            return;
+        };
+        let bounds = sig.owner_bounds.clone();
+        let mut pairs: Vec<(String, Type)> = Self::build_type_param_subst(type_params, args)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        let header: Vec<(String, Type)> =
+            self.build_owner_pattern_subst(&sig.owner_patterns, &sig.header_params, args).into_iter().collect();
+        pairs.extend(header);
+        self.note_bound_obligations(&pairs, bounds.iter().map(|(n, b)| (n, b)), span);
+    }
+
     fn uncloneable_newtype_part(&self, ty: &Type) -> Option<Type> {
+        self.uncloneable_newtype_part_in(ty, &mut std::collections::HashSet::new())
+    }
+
+    /// What a struct or enum's arguments come to for `uncloneable_newtype_part`:
+    /// the types left once the wrappers it looks through are taken away
+    /// (`Err`), and each generic struct or enum as its declaration (`Ok`)
+    /// plus its arguments' own. Keyed on
+    /// the whole type, `Grow<T> { next: Vec<Grow<(T, T)>> }` met a new one at
+    /// every level, and the walk ran until memory gave out.
+    fn clone_walk_key(&self, ty: &Type, out: &mut Vec<Result<rask_types::TypeId, Type>>) {
         if let Some(inner) = ty.as_option() {
-            return self.uncloneable_newtype_part(inner);
+            return self.clone_walk_key(inner, out);
         }
         match ty {
-            Type::Tuple(parts) => parts.iter().find_map(|t| self.uncloneable_newtype_part(t)),
-            Type::Array { elem, .. } => self.uncloneable_newtype_part(elem),
+            Type::Tuple(parts) => parts.iter().for_each(|t| self.clone_walk_key(t, out)),
+            Type::Array { elem, .. } => self.clone_walk_key(elem, out),
             Type::Result { ok, err } => {
-                self.uncloneable_newtype_part(ok).or_else(|| self.uncloneable_newtype_part(err))
+                self.clone_walk_key(ok, out);
+                self.clone_walk_key(err, out);
+            }
+            Type::Generic { base, args } => {
+                if !out.contains(&Ok(*base)) {
+                    out.push(Ok(*base));
+                }
+                args.iter().for_each(|rask_types::GenericArg::Type(t)| self.clone_walk_key(t, out));
+            }
+            _ if !out.contains(&Err(ty.clone())) => out.push(Err(ty.clone())),
+            _ => {}
+        }
+    }
+
+    fn uncloneable_newtype_part_in(
+        &self,
+        ty: &Type,
+        seen: &mut std::collections::HashSet<(rask_types::TypeId, Vec<Result<rask_types::TypeId, Type>>)>,
+    ) -> Option<Type> {
+        if let Some(inner) = ty.as_option() {
+            return self.uncloneable_newtype_part_in(inner, seen);
+        }
+        match ty {
+            Type::Tuple(parts) => parts.iter().find_map(|t| self.uncloneable_newtype_part_in(t, seen)),
+            Type::Array { elem, .. } => self.uncloneable_newtype_part_in(elem, seen),
+            Type::Result { ok, err } => {
+                self.uncloneable_newtype_part_in(ok, seen).or_else(|| self.uncloneable_newtype_part_in(err, seen))
             }
             // A newtype that writes its own `clone`, for every instance
             // (`extend Ws<T>`) or one (`extend Ws<i64>`), answers for itself:
@@ -661,6 +757,42 @@ impl TypeChecker {
                     && !self.type_has_method_in(ty, "clone", &self.types.type_params_in_scope()) =>
             {
                 Some(ty.clone())
+            }
+            Type::Generic { base, args }
+                if self.types.declared_by_stdlib(*base)
+                    && matches!(self.types.type_name(*base).as_str(), "Vec" | "Map") =>
+            {
+                args.iter().find_map(|rask_types::GenericArg::Type(t)| self.uncloneable_newtype_part_in(t, seen))
+            }
+            Type::Named(id) | Type::Generic { base: id, .. } => {
+                let args: &[rask_types::GenericArg] = match ty {
+                    Type::Generic { args, .. } => args,
+                    _ => &[],
+                };
+                let (parts, type_params, methods) = match self.types.get(*id)? {
+                    TypeDef::Struct { fields, type_params, methods, .. } => {
+                        (fields.iter().map(|(_, t)| t).collect::<Vec<_>>(), type_params, methods)
+                    }
+                    TypeDef::Enum { variants, type_params, methods, .. } => {
+                        (variants.iter().flat_map(|(_, f)| f).collect(), type_params, methods)
+                    }
+                    _ => return None,
+                };
+                // A derived clone clones each field with the field's own
+                // `clone`, so it asks the fields at these arguments:
+                // `Box2<Names>` holds a `Names` however `Box2<T>` derived.
+                let written = methods.iter().any(|m| m.name == "clone" && m.origin == rask_types::MethodOrigin::Declared)
+                    || self.types.filed_methods.contains_key(&(*id, "clone".to_string()));
+                let mut key = Vec::new();
+                args.iter().for_each(|rask_types::GenericArg::Type(t)| self.clone_walk_key(t, &mut key));
+                if written || !seen.insert((*id, key)) {
+                    return None;
+                }
+                let subst = super::TypeTable::generic_field_subst(type_params, args);
+                parts.into_iter().find_map(|t| {
+                    let t = super::TypeTable::substitute_generic_field(t, &subst);
+                    self.uncloneable_newtype_part_in(&t, seen)
+                })
             }
             _ => None,
         }
@@ -712,6 +844,29 @@ impl TypeChecker {
                 name.as_str(),
                 "Vec" | "Map" | "Set" | "Rack"
             ),
+            // A generic body is checked with `T`'s bounds (GC23), so `{x}`
+            // needs one that renders: `T: Displayable`, or `T: Error`, whose
+            // `message` stands in for `to_string` (std.fmt/D5). Saying yes to
+            // every parameter let `"{x}"` through for any `T`, and the instance
+            // then printed a `Vec`'s buffer address or asked codegen for a
+            // `to_string` the struct never wrote (#2635).
+            Type::UnresolvedNamed(p) if self.types.is_type_param_in_scope(p) => {
+                let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+                self.current_type_param_bounds.get(p).is_some_and(|bounds| {
+                    bounds.iter().any(|b| {
+                        checker.interface_methods_written(b).iter().any(|m| {
+                            // The renderer's call is `x.to_string()` read
+                            // through `self`, and its result is spliced in as
+                            // text: a static, a consuming one, or one that
+                            // returns anything but `string` doesn't render.
+                            (m.name == "to_string" || m.name == "message")
+                                && m.params.is_empty()
+                                && m.self_param == SelfParam::Value
+                                && m.ret == Type::String
+                        })
+                    })
+                })
+            }
             _ => true,
         }
     }
@@ -1009,6 +1164,18 @@ impl TypeChecker {
             }
             let progress = self.unify(&ty, &ret, span)?;
             let settled = self.ctx.apply(&ty);
+            // The same inside a tuple, optional, array, collection or struct:
+            // `(K, V)` clones only when `K` and `V` do, `Wr<T>`'s derived
+            // `clone` only when `T` does. Let through, the body lowered for
+            // an unbounded `V` and the closure check refused what the checker
+            // had passed. Held as a bound on the receiver, the check `==`
+            // on a `Wr<T>` gets.
+            let names_param = settled.contains(&|t| matches!(t, Type::UnresolvedNamed(n) if self.types.is_type_param_in_scope(n)));
+            if !self.in_derived_body && names_param {
+                let receiver = "Self".to_string();
+                let cloneable = vec![TypeExpr::named("Cloneable")];
+                self.note_bound_obligations(&[(receiver.clone(), settled.clone())], [(&receiver, &cloneable)], span);
+            }
             let handle = self.types.clone_call_handle(&settled);
             if let Some(handle) = handle {
                 let inherited = self.types.inherited_clone(&settled);
@@ -1039,7 +1206,19 @@ impl TypeChecker {
             // `c.clone()` and `(c, 1).clone()` have no clone to run. Let
             // through, they reached lowering with nothing to dispatch to.
             if let Some(part) = self.uncloneable_newtype_part(&settled) {
-                self.errors.push(TypeError::NoSuchMethod { ty: part, method, span });
+                if part == settled {
+                    self.errors.push(TypeError::NoSuchMethod { ty: part, method, span });
+                } else {
+                    let can_write_clone = matches!(&settled, Type::Named(id) | Type::Generic { base: id, .. }
+                        if matches!(self.types.get(*id), Some(TypeDef::Struct { .. } | TypeDef::Enum { .. }))
+                            && !self.types.declared_by_stdlib(*id));
+                    self.errors.push(TypeError::CloneNewtypePart {
+                        ty: self.types.display_type(&settled),
+                        part: self.types.display_type(&part),
+                        can_write_clone,
+                        span,
+                    });
+                }
                 return Ok(progress);
             }
             // A struct or enum clones by the `clone` it derived or wrote. One
@@ -1052,6 +1231,14 @@ impl TypeChecker {
                     span,
                 });
                 return Ok(progress);
+            }
+            // A written `clone` in a `where` block runs only for receivers that
+            // meet the clause (CC3), the check every other method call gets.
+            // `Set<T>.clone` sits under `where T: Cloneable`; skipped here,
+            // `Set<Tag>.clone()` with a newtype `Tag` that never said
+            // `Cloneable` lowered to a copy that shared its buffers.
+            if !self.in_derived_body {
+                self.note_written_clone_bounds(&settled, span);
             }
             // A clone's result is its receiver's type, so unifying settles both.
             // But this arm answers before the `Var` handling further down, which
@@ -1198,6 +1385,7 @@ impl TypeChecker {
                     is_wrapper: matches!(ty, Type::Result { .. }) || ty.is_option(),
                     interpolated: method == "__fmt",
                     fallible_text: self.fallible_text_method(&ty),
+                    type_param: matches!(&ty, Type::UnresolvedNamed(p) if self.types.is_type_param_in_scope(p)),
                     span,
                 });
             }
@@ -1883,7 +2071,21 @@ impl TypeChecker {
                         });
                         return Ok(false);
                     }
-                    fits.first().map(|(m, _)| *m)
+                    // Two blocks may share a header shape when a `where`
+                    // clause keeps them apart (`extend Opt<T> where T: Show`
+                    // and `extend Opt<string>`): the one whose clause the
+                    // receiver's arguments fail isn't this receiver's.
+                    let clause_holds = |m: &MethodSig| {
+                        let names = self.types.header_names(&m.owner_patterns, &m.header_params, *base, generic_args);
+                        m.owner_bounds.iter().all(|(p, bounds)| {
+                            let Some(t) = names.get(p) else { return true };
+                            let t = self.resolve_named(&self.ctx.apply(t));
+                            let known = !t.contains(&|x| matches!(x, Type::Var(_) | Type::UnresolvedNamed(_)));
+                            !known || bounds.iter().all(|b| self.meets_bound(&t, b, &[]))
+                        })
+                    };
+                    let kept: Vec<&MethodSig> = fits.iter().map(|(m, _)| *m).filter(|m| clause_holds(m)).collect();
+                    kept.first().copied().or_else(|| fits.first().map(|(m, _)| *m))
                 } else {
                     candidates.first().copied()
                 };
@@ -2174,13 +2376,7 @@ impl TypeChecker {
     fn type_param_bound_declares(&self, param: &str, method: &str) -> bool {
         let checker = crate::interfaces::InterfaceChecker::new(&self.types);
         self.current_type_param_bounds.get(param).is_some_and(|bounds| {
-            bounds.iter().any(|b| {
-                // G1a: every type `T: Copy` admits copies, so it clones too.
-                if b.bare_name() == Some("Copy") {
-                    return checker.stdlib_interface_methods("Cloneable").iter().any(|m| m.name == method);
-                }
-                checker.interface_methods_written(b).iter().any(|m| m.name == method)
-            })
+            bounds.iter().any(|b| checker.methods_bound_gives(b).iter().any(|m| m.name == method))
         })
     }
 
@@ -2587,7 +2783,7 @@ impl TypeChecker {
         };
         if let Err(e) = self
             .reject_int_float_mix(method, ty, &elem, span)
-            .and_then(|()| self.unify_lane_scalar(&elem, ty, span).map(drop))
+            .and_then(|()| self.unify(&elem, ty, span).map(drop))
         {
             let _ = self.unify(ret, &answer, span);
             return Some(Err(e));
@@ -2895,7 +3091,8 @@ impl TypeChecker {
         // lowering stopped seeing the constructor and sent on a null handle.
         match (type_name, method) {
             ("Channel", "buffered") if args.len() == 1 => {
-                self.unify(&args[0], &Type::U64, span)?;
+                let capacity = self.method_arg(call_node, 0);
+                self.coerce_arg(&Type::U64, &args[0], capacity, span)?;
                 let ends = self.channel_ends(&inner_args);
                 self.unify(ret, &ends, span)
             }
@@ -3858,7 +4055,7 @@ impl TypeChecker {
                     let _ = self.unify(ret, ty, span);
                     return Err(TypeError::Mismatch { expected: (**elem).clone(), found: arg, span, convert: Default::default() });
                 }
-                let progress = self.unify_lane_scalar(elem, &arg, span)?;
+                let progress = self.unify(elem, &arg, span)?;
                 Ok(self.unify(ret, ty, span)? || progress)
             }
             // type.simd/CMP1, CMP2: lane by lane, into a mask.
@@ -3915,7 +4112,7 @@ impl TypeChecker {
             match self.resolve_named(&self.ctx.apply(&arg)) {
                 Type::SimdVector { .. } | Type::Error => {}
                 _ => {
-                    if let Err(e) = self.unify_lane_scalar(elem, &arg, span) {
+                    if let Err(e) = self.unify(elem, &arg, span) {
                         return Some(Err(e));
                     }
                     args[i] = ty.clone();
@@ -3931,21 +4128,10 @@ impl TypeChecker {
         let arg = self.resolve_named(&self.ctx.apply(arg));
         match arg {
             Type::SimdVector { .. } => self.unify(ty, &arg, span),
-            _ => self.unify_lane_scalar(elem, &arg, span),
+            // A scalar broadcast to every lane has the lane type itself
+            // (type.simd/A2).
+            _ => self.unify(elem, &arg, span),
         }
-    }
-
-    /// A scalar broadcast to every lane has the lane type itself
-    /// (type.simd/A2). `unify` lets integers of one signedness meet at
-    /// different widths, which here put an `i64` into `i32` lanes and kept
-    /// the low bits.
-    fn unify_lane_scalar(&mut self, elem: &Type, scalar: &Type, span: Span) -> Result<bool, TypeError> {
-        let progress = self.unify(elem, scalar, span)?;
-        let (want, got) = (self.ctx.apply(elem), self.ctx.apply(scalar));
-        if want != got && Self::integer_is_signed(&want).is_some() && Self::integer_is_signed(&got).is_some() {
-            return Err(TypeError::Mismatch { expected: want, found: got, span, convert: Default::default() });
-        }
-        Ok(progress)
     }
 
     pub(super) fn resolve_float_method(
@@ -4289,8 +4475,23 @@ impl TypeChecker {
                 self.could_coincide(o1, o2, params, bound) && self.could_coincide(e1, e2, params, bound)
             }
             (Type::Array { elem: e1, len: l1 }, Type::Array { elem: e2, len: l2 }) => l1 == l2 && self.could_coincide(e1, e2, params, bound),
+            (Type::Fn { params: p1, ret: r1 }, Type::Fn { params: p2, ret: r2 }) => {
+                p1.len() == p2.len()
+                    && p1.iter().zip(p2).all(|(x, y)| x.mode == y.mode && self.could_coincide(&x.ty, &y.ty, params, bound))
+                    && self.could_coincide(r1, r2, params, bound)
+            }
             _ => a == b,
         }
+    }
+
+    /// Whether `ty`, with the parameters bound so far filled in, contains
+    /// `name`. `T` against `Vec<U>` while `U` is bound to `Vec<T>` does.
+    fn reaches_param(ty: &Type, name: &str, bound: &HashMap<String, Type>) -> bool {
+        ty.contains(&|t| match t {
+            Type::UnresolvedNamed(n) if n == name => true,
+            Type::UnresolvedNamed(n) => bound.get(n).is_some_and(|b| Self::reaches_param(b, name, bound)),
+            _ => false,
+        })
     }
 
     fn bind_param(&self, name: String, other: &Type, params: &[String], bound: &mut HashMap<String, Type>) -> bool {
@@ -4300,7 +4501,7 @@ impl TypeChecker {
         if let Some(prev) = bound.get(&name).cloned() {
             return self.could_coincide(&prev, other, params, bound);
         }
-        if mentions_param(other, &name) {
+        if Self::reaches_param(other, &name, bound) {
             return false;
         }
         bound.insert(name, other.clone());
@@ -4424,17 +4625,8 @@ fn all_fit(verdicts: impl Iterator<Item = Option<bool>>) -> Option<bool> {
 }
 
 /// Does `ty` name the type parameter `name` anywhere inside it?
-fn mentions_param(ty: &Type, name: &str) -> bool {
-    match ty {
-        Type::UnresolvedNamed(n) => n == name,
-        Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.iter().any(|a| match a {
-            GenericArg::Type(t) => mentions_param(t, name),
-        }),
-        Type::Tuple(items) => items.iter().any(|t| mentions_param(t, name)),
-        Type::Result { ok, err } => mentions_param(ok, name) || mentions_param(err, name),
-        Type::Array { elem, .. } => mentions_param(elem, name),
-        _ => false,
-    }
+pub(super) fn mentions_param(ty: &Type, name: &str) -> bool {
+    ty.contains(&|t| matches!(t, Type::UnresolvedNamed(n) if n == name))
 }
 
 /// The type parameters a method signature declares for itself.

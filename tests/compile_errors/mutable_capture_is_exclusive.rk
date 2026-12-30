@@ -111,3 +111,27 @@ func reading_closures_dont_conflict() {
     show()
     println("{double()}")
 }
+
+// The hold is per field (mem.borrowing/F4): a closure that writes `w.physics`
+// leaves `w.meshes` free, and the error names the field it holds.
+struct Physics { steps: i64 }
+struct World { physics: Physics, meshes: Vec<i64> }
+
+func step(mutate p: Physics) { p.steps += 1 }
+
+func a_read_of_the_held_field() {
+    mut w = World(physics: Physics(steps: 0), meshes: Vec.new())
+    let a = || { step(mutate w.physics) }
+    // ERROR: `w.physics` is already captured for writing by `a` [E0878]
+    println("{w.physics.steps}")
+    a()
+}
+
+func other_fields_stay_free() {
+    mut w = World(physics: Physics(steps: 0), meshes: Vec.new())
+    let a = || { step(mutate w.physics) }
+    let b = || { w.meshes.push(1) }
+    a()
+    b()
+    println("{w.physics.steps} {w.meshes.len()}")
+}

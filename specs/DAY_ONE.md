@@ -22,7 +22,7 @@ This page is a budget. If it stops fitting on a page, the language got bigger â€
 
 6. **Optionals.** `T?` is "value or absent." `if x? as v` tests and binds; `x ?? v` supplies a value instead; `try x` propagates the absence. `try` is shared with errors; the fallback word is not â€” `?` marks something missing, `catch` something failed.
 
-7. **Collections.** `Vec<T>` and `Map<K, V>`. Read an element inline (`v[i].field`) or through a view (`let r = v[i]`, read-only until the block ends). Write inline or with `with v[i] as x { ... }` for several statements.
+7. **Collections.** `Vec<T>` and `Map<K, V>`. Read an element inline (`v[i].field`) or through a view (`let r = v[i]`, read-only until its last use). Write inline or with `with v[i] as x { ... }` for several statements.
 
 8. **Strings.** `string` is immutable and copies freely. Interpolation: `"hi {name}"`.
 

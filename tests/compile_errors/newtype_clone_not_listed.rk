@@ -12,9 +12,9 @@ func main() {
     let c = Cb(|| n)
     // ERROR: Cb doesn't list Cloneable [E0313]
     let d = c.clone()
-    // ERROR: nor inside a tuple [E0313]
+    // ERROR: nor inside a tuple [E1017]
     let t = (Id(1), 2).clone()
     let o: Id? = Id(3)
-    // ERROR: nor inside an optional [E0313]
+    // ERROR: nor inside an optional [E1017]
     let p = o.clone()
 }

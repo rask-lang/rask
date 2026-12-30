@@ -172,6 +172,43 @@ pub struct CheckResult {
     /// The target and features the program was checked for. Whatever runs it
     /// next has to agree, so it reads them from here.
     pub cfg: CfgConfig,
+    /// The project's own packages, the root first and then its subpackages:
+    /// what `rask.api` is written from (tool.describe/AF1). Empty for loose
+    /// files.
+    pub local_packages: Vec<LocalPackage>,
+}
+
+/// One of the project's own packages, as checked.
+pub struct LocalPackage {
+    pub id: rask_resolve::PackageId,
+    /// How an importer outside the project names it: the root's name, then
+    /// the subdirectories down to it (`parse.lexer`).
+    pub path: Vec<String>,
+    /// Its files, as indexes into `CheckResult::source_files`.
+    pub file_ids: Vec<u16>,
+    pub root_dir: PathBuf,
+}
+
+/// The root package and the local packages under it, never a dependency.
+fn local_packages(registry: &rask_resolve::PackageRegistry, root: rask_resolve::PackageId) -> Vec<LocalPackage> {
+    let Some(root_pkg) = registry.get(root) else { return Vec::new() };
+    let mut out: Vec<LocalPackage> = registry
+        .packages()
+        .iter()
+        .filter(|p| p.id == root || !p.is_external && p.path.starts_with(&root_pkg.path))
+        .map(|p| {
+            let mut path = vec![root_pkg.name.clone()];
+            path.extend(p.path[root_pkg.path.len()..].iter().cloned());
+            LocalPackage {
+                id: p.id,
+                path,
+                file_ids: p.files.iter().map(|f| f.file_id).collect(),
+                root_dir: p.root_dir.clone(),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
 }
 
 /// Result of the full compilation pipeline (through monomorphization).
@@ -254,6 +291,13 @@ pub fn source_map(source_files: &[(PathBuf, String)]) -> rask_ast::SourceMap {
 /// the directory as a file and said "Is a directory", and handed a file
 /// inside the package it checked that file alone.
 pub fn detect_package(file_path: &str) -> Result<Option<PackageContext>, rask_resolve::PackageError> {
+    detect_package_with(file_path, &HashMap::new())
+}
+
+fn detect_package_with(
+    file_path: &str,
+    sources: &HashMap<PathBuf, String>,
+) -> Result<Option<PackageContext>, rask_resolve::PackageError> {
     let path = Path::new(file_path);
     // A directory is the package itself, not a file inside one. Taking
     // `parent()` of `app/` looked one level too far up and found whatever
@@ -267,7 +311,7 @@ pub fn detect_package(file_path: &str) -> Result<Option<PackageContext>, rask_re
         // sub-packages.
         let root = find_project_root(path)
             .unwrap_or_else(|| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
-        return discover_package(&root);
+        return discover_package(&root, sources);
     }
     let Some(dir) = path.parent() else { return Ok(None) };
     let file_dir = if dir.as_os_str().is_empty() {
@@ -278,7 +322,7 @@ pub fn detect_package(file_path: &str) -> Result<Option<PackageContext>, rask_re
     };
 
     let Some(project_root) = find_project_root(&file_dir) else { return Ok(None) };
-    discover_package(&project_root)
+    discover_package(&project_root, sources)
 }
 
 /// Find the project root from a file path (public for output directory logic).
@@ -309,8 +353,12 @@ fn find_project_root(start_dir: &Path) -> Option<PathBuf> {
     }
 }
 
-fn discover_package(root: &Path) -> Result<Option<PackageContext>, rask_resolve::PackageError> {
+fn discover_package(
+    root: &Path,
+    sources: &HashMap<PathBuf, String>,
+) -> Result<Option<PackageContext>, rask_resolve::PackageError> {
     let mut registry = PackageRegistry::new();
+    registry.use_sources(sources.clone());
     // The check path keeps every `test` block — it never strips them, the way a
     // release build does — so it needs the same dev dependencies compiling them
     // requires (struct.build/D4). Without this, `rask check` and
@@ -413,9 +461,20 @@ pub fn program_decls(decls: &[Decl], typed: Option<&TypedProgram>) -> Vec<Decl> 
 /// Auto-detects package context. Accumulates errors from all stages that run,
 /// so callers see everything at once instead of one error category at a time.
 pub fn check_file(path: &str, config: &CompilerConfig) -> PipelineOutput<CheckResult> {
-    match detect_package(path) {
+    check_file_with_sources(path, config, &HashMap::new())
+}
+
+/// `check_file`, reading the files `sources` holds (by canonical path) from
+/// there rather than from disk: what a candidate edit would give, checked
+/// without writing it.
+pub fn check_file_with_sources(
+    path: &str,
+    config: &CompilerConfig,
+    sources: &HashMap<PathBuf, String>,
+) -> PipelineOutput<CheckResult> {
+    match detect_package_with(path, sources) {
         Ok(Some(mut pkg_ctx)) => check_package(&mut pkg_ctx, config),
-        Ok(None) => check_single(path, config),
+        Ok(None) => check_sources(&companion_group(Path::new(path)), config, sources),
         Err(e) => package_error_output(&e),
     }
 }
@@ -445,15 +504,18 @@ fn companion_group(path: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// Check one .rk file, plus its `_test.rk` companion if it has one.
-fn check_single(path: &str, config: &CompilerConfig) -> PipelineOutput<CheckResult> {
-    check_sources(&companion_group(Path::new(path)), config)
-}
-
 /// Check a set of .rk files as one compilation unit (no package context).
-fn check_sources(paths: &[PathBuf], config: &CompilerConfig) -> PipelineOutput<CheckResult> {
+fn check_sources(
+    paths: &[PathBuf],
+    config: &CompilerConfig,
+    in_hand: &HashMap<PathBuf, String>,
+) -> PipelineOutput<CheckResult> {
     let mut loaded: Vec<(PathBuf, String)> = Vec::new();
     for path in paths {
+        if let Some(text) = path.canonicalize().ok().and_then(|c| in_hand.get(&c)) {
+            loaded.push((path.clone(), text.clone()));
+            continue;
+        }
         match std::fs::read_to_string(path) {
             Ok(s) => loaded.push((path.clone(), s)),
             Err(e) => {
@@ -804,7 +866,7 @@ fn check_loaded_scoped(
         }
     }
     };
-    name_template_instances(&mut diags[round_start..], &rounds.instances);
+    name_template_instances(&mut diags, round_start, &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
 
@@ -856,6 +918,7 @@ fn check_loaded_scoped(
             effect_warnings,
             format_calls: desugared.format_calls.clone(),
             cfg: config.cfg.clone(),
+            local_packages: Vec::new(),
         },
         diags,
         source_files,
@@ -865,9 +928,24 @@ fn check_loaded_scoped(
 
 /// An error inside a template is an error in the copies written out from it
 /// (CT50): say which instances those are, since the template's text is what
-/// the error points at.
-fn name_template_instances(diags: &mut [Diagnostic], instances: &[(Span, String)]) {
-    for d in diags.iter_mut().filter(|d| matches!(d.severity, Severity::Error)) {
+/// the error points at. The copies keep the template's spans, so a mistake
+/// every instance makes comes once per copy, word for word: it's reported
+/// once.
+fn name_template_instances(diags: &mut Vec<Diagnostic>, from: usize, instances: &[(Span, String)]) {
+    let in_template = |d: &Diagnostic| {
+        d.labels.first().is_some_and(|l| {
+            instances.iter().any(|(t, _)| t.file_id == l.span.file_id && t.start <= l.span.start && l.span.end <= t.end)
+        })
+    };
+    let mut kept: Vec<Diagnostic> = Vec::new();
+    for d in diags.drain(from..).collect::<Vec<_>>() {
+        if in_template(&d) && kept.contains(&d) {
+            continue;
+        }
+        kept.push(d);
+    }
+    diags.extend(kept);
+    for d in diags[from..].iter_mut().filter(|d| matches!(d.severity, Severity::Error)) {
         let Some(at) = d.labels.first().map(|l| l.span) else { continue };
         let names: Vec<&str> = instances
             .iter()
@@ -1509,7 +1587,7 @@ fn check_package_scoped(
             }
         }
     };
-    name_template_instances(&mut diags[round_start..], &rounds.instances);
+    name_template_instances(&mut diags, round_start, &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
 
@@ -1560,6 +1638,7 @@ fn check_package_scoped(
             effect_warnings,
             format_calls: desugared.format_calls.clone(),
             cfg: config.cfg.clone(),
+            local_packages: local_packages(&pkg_ctx.registry, pkg_ctx.root_id),
         },
         diags,
         source_files,
@@ -1608,7 +1687,7 @@ fn compile_file_rooted(
 ) -> PipelineOutput<CompileResult> {
     match detect_package(path) {
         Ok(Some(mut pkg_ctx)) => compile_package_rooted(&mut pkg_ctx, config, transform, roots),
-        Ok(None) => finalize_compile(check_single(path, config), HashSet::new(), transform, roots),
+        Ok(None) => finalize_compile(check_sources(&companion_group(Path::new(path)), config, &HashMap::new()), HashSet::new(), transform, roots),
         Err(e) => package_error_output(&e),
     }
 }

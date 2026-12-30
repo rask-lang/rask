@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `match` on `Apple or Berry` where both enums have a variant `X` (#2757).
+//
+// The dead-arm check keyed arms by the bare variant name, so `Berry.X` below
+// `Apple.X` read as the same arm again and was rejected as unreachable.
+
+enum Apple {
+    X
+    Y
+}
+
+enum Berry {
+    X
+    Z
+}
+
+func pick(n: i64) -> Apple or Berry {
+    if n == 0 {
+        return Apple.X
+    }
+    if n == 1 {
+        return Berry.X
+    }
+    return Berry.Z
+}
+
+func name(n: i64) -> string {
+    return match pick(n) {
+        Apple.X => "apple x",
+        Apple.Y => "apple y",
+        Berry.X => "berry x",
+        Berry.Z => "berry z",
+    }
+}
+
+test "each enum's X is its own arm" {
+    assert name(0) == "apple x"
+    assert name(1) == "berry x"
+    assert name(2) == "berry z"
+}
