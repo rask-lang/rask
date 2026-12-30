@@ -1228,14 +1228,15 @@ int64_t rask_net_udp_send_to(int64_t fd, int64_t vec_ptr, const RaskStr *addr);
 int64_t rask_net_udp_receive(int64_t fd);
 int64_t rask_net_udp_try_receive(int64_t fd);
 int64_t rask_net_tcp_connect(const RaskStr *addr);
+int64_t rask_net_tcp_connect_within(const RaskStr *addr, int64_t limit_ns);
+int64_t rask_net_set_timeout(int64_t fd, int64_t limit_ns);
 int64_t rask_net_tcp_accept(int64_t listen_fd);
 void    rask_net_close(int64_t fd);
 int64_t rask_net_dup(int64_t fd);
 int64_t rask_net_shutdown_write(int64_t fd);
-int64_t rask_net_read_all(int64_t fd, int64_t out_ptr);
 int64_t rask_net_write_all(int64_t fd, int64_t str_ptr);
 int64_t rask_net_read_bytes(int64_t fd);
-int64_t rask_net_read_some(int64_t fd, int64_t max);
+int64_t rask_net_read_some(int64_t fd, int64_t max, int64_t limit_ns);
 int64_t rask_net_write_bytes(int64_t fd, int64_t vec_ptr);
 void    rask_net_remote_addr(RaskStr *out, int64_t fd);
 void    rask_net_local_addr(RaskStr *out, int64_t fd);
@@ -1614,8 +1615,8 @@ int  rask_cancel_wait_begin(RaskCancelWake *w);
 void rask_cancel_wait_end(void);
 // The waker for a condvar wait: lock `mutex`, broadcast `cond`.
 RaskCancelWake rask_cancel_wake_cond(void *mutex, void *cond);
-// A thread (not a fiber) waiting on a socket; 1 means the task was cancelled.
-int  rask_thread_io_wait(int64_t fd, int64_t want_write);
+// A thread (not a fiber) waiting on a socket, as `rask_io_wait`.
+int  rask_thread_io_wait(int64_t fd, int64_t want_write, int64_t deadline_ns);
 
 // For the runners (green.c, threadpool.c). A new task holds two refs: the
 // handle's and the runner's.
@@ -1654,9 +1655,19 @@ int64_t rask_outside_progress(void);
 
 // Wait until a non-blocking socket is readable (or has a connection to
 // accept), or writable. A green task parks; any other caller blocks in poll.
-// 1 when a cancel ended the wait (conc.async/CN3); the caller fails the
-// operation with ECANCELED.
-int  rask_io_wait(int64_t fd, int64_t want_write);
+// `deadline_ns` is a time on `rask_io_clock_ns`, or 0 to wait for ever.
+// RASK_IO_READY, RASK_IO_CANCELLED when a cancel ended the wait
+// (conc.async/CN3; the caller fails with ECANCELED), RASK_IO_TIMED_OUT when
+// the deadline passed first (the caller fails with ETIMEDOUT).
+#define RASK_IO_READY     0
+#define RASK_IO_CANCELLED 1
+#define RASK_IO_TIMED_OUT 2
+int  rask_io_wait(int64_t fd, int64_t want_write, int64_t deadline_ns);
+// The clock socket deadlines are on: CLOCK_MONOTONIC, sim's clock under sim.
+int64_t rask_io_clock_ns(void);
+// The deadline for a wait of `limit_ns` (above 0) starting now, or 0 (never)
+// when it falls past the end of the clock: a limit of centuries is no limit.
+int64_t rask_io_deadline_after(int64_t limit_ns);
 
 // `using Multitasking(workers: n)` on a build with no green scheduler: the
 // scope installs the count and a task body waits for one of the slots. Inert
@@ -1740,6 +1751,7 @@ int64_t rask_channel_try_recv(RaskRecver *rx, void *data_out);
 
 // Clone a sender (increment refcount). Multiple producers supported.
 RaskSender *rask_sender_clone(RaskSender *tx);
+RaskRecver *rask_recver_clone(RaskRecver *rx);
 
 // Drop sender/receiver. Closes the channel half when refcount hits zero.
 void rask_sender_drop(RaskSender *tx);
@@ -1755,6 +1767,7 @@ int64_t rask_channel_get_rx(int64_t chan);
 void    rask_sender_drop_i64(int64_t tx);
 void    rask_recver_drop_i64(int64_t rx);
 int64_t rask_sender_clone_i64(int64_t tx);
+int64_t rask_recver_clone_i64(int64_t rx);
 int64_t rask_channel_try_recv_into(int64_t rx, int64_t out_ptr);
 int64_t rask_channel_recv_into(int64_t rx, int64_t out_ptr);
 int64_t rask_sender_close_i64(int64_t tx);

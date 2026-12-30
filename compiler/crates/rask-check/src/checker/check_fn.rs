@@ -84,6 +84,8 @@ impl TypeChecker {
     /// rather than pushing inline because the scope has to come back off on
     /// every path out.
     pub(super) fn check_fn(&mut self, f: &FnDecl) {
+        // The type parameters of the type a method is for, already in scope.
+        let owner = self.types.type_params_in_scope();
         let declared: Vec<String> = f.type_params.iter().map(|tp| tp.name.clone()).collect();
         let implied: Vec<String> = rask_ast::type_params::signature_type_param_names(f)
             .into_iter()
@@ -93,11 +95,11 @@ impl TypeChecker {
         let _ = self.types.push_implied_type_params(implied);
         // A stdlib interface's default copied into a program type is the
         // stdlib's code, written against the stdlib's names (#1624).
-        self.in_code_at(f.span, |this| this.check_fn_scoped(f));
+        self.in_code_at(f.span, |this| this.check_fn_scoped(f, &owner));
         self.types.pop_type_params(outer);
     }
 
-    fn check_fn_scoped(&mut self, f: &FnDecl) {
+    fn check_fn_scoped(&mut self, f: &FnDecl, owner: &[String]) {
         let written = f.params.iter().filter_map(|p| p.ty.as_ref()).chain(f.ret_ty.as_ref());
         self.check_param_kinds(&f.type_params, written, f.span);
         // GC5: public functions must have full type annotations
@@ -309,7 +311,11 @@ impl TypeChecker {
             self.span_types.insert((param.name_span.start, param.name_span.end, param.name_span.file_id), ty.clone());
             sig_params.push((param.name.clone(), ty.clone()));
             // RC1/RC3: a `Vec`/`Map` parameter can't hold linear elements.
-            self.note_container_site(param.name_span, ty);
+            self.note_container_site(param.name_span, ty.clone());
+            // The parameter's type meets the bounds its type declares, read
+            // against this function's own: `func f<K>(m: Map<K, i64>)` needs
+            // `K: Hashable`.
+            self.note_type_bounds(&ty, param.name_span);
         }
         // A written `Self` is still the bare name here; the signature says
         // which type it is.
@@ -346,7 +352,7 @@ impl TypeChecker {
         // written: `T.decode(wire)` and `reflect.DecodeWire<T>` mean something
         // only once `T` is a type. It is written out for each instance the
         // program reaches and checked there (`rask-template`).
-        let instance_checked = rask_ast::comptime_if::is_instance_checked(f);
+        let instance_checked = rask_ast::comptime_if::is_instance_checked(f, owner);
         if !instance_checked {
             for stmt in &f.body {
                 self.check_stmt(stmt);
@@ -386,6 +392,7 @@ impl TypeChecker {
 
         // RC1/RC3: a `Vec`/`Map` return type can't hold linear elements.
         self.note_container_site(f.span, resolved_ret_ty.clone());
+        self.note_type_bounds(&resolved_ret_ty, f.span);
 
         // Empty body with non-Unit return type is a missing return (unless it's
         // an interface method declaration with no body — those are handled separately).
@@ -862,6 +869,7 @@ impl TypeChecker {
             // control never reaches past it. One a `break` leaves falls
             // through, and a function ending there has no value to give.
             StmtKind::Loop { label, body } => !Self::loop_can_break(label.as_deref(), body),
+            StmtKind::ComptimeIf(_) => self.blanked_branches.contains(&stmt.id),
             _ => false,
         }
     }

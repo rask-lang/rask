@@ -6,11 +6,13 @@ public struct Vec<T> { }
 
 extend Vec<T> {
     /// Create a new empty vector.
+    @starts_empty
     @native("rask_vec_new")
     @runtime_args(size(T), desc(T))
     public func new() -> Vec<T> {}
 
     /// Create a vector with pre-allocated capacity.
+    @starts_empty
     @native("rask_vec_with_capacity")
     @runtime_args(size(T), n, desc(T))
     public func with_capacity(n: usize) -> Vec<T> {}
@@ -726,10 +728,11 @@ func reorder_parallel<T>(mutate items: Vec<T>, mutate labels: Vec<i64>, target: 
 
 /// A hash map from keys to values.
 @handle(release: "rask_map_free")
-public struct Map<K, V> { }
+public struct Map<K: Hashable, V> { }
 
 extend Map<K, V> {
     /// Create a new empty map.
+    @starts_empty
     @native("rask_map_new")
     @runtime_args(size(K), size(V), hash_eq(K), desc(K), desc(V))
     public func new() -> Map<K, V> {}
@@ -740,6 +743,7 @@ extend Map<K, V> {
     public func from<comptime N: usize>(pairs: [(K, V); N]) -> Map<K, V> {}
 
     /// Create a map with pre-allocated capacity.
+    @starts_empty
     @native("rask_map_new_cap")
     @runtime_args(size(K), size(V), n, hash_eq(K), desc(K), desc(V))
     public func with_capacity(n: usize) -> Map<K, V> {}
@@ -1050,7 +1054,7 @@ extend Wide<T> where T: Comparable {
 ///
 /// The membership test is `contains`, the same word `Vec`, `string` and `Map`
 /// use.
-public struct Set<T> {
+public struct Set<T: Hashable> {
     entries: Map<T, bool>
 }
 
@@ -1121,7 +1125,9 @@ extend Set<T> {
     public func to_vec(self) -> Vec<T> {
         return self.entries.keys().to_vec()
     }
+}
 
+extend Set<T> where T: Cloneable {
     /// Clone the set.
     public func clone(self) -> Set<T> {
         return Set(entries: self.entries.clone())
@@ -1154,7 +1160,7 @@ extend Set<T> where T: Equal {
 /// Written in Rask over `Vec` and `Map`, like `Set`, so both backends run one
 /// source. The key is stored twice — once in its slot, once in the index —
 /// which is why insert clones it.
-public struct OrderedMap<K, V> {
+public struct OrderedMap<K: Hashable, V> {
     slots: Vec<(K, V)?>
     index: Map<K, usize>
     holes: usize

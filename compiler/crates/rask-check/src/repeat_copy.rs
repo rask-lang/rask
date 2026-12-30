@@ -29,7 +29,7 @@ pub fn check(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
                         None => return,
                     },
                 };
-                let plain = |t: &Type| typed.types.plain_verdict_params_move(t, &is_param, &is_copy_param);
+                let plain = |t: &Type| typed.types.repeatable_verdict(t, &is_param, &is_copy_param);
                 if plain(ty) != CopyVerdict::Move {
                     return;
                 }

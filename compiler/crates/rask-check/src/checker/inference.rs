@@ -37,6 +37,17 @@ pub enum TypeConstraint {
         result: Type,
         span: Span,
     },
+    /// type.simd/MM1: a call to a `@lanewise` function. Its arguments met
+    /// `arg` rather than the type parameter `param`; once `arg` settles, a
+    /// vector makes `param` its lane type and the call runs per lane, and
+    /// anything else is `param` itself. Deferred, because an argument's type
+    /// often settles only after the call is walked.
+    Lanewise {
+        param: Type,
+        arg: Type,
+        call: NodeId,
+        span: Span,
+    },
     /// Type must have a method with given signature.
     HasMethod {
         ty: Type,
@@ -166,6 +177,9 @@ pub enum TypeConstraint {
         /// for the backends — a still-wrapped `??` yields the left operand
         /// as-is, a collapsing one yields the payload.
         node: NodeId,
+        /// The fallback, which an integer widening into the payload is
+        /// recorded against.
+        default_node: NodeId,
         value: Type,
         default: Type,
         result: Type,

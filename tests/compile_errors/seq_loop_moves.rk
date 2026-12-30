@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value moved inside a `for` over a sequence (`s.chars()`) is gone on the
+// next pass, as in a loop over a `Vec` (#2624). The body is lowered as a
+// callback the sequence calls once per item, so the move check used to see
+// one call, one move. A program built anyway handed out the same value on
+// every pass: two `Vec` entries shared one struct and both freed it.
+
+struct Pet {
+    name: string,
+    tags: Vec<i64>,
+}
+
+func every_pass(s: string) -> Vec<Pet> {
+    let p = Pet(name: "a", tags: Vec.from([1, 2, 3]))
+    mut out: Vec<Pet> = Vec.new()
+    for c in s.chars() {
+        out.push(p)   // ERROR: moved on one pass, used on the next [E0813]
+    }
+    return out
+}
+
+func after_the_loop(s: string) -> Vec<Pet> {
+    let p = Pet(name: "a", tags: Vec.new())
+    mut out: Vec<Pet> = Vec.new()
+    for c in s.chars() {
+        if c == 'b' {
+            out.push(p)
+            break
+        }
+    }
+    println(p.name)   // ERROR: the loop may have given `p` away [E0813]
+    return out
+}
+
+func caller_left_empty(mutate p: Pet, s: string, mutate out: Vec<Pet>) {
+    for c in s.chars() {
+        if c == 'b' {
+            out.push(p)   // ERROR: the caller's `p` is gone after the break [E0836]
+            break
+        }
+    }
+}
+
+func caller_left_empty_by_return(mutate p: Pet, s: string, mutate out: Vec<Pet>) {
+    for c in s.chars() {
+        if c == 'b' {
+            out.push(p)   // ERROR: and after a `return` [E0836]
+            return
+        }
+    }
+}
+
+func nested(s: string) -> Vec<Pet> {
+    let p = Pet(name: "a", tags: Vec.new())
+    mut out: Vec<Pet> = Vec.new()
+    for c in s.chars() {
+        // ERROR: the inner loop's `break` leaves the outer one going [E0813]
+        for d in s.chars() {
+            if d == 'b' {
+                out.push(p)
+                break
+            }
+        }
+    }
+    return out
+}
+
+func past_a_labelled_break(s: string) -> Vec<Pet> {
+    let p = Pet(name: "a", tags: Vec.new())
+    mut out: Vec<Pet> = Vec.new()
+    outer: for c in s.chars() {
+        for d in s.chars() {
+            if d == 'b' {
+                out.push(p)
+                break outer
+            }
+        }
+    }
+    out.push(p)   // ERROR: `break outer` left with `p` given away [E0813]
+    return out
+}
+
+// `continue a` after the move starts the outer loop's next pass, which
+// reaches the inner loop again with `p` gone.
+func moved_then_continued(s: string) -> usize {
+    let p = Pet(name: "a", tags: Vec.new())
+    mut out: Vec<Pet> = Vec.new()
+    a: for c in s.chars() {
+        for d in s.chars() {   // ERROR: moved before `continue a`, used on the next pass [E0813]
+            if d == 'y' {
+                out.push(p)
+                continue a
+            }
+        }
+    }
+    return out.len()
+}
+
+func main() {
+    mut p = Pet(name: "a", tags: Vec.new())
+    mut out: Vec<Pet> = Vec.new()
+    caller_left_empty(mutate p, "ab", mutate out)
+    caller_left_empty_by_return(mutate p, "ab", mutate out)
+    println("{every_pass("ab").len()} {after_the_loop("ab").len()} {nested("ab").len()}")
+    println("{past_a_labelled_break("ab").len()} {moved_then_continued("yy")}")
+}

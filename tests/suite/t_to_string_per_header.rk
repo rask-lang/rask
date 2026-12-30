@@ -33,3 +33,20 @@ test "generic body picks per instantiation" {
     assert show(Pair(a: "x", b: "y")) == "S"
     assert show(Pair(a: 1, b: 2)) == "I"
 }
+
+// One block, for one type argument: a generic body that renders the type is
+// fine at that argument. Another argument is refused at the call
+// (tests/compile_errors/generic_render_no_block.rk, #2567).
+struct Tag<T> { v: T }
+
+extend Tag<string> {
+    func to_string(self) -> string { return "tag {self.v}" }
+}
+
+func label<T>(t: Tag<T>) -> string {
+    return "[{t}]"
+}
+
+test "a lone block renders in a generic body at its own argument" {
+    assert label(Tag(v: "x")) == "[tag x]"
+}

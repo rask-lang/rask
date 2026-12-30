@@ -149,15 +149,21 @@ pub(crate) fn targets<'a>(
         }
     }
     use rask_ast::comptime_if::is_instance_checked as instance_checked;
+    use rask_ast::type_params::{enum_type_param_names, owner_type_param_names, struct_type_param_names};
+    // A type's methods whose bodies run as written: not a `comptime func`,
+    // and not one decided per instance of the type.
+    let run_time = |methods: &'a [rask_ast::decl::FnDecl], owner: &[String]| -> Vec<&'a [rask_ast::stmt::Stmt]> {
+        methods.iter().filter(|m| !m.is_comptime && !instance_checked(m, owner)).map(|m| m.body.as_slice()).collect()
+    };
     let mut c = Collect { comptime_fns, typed, found: Vec::new() };
     for decl in decls {
         let bodies: Vec<&[rask_ast::stmt::Stmt]> = match &decl.kind {
             // A generic body that asks about codecs is answered per instance,
             // when its types are known (`rask-template`).
-            DeclKind::Fn(f) if !f.is_comptime && !instance_checked(f) => vec![&f.body],
-            DeclKind::Struct(s) => s.methods.iter().filter(|m| !m.is_comptime && !instance_checked(m)).map(|m| m.body.as_slice()).collect(),
-            DeclKind::Enum(e) => e.methods.iter().filter(|m| !m.is_comptime && !instance_checked(m)).map(|m| m.body.as_slice()).collect(),
-            DeclKind::Impl(i) => i.methods.iter().filter(|m| !m.is_comptime && !instance_checked(m)).map(|m| m.body.as_slice()).collect(),
+            DeclKind::Fn(f) if !f.is_comptime && !instance_checked(f, &[]) => vec![&f.body],
+            DeclKind::Struct(s) => run_time(&s.methods, &struct_type_param_names(s)),
+            DeclKind::Enum(e) => run_time(&e.methods, &enum_type_param_names(e)),
+            DeclKind::Impl(i) => run_time(&i.methods, &owner_type_param_names(&i.target_ty)),
             DeclKind::Test(t) if !t.is_comptime => vec![&t.body],
             DeclKind::Benchmark(b) => vec![&b.body],
             _ => Vec::new(),

@@ -668,6 +668,10 @@ pub struct TypedProgram {
     /// backends read the answer here rather than each deciding again from the
     /// receiver alone.
     pub operator_targets: HashMap<NodeId, super::operators::OperatorTarget>,
+    /// type.simd/MM1: calls to a `@lanewise` function (`min(a, b)`) whose
+    /// arguments are vectors. The call's type argument is the lane type, and
+    /// the backends call that instance once per lane.
+    pub lanewise_calls: std::collections::HashSet<NodeId>,
     /// type.primitives/L9: number literals a type builds itself from, keyed by
     /// the literal's node. `let half: Fixed = 0.5` is `Fixed.from_literal(0.5)`,
     /// computed while compiling; the backends read the folded value.
@@ -692,6 +696,9 @@ pub struct TypedProgram {
     /// CB1/CB2: a function value handed where C wants a function pointer. MIR
     /// passes its code address instead of a closure (struct.c-interop).
     pub c_fn_pointers: std::collections::HashSet<NodeId>,
+    /// The `comptime if` statements this check emptied, to run their
+    /// conditions (`CallConditions::blank_rest`). Empty on a real check.
+    pub blanked_comptime_ifs: std::collections::HashSet<NodeId>,
     /// CB3: each extern whose callback takes a closure through its context
     /// pointer, by name: which parameters, and the callback's C signature
     /// for the trampoline MIR builds.
@@ -763,9 +770,10 @@ pub struct TypedProgram {
     /// interpreter both read it, so they agree (`closures::find`, like the
     /// other closure facts below).
     pub escaping_closures: std::collections::HashSet<NodeId>,
-    /// What each closure literal captures, by name; the interpreter's
-    /// carrying closure holds these.
-    pub closure_captures: HashMap<NodeId, Vec<String>>,
+    /// What each closure literal captures, by name, with the body's first
+    /// read of each (by symbol, so a shadowing inner binding isn't it); the
+    /// interpreter's carrying closure holds these.
+    pub closure_captures: HashMap<NodeId, Vec<(String, NodeId)>>,
     /// Reads that hand a binding to a new owner (`moving_reads::find`).
     /// The interpreter empties those slots so a moved channel end closes
     /// when its new owner is done with it (#2037); lowering takes the value

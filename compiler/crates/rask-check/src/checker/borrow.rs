@@ -216,10 +216,35 @@ impl TypeChecker {
     pub(super) fn root_ident_name(expr: &Expr) -> Option<String> {
         match &expr.kind {
             ExprKind::Ident(name) => Some(name.clone()),
-            ExprKind::Field { object, .. } => Self::root_ident_name(object),
-            ExprKind::Index { object, .. } => Self::root_ident_name(object),
+            _ => Self::place_object(expr).and_then(Self::root_ident_name),
+        }
+    }
+
+    /// What a step of a place is taken of: `x` in `x.f`, `x[i]` and `*x`.
+    ///
+    /// `*h` is a step like `h.f`: a box's payload belongs to the binding as
+    /// its fields do, so `*h = 5` on a `let` or a read-only parameter is
+    /// refused where `h.n = 5` already was. Left out, the write went through
+    /// unjudged, and `bump(mutate *h)` wrote into a box its caller had only
+    /// lent (#2522). A raw pointer stays a pointer: the deferred check lets a
+    /// write through one land in what it points at.
+    pub(super) fn place_object(expr: &Expr) -> Option<&Expr> {
+        match &expr.kind {
+            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => Some(object),
+            ExprKind::Unary { op: rask_ast::expr::UnaryOp::Deref, operand } => Some(operand),
             _ => None,
         }
+    }
+
+    /// The value each step of `place` is taken of, outermost first.
+    pub(super) fn place_steps(place: &Expr) -> Vec<rask_ast::NodeId> {
+        let mut steps = Vec::new();
+        let mut at = place;
+        while let Some(object) = Self::place_object(at) {
+            steps.push(object.id);
+            at = object;
+        }
+        steps
     }
 
     // ------------------------------------------------------------------------

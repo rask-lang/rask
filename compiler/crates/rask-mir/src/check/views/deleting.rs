@@ -279,13 +279,25 @@ impl<'f> Links<'f> {
                     kept_at.push((at, links.root(*v), links.root(*dst)));
                 }
                 // A container method that takes an argument keeps it in
-                // the container.
+                // the container, and so in what holds that: the variable a
+                // field is in (`p.racks.push(r)` keeps `r` in `p`), the
+                // outer container of one inside an element
+                // (`outer[0].push(r)`, #2666).
                 MirStmtKind::Call { func: f, args, .. } if f.shape.is_some() && f.borrows_receiver() => {
                     let Some(recv) = args.first().and_then(uses::operand_local) else { continue };
-                    let recv = frame.place(recv).root;
-                    if !matches!(frame.func.local_ty(recv), Some(MirType::Container(_))) {
-                        continue;
-                    }
+                    let place = frame.place(recv);
+                    let is_container = |t: &MirType| matches!(t, MirType::Container(_));
+                    let recv = match frame.containers.get(&recv).or_else(|| frame.containers.get(&place.root)) {
+                        Some(outer) => outer.root,
+                        None => {
+                            let ty = frame.func.local_ty(place.root);
+                            let field = || !place.dynamic && ty.and_then(|t| edges.fields().type_at(t, place.off)).is_some_and(is_container);
+                            if !ty.is_some_and(is_container) && !field() {
+                                continue;
+                            }
+                            place.root
+                        }
+                    };
                     for (i, a) in args.iter().enumerate().skip(1) {
                         if let (true, Some(v)) = (f.gives(i), uses::operand_local(a)) {
                             kept_at.push((at, links.root(v), links.root(recv)));

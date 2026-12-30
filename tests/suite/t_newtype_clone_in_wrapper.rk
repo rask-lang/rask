@@ -132,7 +132,7 @@ test "a generic newtype over a tuple clones inside an optional or tuple" {
 
 type Own<T> = Vec<T>
 
-extend Own<T> {
+extend Own<T> where T: Cloneable {
     public func clone(self) -> Own<T> {
         return Own(self.value.clone())
     }

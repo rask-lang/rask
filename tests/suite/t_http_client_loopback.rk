@@ -7,8 +7,6 @@
 // `http.serve` runs until its task is cancelled; the last tests check that a
 // cancel ends it, or the Multitasking block would wait forever (#1606).
 //
-// `HttpClient.with_timeout` waits on the reactor and is `@unimplemented`.
-//
 // The client functions are imported by name so `rask stdlib-coverage` sees
 // them (#1600); `import http` is for the server half.
 

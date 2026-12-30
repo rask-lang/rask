@@ -175,6 +175,14 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer, &[Site])] = &[
     ("native", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     ("builtin", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     ("unimplemented", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    // A function of one type parameter `T`, every parameter and the result
+    // a `T`, that also takes `Lanes<T, N>` arguments and runs once per lane
+    // (`min`, `max`: type.simd/MM1)
+    ("lanewise", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    // `@broadcast("else")`: the parameter named takes a scalar where it is
+    // declared a vector, and the scalar fills every lane (`Lanes.where`:
+    // type.simd/A3)
+    ("broadcast", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // Stdlib declarations: effects a body can't show (comp.advanced/EF1,
     // comp.effects/FX1)
     ("grows", ArgForm::Exprs, Writer::Stdlib, FUNCS),
@@ -188,6 +196,9 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer, &[Site])] = &[
     // before is in it afterwards
     ("empties", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     ("copies_elements", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    // Hands back a new container with nothing in it (`Vec.new()`,
+    // `Vec.with_capacity(n)`): what is pushed next goes in at index 0
+    ("starts_empty", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // Hands out a buffer that holds elements for later and owes none of them
     // (`Rack.staged`)
     ("stages_elements", ArgForm::Exprs, Writer::Stdlib, FUNCS),

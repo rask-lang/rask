@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 rask-ast = { path = "../rask-ast" }
+rask-annotate = { path = "../rask-annotate" }
+rask-effects = { path = "../rask-effects" }
 rask-lexer = { path = "../rask-lexer" }
 rask-parser = { path = "../rask-parser" }
 rask-resolve = { path = "../rask-resolve" }

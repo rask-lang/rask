@@ -974,6 +974,9 @@ pub fn monomorphize(
     if let Some(chain) = mono.too_deep.take() {
         return Err(MonomorphizeError::InstantiationTooDeep { chain });
     }
+    if let Some(unrendered) = mono.unrendered.take() {
+        return Err(MonomorphizeError::NotDisplayableInInstance(unrendered));
+    }
 
     let type_names: HashMap<rask_types::TypeId, String> = program
         .types
@@ -1160,6 +1163,24 @@ pub enum MonomorphizeError {
         elem: Type,
         span: rask_ast::Span,
     },
+    /// An instance renders a value no block renders (E0826): `show<T>`
+    /// writes `{p}` with `p: Pair<T>`, only `extend Pair<string>` has a
+    /// `to_string`, and the call makes `show<i64>` (#2567).
+    NotDisplayableInInstance(Unrendered),
+}
+
+/// A value an instance renders that nothing renders at its types.
+#[derive(Debug, Clone)]
+pub struct Unrendered {
+    /// The receiver at the instance's types, as messages spell it.
+    pub ty: String,
+    /// The render in the generic body.
+    pub at: rask_ast::Span,
+    /// The instances from the outer call down to the one that renders
+    /// (`show<i64>`), as a person reads them.
+    pub chain: Vec<String>,
+    /// The call outside every instance that started the chain.
+    pub call: Option<rask_ast::Span>,
 }
 
 /// The first value a generic instance makes that can't be one: too large, or
@@ -1185,6 +1206,11 @@ fn refused_instance_value(
         .collect();
     let mut in_stdlib = None;
     for f in functions {
+        // A stand-in binds a `comptime N` to a length of its own choosing, so
+        // its vectors and sizes are nothing a program asked for.
+        if f.stand_in {
+            continue;
+        }
         let inst = Instance::new(&f.type_args, &f.projections, program);
         for (id, span) in reachability::body_nodes_with_spans(&f.body) {
             let Some(ty) = inst.node_type(id) else { continue };
@@ -1275,6 +1301,7 @@ impl std::fmt::Display for MonomorphizeError {
                 write!(f, "`{}` has {} lanes, which no vector can have", ty, lanes)
             }
             Self::LaneTypeInvalid { elem, .. } => write!(f, "`{}` can't be a SIMD lane", elem),
+            Self::NotDisplayableInInstance(u) => write!(f, "`{}` does not implement `Displayable`", u.ty),
         }
     }
 }
@@ -1361,7 +1388,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: sp(),
-                decl_start: sp().start,
+                decl_start: sp().start, header: None,
             }),
             span: sp(),
         }
@@ -1389,6 +1416,7 @@ mod tests {
             const_types: HashMap::new(),
             extern_sigs: HashMap::new(),
             c_fn_pointers: std::collections::HashSet::new(),
+            blanked_comptime_ifs: std::collections::HashSet::new(),
             c_contexts: std::collections::HashMap::new(),
             c_macro_calls: std::collections::HashMap::new(),
             c_macro_bodies: std::collections::HashMap::new(),
@@ -1402,6 +1430,7 @@ mod tests {
             call_targets: std::collections::HashMap::new(),
             module_function_values: std::collections::HashMap::new(),
             operator_targets: std::collections::HashMap::new(),
+            lanewise_calls: std::collections::HashSet::new(),
             literal_conversions: std::collections::HashMap::new(),
             conformance_calls: std::collections::HashMap::new(),
             interface_coercions: std::collections::HashMap::new(),
@@ -1548,7 +1577,7 @@ mod tests {
             attrs: vec![],
             doc: None,
             span: sp(),
-            decl_start: 0,
+            decl_start: 0, header: None,
         }
     }
 

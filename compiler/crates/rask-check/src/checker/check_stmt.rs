@@ -178,6 +178,7 @@ impl TypeChecker {
                     declared
                 } else {
                     self.define_local(name.clone(), init_ty.clone());
+                    self.note_inferred_type_bounds(&init_ty, *name_span, init.span);
                     init_ty
                 };
                 self.span_types.insert((name_span.start, name_span.end, name_span.file_id), binding_ty.clone());
@@ -232,6 +233,7 @@ impl TypeChecker {
                     declared
                 } else {
                     self.define_local_const(name.clone(), init_ty.clone());
+                    self.note_inferred_type_bounds(&init_ty, *name_span, init.span);
                     init_ty
                 };
                 self.span_types.insert((name_span.start, name_span.end, name_span.file_id), binding_ty.clone());
@@ -259,18 +261,10 @@ impl TypeChecker {
                     // `HasField`. So field and index writes are always judged in
                     // `validate_pending_mutations`, after solving, and never here.
                     // One decision site, reading a resolved type.
-                    let writes_through_place = matches!(
-                        &target.kind,
-                        ExprKind::Field { .. } | ExprKind::Index { .. }
-                    );
+                    let writes_through_place = Self::place_object(target).is_some();
                     if writes_through_place {
                         if let Some(kind) = self.lookup_binding_kind(&root) {
-                            let mut steps = Vec::new();
-                            let mut place = target;
-                            while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &place.kind {
-                                steps.push(object.id);
-                                place = object;
-                            }
+                            let steps = Self::place_steps(target);
                             self.pending_mutations.push(super::PendingMutation {
                                 root: root.clone(),
                                 ty: self.lookup_local(&root).unwrap_or(Type::Error),

@@ -108,8 +108,11 @@ Annotations:
 - `<!-- test: parse-fail -->` — Must fail to parse
 - `<!-- test: compile -->` — Must type-check
 - `<!-- test: compile-fail: <stage> -->` — Must be rejected by that pass:
-  `lex`, `parse`, `resolve`, `typecheck`, `ownership`, or `unbuilt` when the rule
-  is specified and the check isn't written yet. The stage is required: without
+  `package`, `lex`, `parse`, `c-headers`, `desugar`, `resolve`, `typecheck`,
+  `effects`, `comptime`, `ownership`, `mono`, or `unbuilt` when the rule is
+  specified and the check isn't written yet. An error raised while building a
+  generic's instances (a value too large, a missing `Displayable`) is `mono`,
+  whichever later pass asked for the instances. The stage is required: without
   one, "fails somewhere" is satisfied by a fragment naming undefined symbols
 - `<!-- test: run | expected -->` — Run via MIR interpreter + native, verify output matches
 - `<!-- test: skip -->` — Don't test

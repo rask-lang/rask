@@ -208,6 +208,23 @@ pub struct FnDecl {
     /// else `span.start`. Only the formatter needs it — the blank line and the
     /// comments before a method belong before its `@attr` or `public`.
     pub decl_start: usize,
+    /// Where the written signature's parts are, for tools that edit it
+    /// (`rask lint --fix`). `None` for a function the compiler made.
+    pub header: Option<FnHeader>,
+}
+
+/// The source positions of a written function signature.
+#[derive(Debug, Clone, Copy)]
+pub struct FnHeader {
+    /// The function's name.
+    pub name: Span,
+    /// Just past the `)` closing the parameter list.
+    pub params_end: usize,
+    /// The return type after `->`, when one is written.
+    pub ret: Option<Span>,
+    /// How many type parameters are written in `<…>`. A copy made inside a
+    /// generic (type.gradual/GC23) has its caller's in `type_params`.
+    pub type_params: usize,
 }
 
 impl ExternDecl {
@@ -241,6 +258,7 @@ impl FnDecl {
             reorders: has("reorders"),
             drops_elements: has("drops_elements"),
             empties: has("empties"),
+            starts_empty: has("starts_empty"),
             copies_elements: has("copies_elements"),
             stages_elements: has("stages_elements"),
             moves_out: has("moves_out"),
@@ -289,6 +307,10 @@ pub struct DeclaredEffects {
     /// Leaves the receiver empty (`clear`, not `remove_where`): whatever it
     /// held before, it holds none of afterwards.
     pub empties: bool,
+    /// Hands back a new container holding nothing (`Vec.new()`,
+    /// `Vec.with_capacity(n)`), so its length is known until something
+    /// else touches it.
+    pub starts_empty: bool,
     /// Hands out a copy of an element (`get`, `first`, `clone`). Refused on
     /// a container whose elements must be consumed: a copy would be a second
     /// owner (RC5).
@@ -372,6 +394,7 @@ impl DeclaredEffects {
         reorders: false,
         drops_elements: false,
         empties: false,
+        starts_empty: false,
         copies_elements: false,
         stages_elements: false,
         moves_out: false,
@@ -826,6 +849,11 @@ pub struct ImportDecl {
     /// The compiler put it there (a build script's prelude, a desugaring),
     /// so the unused-import warning has nothing to say about it.
     pub implicit: bool,
+    /// Written out from a stdlib `import module.*` (modules/IM6). It binds its
+    /// name only where nothing the package declares or imports by name has
+    /// it, and two globs offering different items under one name make a use
+    /// of the name an error rather than letting either win.
+    pub from_glob: bool,
     /// Where this member is written when the import is one of a group,
     /// `import pkg.{A, B as C}`: the group's lines share the decl's span.
     pub member_span: Option<Span>,

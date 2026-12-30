@@ -119,6 +119,19 @@ pub struct Monomorphizer<'a> {
     /// in it as a person reads them, outermost first. Reachability stops
     /// there.
     pub too_deep: Option<Vec<String>>,
+    /// The innermost expression being visited: its span, and the nodes
+    /// whose recorded types say what it queues (`Site`).
+    site: Option<Site>,
+    /// For each generic instance, by symbol, the expression the chain
+    /// demanding it starts at: `show(Pair(a: 3))` in `main` for `show<i64>`,
+    /// and for each instance `show<i64>` needs at `show`'s own `T`. A mistake
+    /// only the instance makes is the caller's (type.generics/G1b). An
+    /// instance a generic body asks for at the same types whatever its `T`
+    /// (`show(Pair(a: 3i64))` inside `outer<T>`) starts a chain of its own,
+    /// at that call: no caller of `outer` chose those types.
+    entered_at: HashMap<String, rask_ast::Span>,
+    /// The first value an instance renders that no block renders (#2567).
+    pub unrendered: Option<crate::Unrendered>,
     /// Resulting instantiated functions
     pub results: Vec<MonoFunction>,
     /// The functions something outside the program's own calls runs: the
@@ -192,6 +205,11 @@ pub struct Monomorphizer<'a> {
 
 use crate::symbols::MethodOwner;
 
+/// The length a stand-in binds a `comptime N` to. Any number lays the body
+/// out, and the move check doesn't read it; one, not zero, so no array in the
+/// body is empty.
+const STAND_IN_LEN: usize = 1;
+
 /// The owner an `extend` header writes: `extend One<A, B>` gives `One` with
 /// `["A", "B"]`, and `extend Wrap<Wrap<U>>` gives `Wrap` with `["U"]`, the
 /// names a call binds. `None` when the header binds nothing.
@@ -210,7 +228,7 @@ fn header_owner(target: &TypeExpr, header_params: Option<&[String]>) -> Option<M
     if params.is_empty() || target.name().is_none() {
         return None;
     }
-    Some(MethodOwner { params, template: target.clone(), bounds: Vec::new(), has_comptime_param: false })
+    Some(MethodOwner { params, template: target.clone(), bounds: Vec::new(), comptime_params: Vec::new() })
 }
 
 /// Methods declared directly by a type declaration or an `extend` block.
@@ -265,14 +283,22 @@ fn operator_filed_name(decl: &Decl, method: &FnDecl, conformance_interfaces: &Ha
 /// the fallback such a method had no parameters to bind and never got a
 /// per-receiver copy, so one `Wrapper_get` returning a word served
 /// `Wrapper<f64>` and `Wrapper<string>` alike (#916).
-/// `has_comptime_param` comes from the owning type's declaration, by
-/// identity: a program `Wide<comptime N>` shares its name with the stdlib's
-/// `Wide<T>` (#2540).
+/// `comptime` names the owning type's `comptime` parameters, taken from its
+/// declaration by identity: a program `Wide<comptime N>` shares its name with
+/// the stdlib's `Wide<T>` (#2540). A header that renames one (`extend
+/// Wide<M>`) has it by position.
+///
+/// `types`, once the checker has run, gives an `extend` block the bounds its
+/// type's declaration puts on the header's parameters as well as its `where`
+/// clause (`rask_check::block_type_param_bounds`). Without it, `new`'s first
+/// filing has the `where` clause alone; `bind_methods_by_type` refiles every
+/// method of a checked program.
 fn method_owner(
     target: &TypeExpr,
     parent_decl: &Decl,
     type_params: Option<&[String]>,
-    has_comptime_param: bool,
+    comptime: &[String],
+    types: Option<&rask_check::TypeTable>,
 ) -> Option<MethodOwner> {
     let type_name = target.name()?;
     let header_params = match &parent_decl.kind {
@@ -284,12 +310,27 @@ fn method_owner(
             template: TypeExpr::generic(type_name.clone(), params.iter().map(TypeExpr::named).collect()),
             params: params.to_vec(),
             bounds: Vec::new(),
-            has_comptime_param: false,
+            comptime_params: Vec::new(),
         })
     })?;
-    owner.has_comptime_param = has_comptime_param;
+    let declared = type_params.unwrap_or_default();
+    owner.comptime_params = if target.args().is_empty() {
+        comptime.to_vec()
+    } else {
+        target
+            .args()
+            .iter()
+            .zip(declared)
+            .filter(|(_, d)| comptime.contains(d))
+            .filter_map(|(arg, _)| arg.bare_name().map(str::to_string))
+            .filter(|n| owner.params.contains(n))
+            .collect()
+    };
     owner.bounds = match &parent_decl.kind {
-        DeclKind::Impl(i) => i.where_bounds.clone(),
+        DeclKind::Impl(i) => match types {
+            Some(types) => rask_check::block_type_param_bounds(i, types),
+            None => i.where_bounds.clone(),
+        },
         DeclKind::Struct(s) => s.type_params.clone(),
         DeclKind::Enum(e) => e.type_params.clone(),
         _ => Vec::new(),
@@ -311,12 +352,12 @@ fn register_method(
     let qualified = format!("{}_{}", type_name, method.name);
     let method = with_self_type(method, &TypeExpr::named(type_name.as_str()));
     let fallback = owner_params.get(&type_name).map(Vec::as_slice);
-    let has_comptime_param = match &parent_decl.kind {
-        DeclKind::Struct(s) => s.type_params.iter().any(|tp| tp.is_comptime),
-        DeclKind::Enum(e) => e.type_params.iter().any(|tp| tp.is_comptime),
-        _ => false,
+    let comptime: Vec<String> = match &parent_decl.kind {
+        DeclKind::Struct(s) => s.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()).collect(),
+        DeclKind::Enum(e) => e.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()).collect(),
+        _ => Vec::new(),
     };
-    if let Some(owner) = method_owner(target, parent_decl, fallback, has_comptime_param) {
+    if let Some(owner) = method_owner(target, parent_decl, fallback, &comptime, None) {
         method_owners.insert(qualified.clone(), owner);
     }
     let wrapped = Decl {
@@ -325,6 +366,13 @@ fn register_method(
         span: parent_decl.span,
     };
     method_table.insert(qualified, wrapped);
+}
+
+/// An expression being visited, for `Monomorphizer::entered_at`.
+struct Site {
+    span: rask_ast::Span,
+    /// The expression and, for a call, its receiver and arguments.
+    typed_by: Vec<NodeId>,
 }
 
 impl<'a> Monomorphizer<'a> {
@@ -460,6 +508,9 @@ impl<'a> Monomorphizer<'a> {
             demanded_by: HashMap::new(),
             shown: HashMap::new(),
             too_deep: None,
+            site: None,
+            entered_at: HashMap::new(),
+            unrendered: None,
             results: Vec::new(),
             roots: Vec::new(),
             entry: None,
@@ -549,7 +600,7 @@ impl<'a> Monomorphizer<'a> {
             let type_name = typed.types.type_name(type_id);
             let self_owner = TypeExpr::named(type_name.as_str());
             let type_params = typed.types.get(type_id).map(|def| def.type_params());
-            let has_comptime_param = typed.types.get(type_id).is_some_and(|def| !def.comptime_params().is_empty());
+            let comptime = typed.types.get(type_id).map(|def| def.comptime_params().to_vec()).unwrap_or_default();
 
             for decl_id in decl_ids {
                 let Some(decl) = by_id.get(&decl_id) else { continue };
@@ -582,7 +633,7 @@ impl<'a> Monomorphizer<'a> {
                     // `Staged<f64>` finds the parameters to copy the body at.
                     // The owning type's parameters come from the checker: by
                     // name, a program `Staged<T>` and the stdlib's are one.
-                    match method_owner(&target, decl, type_params, has_comptime_param) {
+                    match method_owner(&target, decl, type_params, &comptime, Some(&typed.types)) {
                         Some(owner) => self.symbols.owners.insert(qualified.clone(), owner),
                         None => self.symbols.owners.remove(&qualified),
                     };
@@ -759,7 +810,8 @@ impl<'a> Monomorphizer<'a> {
             }
         }
         // Methods too, from type declarations and `extend` blocks alike. One
-        // on a generic owner (`extend Box<T>`) is generic itself.
+        // on a generic owner (`extend Box<T>`) is generic itself, and one
+        // with untyped parameters no call reached is skipped like a function.
         let mut methods: Vec<String> = self
             .method_table
             .iter()
@@ -767,6 +819,7 @@ impl<'a> Monomorphizer<'a> {
             .filter(|(_, d)| {
                 !rask_stdlib::is_stdlib_span(d.span)
                     && matches!(&d.kind, DeclKind::Fn(f) if !f.body_lives_elsewhere()
+                    && !self.typed.is_some_and(|t| t.waiting_for_a_call.contains(&f.id))
                     && rask_ast::type_params::signature_type_param_names(f).is_empty())
             })
             .map(|(name, _)| name.clone())
@@ -783,58 +836,59 @@ impl<'a> Monomorphizer<'a> {
     /// is checked once as written, whatever its callers pick and whether or
     /// not anything calls it. Code generation skips stand-ins
     /// (`MonoFunction::stand_in`).
+    ///
+    /// A `comptime N` is a number, not a type: an array's length must be one
+    /// to lay it out, so the stand-in binds it to `STAND_IN_LEN`. Skipping
+    /// such a function left a use-after-move in its body unreported until
+    /// something called it (#2621).
     pub fn add_generic_stand_ins(&mut self) {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
             let params = rask_ast::type_params::signature_type_param_names(f);
-            // A `comptime N` has no abstract stand-in: an array's length must
-            // be a number to lay it out.
-            if f.body_lives_elsewhere()
-                || params.is_empty()
-                || f.type_params.iter().any(|tp| tp.is_comptime)
-                || rask_stdlib::is_stdlib_span(decl.span)
-            {
+            if f.body_lives_elsewhere() || params.is_empty() || rask_stdlib::is_stdlib_span(decl.span) {
                 continue;
             }
-            self.enqueue_stand_in(self.fn_symbol(f), &params);
+            let comptime: Vec<String> =
+                f.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()).collect();
+            self.enqueue_stand_in(self.fn_symbol(f), &params, &comptime);
         }
         // A method binds its owner's parameters first (`Box<T>` in
-        // `extend Box<T>`), then its own, the order `method_call` uses. A
-        // `comptime N` on either side rules it out, as for functions.
-        let mut methods: Vec<(String, Vec<String>)> = self
+        // `extend Box<T>`), then its own, the order `method_call` uses.
+        let mut methods: Vec<(String, Vec<String>, Vec<String>)> = self
             .method_table
             .iter()
             .filter_map(|(name, d)| {
                 let DeclKind::Fn(f) = &d.kind else { return None };
-                if f.body_lives_elsewhere()
-                    || f.type_params.iter().any(|tp| tp.is_comptime)
-                    || rask_stdlib::is_stdlib_span(d.span)
-                {
+                if f.body_lives_elsewhere() || rask_stdlib::is_stdlib_span(d.span) {
                     return None;
                 }
                 let owner = self.symbols.owners.get(name);
-                if owner.is_some_and(|o| o.has_comptime_param) {
-                    return None;
-                }
+                let mut comptime = owner.map(|o| o.comptime_params.clone()).unwrap_or_default();
+                comptime.extend(f.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()));
                 let owner = owner.map(|o| o.params.clone()).unwrap_or_default();
                 let own = rask_ast::type_params::signature_type_param_names(f);
                 let params: Vec<String> =
                     owner.iter().cloned().chain(own.into_iter().filter(|p| !owner.contains(p))).collect();
-                (!params.is_empty()).then(|| (name.clone(), params))
+                (!params.is_empty()).then(|| (name.clone(), params, comptime))
             })
             .collect();
         methods.sort();
-        for (name, params) in methods {
-            self.enqueue_stand_in(name, &params);
+        for (name, params, comptime) in methods {
+            self.enqueue_stand_in(name, &params, &comptime);
         }
     }
 
     /// The stand-in's symbol carries a suffix of its own: its arguments are
     /// parameter names, and `Duo<Output>` at a parameter called `Output`
     /// mangles the same as `Duo` at the stdlib's `Output` struct.
-    fn enqueue_stand_in(&mut self, name: String, params: &[String]) {
-        let type_args: Vec<TypeBinding> =
-            params.iter().map(|p| TypeBinding::new(p.clone(), Type::UnresolvedNamed(p.clone()))).collect();
+    fn enqueue_stand_in(&mut self, name: String, params: &[String], comptime: &[String]) {
+        let type_args: Vec<TypeBinding> = params
+            .iter()
+            .map(|p| {
+                let ty = if comptime.contains(p) { Type::Len(STAND_IN_LEN) } else { Type::UnresolvedNamed(p.clone()) };
+                TypeBinding::new(p.clone(), ty)
+            })
+            .collect();
         let key = format!("{}{}", mangle_name(&name, &type_args, self.typed.map(|t| &t.types)), crate::STAND_IN_SUFFIX);
         if self.seen.contains_key(&key) {
             return;
@@ -943,6 +997,7 @@ impl<'a> Monomorphizer<'a> {
                 key.push_str(crate::STAND_IN_SUFFIX);
             }
             self.current = Some((key.clone(), item.depth));
+            self.site = None;
             self.records = crate::InstanceCalls::default();
             self.in_instance = !item.type_args.is_empty();
             self.instance_args = item.type_args.clone();
@@ -978,6 +1033,9 @@ impl<'a> Monomorphizer<'a> {
                     self.visit_stmt(stmt);
                 }
                 self.in_test_body = false;
+                if self.in_instance && self.unrendered.is_none() {
+                    self.unrendered = self.render_without_body(&concrete, &key);
+                }
             }
 
             self.results.push(MonoFunction {
@@ -1781,6 +1839,28 @@ impl<'a> Monomorphizer<'a> {
     }
 
 
+    /// The first value instance `key`'s body renders that no block renders
+    /// at this instance, with the chain of instances that reached it and
+    /// the call outside them that started it.
+    fn render_without_body(&self, body: &Decl, key: &str) -> Option<crate::Unrendered> {
+        let inst = self.instance()?;
+        let (ty, at) = body_nodes_with_spans(body)
+            .into_iter()
+            .find_map(|(id, span)| inst.render_without_body(id).map(|ty| (ty, span)))?;
+        let mut chain = Vec::new();
+        // Up to where the chain was entered: an instance asked for at the
+        // same types whatever its parent's are started its own.
+        let entered = self.entered_at.get(key);
+        let mut k = Some(key.to_string());
+        while let Some(at) = k {
+            chain.extend(self.shown.get(&at).cloned());
+            k = self.demanded_by.get(&at).filter(|p| self.entered_at.get(*p) == entered).cloned();
+        }
+        chain.reverse();
+        let ty = self.typed.map_or_else(|| ty.to_string(), |t| t.types.display_type_names(&ty).to_string());
+        Some(crate::Unrendered { ty, at, chain, call: self.entered_at.get(key).copied() })
+    }
+
     /// How many function ids were given out: the next free one.
     pub(crate) fn ids_given(&self) -> u32 {
         self.seen.len() as u32
@@ -1841,11 +1921,23 @@ impl<'a> Monomorphizer<'a> {
             let args: Vec<String> = type_args
                 .iter()
                 .map(|b| match self.typed {
-                    Some(t) => t.types.resolve_type_names(&b.ty).to_string(),
+                    Some(t) => t.types.display_type_names(&b.ty).to_string(),
                     None => b.ty.to_string(),
                 })
                 .collect();
-            self.shown.insert(key.clone(), format!("{}<{}>", name, args.join(", ")));
+            let shown = self.shown_name(&name, &type_args, &args);
+            self.shown.insert(key.clone(), shown);
+            let from_parent = || match &self.current {
+                Some((parent, _)) if self.in_instance => self.entered_at.get(parent).copied(),
+                _ => None,
+            };
+            let entered = match &self.site {
+                Some(site) if !self.in_instance || !self.follows_instance(site) => Some(site.span),
+                _ => from_parent(),
+            };
+            if let Some(at) = entered {
+                self.entered_at.insert(key.clone(), at);
+            }
         }
         let depth = match (&self.current, type_args.is_empty()) {
             (Some((parent, d)), false) => {
@@ -1964,7 +2056,67 @@ impl<'a> Monomorphizer<'a> {
         }
     }
 
+    /// An instance as a person reads it: `show<i64>`, and for a method the
+    /// type it is called on, `Pair<i64>.show`, not the symbol `Pair_show`.
+    /// `args` are `type_args` spelled out.
+    fn shown_name(&self, name: &str, type_args: &[TypeBinding], args: &[String]) -> String {
+        let method = self.method_table.get(name).and_then(|d| match &d.kind {
+            DeclKind::Fn(f) => Some(f.name.as_str()),
+            _ => None,
+        });
+        let (Some(owner), Some(method)) = (self.symbols.owners.get(name), method) else {
+            return format!("{}<{}>", name, args.join(", "));
+        };
+        let spelled = |param: &str| type_args.iter().position(|b| b.param == param).map(|i| args[i].clone());
+        let recv = owner.template.substitute(&|n| spelled(n).map(|s| TypeExpr::named(s.as_str())));
+        let own: Vec<&str> = type_args
+            .iter()
+            .zip(args)
+            .filter(|(b, _)| !owner.params.contains(&b.param))
+            .map(|(_, a)| a.as_str())
+            .collect();
+        match own.is_empty() {
+            true => format!("{recv}.{method}"),
+            false => format!("{recv}.{method}<{}>", own.join(", ")),
+        }
+    }
+
+    /// Visit `expr` as the innermost expression: what it queues is reached
+    /// through it.
     fn visit_expr(&mut self, expr: &Expr) {
+        let mut typed_by = vec![expr.id];
+        match &expr.kind {
+            // Not the callee: its recorded type is the generic function's
+            // own signature, whose `T` is not the body's. What the call
+            // picks for it is in the call's type arguments.
+            ExprKind::Call { args, .. } => {
+                typed_by.extend(args.iter().map(|a| a.expr.id));
+            }
+            ExprKind::MethodCall { object, args, .. } => {
+                typed_by.push(object.id);
+                typed_by.extend(args.iter().map(|a| a.expr.id));
+            }
+            _ => {}
+        }
+        let outer = self.site.replace(Site { span: expr.span, typed_by });
+        self.visit_expr_within(expr);
+        self.site = outer;
+    }
+
+    /// Whether what `site` queues depends on the instance being walked:
+    /// some type recorded for it names one of the body's own parameters.
+    /// A type the instance can't fill counts too, so a doubt keeps the
+    /// caller's blame.
+    fn follows_instance(&self, site: &Site) -> bool {
+        let (Some(inst), Some(typed)) = (self.instance(), self.typed) else { return false };
+        let moves = |t: &Type| inst.ty(t).as_ref() != Some(t);
+        site.typed_by.iter().any(|id| {
+            typed.node_types.get(id).is_some_and(moves)
+                || typed.call_type_args.get(id).is_some_and(|args| args.iter().any(|b| moves(&b.ty)))
+        })
+    }
+
+    fn visit_expr_within(&mut self, expr: &Expr) {
         // TR5: implicit coercion to `any Interface` (function arg, field, element)
         // with no written-out cast — the checker flags these by NodeId.
         if let Some(boxed) = self.interface_coercions.get(&expr.id).cloned() {

@@ -1,0 +1,1 @@
+`validate` is offered by both `import liba.*` and `import libb.*`

@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A box's payload belongs to the binding the way a field does: `*h = …`,
+// `(*h).n = …` and `bump(mutate *h)` need a `mut` binding or a `mutate`
+// parameter, as `h.n = …` does. Before, only the field spelling was judged,
+// so a read-only parameter could be written through its box (#2522).
+import memory.Heap
+
+struct Item { tag: string, n: i64 }
+
+func bumpi(mutate x: i64) {
+    x = x + 100
+}
+
+func bump(mutate it: Item) {
+    it.n += 1
+}
+
+func lent_scalar(h: Heap<i64>) {
+    bumpi(mutate *h)                    // ERROR: read-only parameter lent as mutate [E0321]
+}
+
+func lent_struct(h: Heap<Item>) {
+    bump(mutate *h)                     // ERROR: read-only parameter lent as mutate [E0321]
+}
+
+func stored_through(h: Heap<i64>) {
+    *h = 5                              // ERROR: read-only parameter written [E0321]
+}
+
+func field_through(h: Heap<Item>) {
+    (*h).n = 6                          // ERROR: read-only parameter written [E0321]
+}
+
+func main() {
+    let hi: Heap<i64> = Heap(3)
+    ensure drop(hi)
+    bumpi(mutate *hi)                   // ERROR: `let` box lent as mutate [E0302]
+    *hi = 4                             // ERROR: `let` box written [E0302]
+    lent_scalar(hi)
+    stored_through(hi)
+    let hs: Heap<Item> = Heap(Item(tag: "t", n: 1))
+    ensure drop(hs)
+    lent_struct(hs)
+    field_through(hs)
+}

@@ -10,7 +10,7 @@
 // was already fine (#820). Long strings and a wide struct, so a short layout
 // shows.
 
-struct Bag<T> {
+struct Bag<T: Hashable> {
     entries: Map<T, bool>
 }
 

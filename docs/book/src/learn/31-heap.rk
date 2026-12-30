@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// 31. Values that hold themselves
+//
+// A family tree, a sum like `1 + (2 * 3)`, a folder of folders: each is a
+// thing made of smaller things of the same kind. A struct's fields sit inside
+// it, so a `Tree` with a `Tree` field would need room for a tree inside a
+// tree inside a tree, forever. The compiler can't give it a size, and says so.
+//
+// `Heap(value)` puts the value in a block of memory of its own and gives you
+// a `Heap<T>` that points at it, which is always one pointer big. So a tree
+// holds `Heap<Tree>` fields instead of trees, and has a size. `*left` reads
+// the tree the pointer points at.
+//
+// A `Heap` is finished exactly once, like a resource: a block nobody frees
+// would leak. Putting it in a field or an enum's case is what finishes it
+// here, because from then on the enum owns the block, and freeing the enum
+// frees it. A `Heap` you keep in a name of your own you'd `drop(h)` yourself.
+// `Heap` lives in `memory`, like `Rack`.
+
+import memory.Heap
+
+enum Tree {
+    Leaf
+    Node(value: i32, left: Heap<Tree>, right: Heap<Tree>)
+}
+
+func leaf() -> Tree {
+    return Tree.Leaf
+}
+
+func node(value: i32, take left: Tree, take right: Tree) -> Tree {
+    return Tree.Node(value: value, left: Heap(left), right: Heap(right))
+}
+
+func total(t: Tree) -> i32 {
+    return match t {
+        Tree.Leaf => 0,
+        Tree.Node(value, left, right) => value + total(*left) + total(*right),
+    }
+}
+
+// Your turn: `depth` is how many nodes you pass on the longest way down
+// from the top. A leaf has depth 0; a node with two leaves has depth 1.
+
+func depth(t: Tree) -> i32 {
+    todo()
+}
+
+func sample() -> Tree {
+    return node(1, node(2, leaf(), leaf()), node(3, node(4, leaf(), leaf()), leaf()))
+}
+
+test "total" {
+    assert total(sample()) == 10
+    assert total(leaf()) == 0
+}
+
+test "depth" {
+    assert depth(sample()) == 3
+    assert depth(leaf()) == 0
+    assert depth(node(7, leaf(), leaf())) == 1
+}
+
+// new: heap
+// test-specs: skip: an exercise; tests/tour_gate.sh checks it fails as shipped

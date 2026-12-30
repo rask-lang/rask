@@ -106,3 +106,34 @@ test "binding the payload of a box's optional leaves the box owing its drop" {
     }
     assert n == 2
 }
+
+enum Ev {
+    A(i64)
+    B(string)
+    C(Vec<i64>)
+}
+
+test "matching an enum bound out of a box's optional leaves the box owing its drop" {
+    let e0: Ev? = Ev.B("eb".to_uppercase())
+    let he: Heap<Ev?> = Heap(e0)
+    ensure drop(he)
+    mut got = ""
+    if (*he)? as e {
+        match e {
+            Ev.A(n) => got = "A {n}",
+            Ev.B(s) => got = "B {s}",
+            Ev.C(v) => got = "C {v.len()}",
+        }
+    }
+    assert got == "B EB"
+    let c0: Ev? = Ev.C(Vec.from([1, 2, 3]))
+    let hc: Heap<Ev?> = Heap(c0)
+    ensure drop(hc)
+    mut n = 0
+    if (*hc)? as e {
+        if e is Ev.C(v) {
+            n = v.len()
+        }
+    }
+    assert n == 3
+}

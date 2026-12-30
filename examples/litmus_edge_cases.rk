@@ -17,12 +17,12 @@ extend TextBuffer {
         return TextBuffer(lines: Vec.new())
     }
 
-    func add(self, text: string) {
+    func add(mutate self, text: string) {
         self.lines.push(text)
     }
 
     // Requires string to be Copy — reading old_text must not borrow self.lines
-    func replace(self, index: i32, new_text: string) -> string {
+    func replace(mutate self, index: i32, new_text: string) -> string {
         let old_text = self.lines[index]
         self.lines[index] = new_text
         return old_text

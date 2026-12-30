@@ -8,7 +8,7 @@ use rask_ast::stmt::{ForBinding, Stmt, StmtKind};
 use rask_ast::expr::{BinOp, Expr, ExprKind, Pattern, PatternKind, UnaryOp};
 use rask_ast::{NodeId, Span};
 
-use crate::error::{ResolveError, ResolveErrorKind};
+use crate::error::{ImportOffer, ResolveError, ResolveErrorKind};
 use crate::scope::{ScopeId, ScopeTree, ScopeKind};
 use crate::symbol::{BuiltinModuleKind, SymbolTable, SymbolId, SymbolKind};
 use crate::package::PackageId;
@@ -59,6 +59,26 @@ fn nearest_name<'a>(symbol: &str, candidates: impl Iterator<Item = &'a str>) -> 
     }
     best.filter(|(d, _)| *d <= symbol.chars().count() / 2 + 1)
         .map(|(_, name)| name.to_string())
+}
+
+/// One item an import offers under a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ImportItem {
+    /// A dependency's public declaration.
+    Package(SymbolId),
+    /// A stdlib module's member: module, member.
+    Stdlib(String, String),
+    /// A dependency or one of its modules, bound whole.
+    PackageModule(PackageId),
+    /// A stdlib module, bound whole.
+    StdlibModule(String),
+}
+
+/// What an imported name binds to in one package.
+#[derive(Debug, Clone)]
+enum ImportPick {
+    Bind(ImportItem),
+    Clash(Vec<ImportOffer>),
 }
 
 pub struct Resolver {
@@ -131,9 +151,13 @@ pub struct Resolver {
     /// the message named the wrong module for it — `string` also has a
     /// `ParseError`, and that's the one the owner lookup found.
     imported_type_names: HashMap<ScopeId, HashSet<String>>,
-    /// Where each `import a.b.Name` in a package's scope came from, so a
-    /// second import of the same name from somewhere else is caught.
-    import_origins: HashMap<(ScopeId, String), (Vec<String>, Span)>,
+    /// What each imported name in a package's scope binds to, decided once
+    /// the package's declarations and imports are all known (modules/IM6,
+    /// IM8). A name the package declares has no entry: that wins over globs.
+    import_picks: HashMap<(ScopeId, String), ImportPick>,
+    /// Names whose clash has been reported, so each is reported at its first
+    /// use only.
+    reported_import_clashes: HashSet<(ScopeId, String)>,
     /// Type-parameter names in scope, innermost frame last.
     ///
     /// IM1's annotation check reads type strings by name, and a type parameter
@@ -245,7 +269,8 @@ impl Resolver {
             unlinked_scopes: HashMap::new(),
             failed_imports: HashSet::new(),
             imported_type_names: HashMap::new(),
-            import_origins: HashMap::new(),
+            import_picks: HashMap::new(),
+            reported_import_clashes: HashSet::new(),
             type_param_scopes: Vec::new(),
             reported_missing_imports: HashSet::new(),
             lazy_imports: HashMap::new(),
@@ -1121,20 +1146,160 @@ impl Resolver {
                 self.package_exports.entry(pkg).or_default().insert(name, sym);
             }
         }
+        if !self.stdlib_mode {
+            self.pick_import_names(&rest);
+        }
         for decl in rest {
             self.collect_declaration(decl);
         }
         self.scopes.enter(ScopeId::GLOBAL);
     }
 
+    /// Decide, per package, what each imported name binds to (modules/IM6,
+    /// IM8): nothing from a glob, when the package declares the name; the
+    /// item, when every import offering the name offers the same one; a clash
+    /// reported at the name's first use, when they differ, whether each import
+    /// is a glob or names the item.
+    ///
+    /// Decided before any import binds, so the answer doesn't depend on the
+    /// order files or import lines come in.
+    fn pick_import_names(&mut self, decls: &[&Decl]) {
+        let mut taken: HashSet<(ScopeId, String)> = HashSet::new();
+        let mut offers: Vec<((ScopeId, String), ImportItem, ImportOffer)> = Vec::new();
+        for &decl in decls {
+            let scope = self.top_level_scope(decl);
+            let DeclKind::Import(import) = &decl.kind else {
+                let name = match &decl.kind {
+                    DeclKind::Extern(e) => Some(e.name.clone()),
+                    _ => decl.name().map(str::to_string),
+                };
+                if let Some(name) = name {
+                    taken.insert((scope, name));
+                }
+                continue;
+            };
+            let path = &import.path;
+            if import.from_glob {
+                let (Some(module), Some(name)) = (path.first(), path.get(1)) else { continue };
+                let offer = ImportOffer { written: format!("{module}.*"), module: Some(module.clone()), span: decl.span };
+                offers.push(((scope, name.clone()), ImportItem::Stdlib(module.clone(), name.clone()), offer));
+                continue;
+            }
+            if !import.is_glob {
+                if let Some(item) = self.named_import_item(path, decl.span) {
+                    let name = import.alias.clone().unwrap_or_else(|| path[path.len() - 1].clone());
+                    let module = match item {
+                        ImportItem::PackageModule(_) | ImportItem::StdlibModule(_) => None,
+                        _ => Some(path[..path.len() - 1].join(".")),
+                    };
+                    let mut written = path.join(".");
+                    if let Some(alias) = &import.alias {
+                        written = format!("{written} as {alias}");
+                    }
+                    offers.push(((scope, name), item, ImportOffer { written, module, span: decl.span }));
+                }
+                continue;
+            }
+            let importer = self.file_package_ids.get(&decl.span.file_id).copied();
+            let Some((pkg, _)) = self.import_index.package(path, importer).filter(|(_, n)| *n == path.len()) else {
+                continue;
+            };
+            let module = path.join(".");
+            let offer = ImportOffer { written: format!("{module}.*"), module: Some(module), span: decl.span };
+            for (name, &sym) in self.package_exports.get(&pkg).into_iter().flatten() {
+                offers.push(((scope, name.clone()), ImportItem::Package(sym), offer.clone()));
+            }
+        }
+        let mut by_name: HashMap<(ScopeId, String), Vec<(ImportItem, ImportOffer)>> = HashMap::new();
+        for (key, item, offer) in offers {
+            if taken.contains(&key) {
+                continue;
+            }
+            let seen = by_name.entry(key).or_default();
+            if !seen.iter().any(|(i, _)| *i == item) {
+                seen.push((item, offer));
+            }
+        }
+        for (key, mut items) in by_name {
+            let pick = if items.len() == 1 {
+                ImportPick::Bind(items.pop().expect("one item").0)
+            } else {
+                items.sort_by_key(|(_, o)| (o.span.file_id, o.span.start));
+                ImportPick::Clash(items.into_iter().map(|(_, offer)| offer).collect())
+            };
+            self.import_picks.insert(key, pick);
+        }
+    }
+
+    /// What a non-glob import binds: a dependency's public declaration, a
+    /// stdlib module's member, or a module whole. None for a path that names
+    /// nothing; that's reported where the import is declared.
+    fn named_import_item(&self, path: &[String], span: Span) -> Option<ImportItem> {
+        let importer = self.file_package_ids.get(&span.file_id).copied();
+        match self.import_index.package(path, importer) {
+            Some((pkg, n)) if n == path.len() => Some(ImportItem::PackageModule(pkg)),
+            None if path.len() == 1 => {
+                BuiltinModuleKind::from_name(&path[0]).map(|_| ImportItem::StdlibModule(path[0].clone()))
+            }
+            Some((pkg, n)) if n == path.len() - 1 => {
+                self.package_exports.get(&pkg)?.get(&path[n]).map(|&sym| ImportItem::Package(sym))
+            }
+            Some(_) => None,
+            None if path.len() == 2 && crate::is_builtin_module(&path[0]) => {
+                Some(ImportItem::Stdlib(path[0].clone(), path[1].clone()))
+            }
+            None => None,
+        }
+    }
+
+    /// Whether an import offering `item` binds `name` in the current package.
+    fn import_binds(&self, name: &str, item: &ImportItem) -> bool {
+        matches!(
+            self.import_picks.get(&(self.scopes.top_level(), name.to_string())),
+            Some(ImportPick::Bind(bound)) if bound == item
+        )
+    }
+
+    /// Whether imports offer different items under `name` in the current package.
+    fn import_clashes(&self, name: &str) -> bool {
+        matches!(self.import_picks.get(&(self.scopes.top_level(), name.to_string())), Some(ImportPick::Clash(_)))
+    }
+
+    /// Whether `name` is bound by something other than the global builtins and
+    /// stdlib, which every package sees and an import clash outranks: the
+    /// builtin module `math` is there whether or not it was imported.
+    fn bound_by_program(&self, name: &str) -> bool {
+        self.scopes.lookup(name).is_some_and(|id| {
+            !self.stdlib_symbols.contains(&id)
+                && !self.symbols.get(id).is_some_and(|sym| {
+                    matches!(
+                        sym.kind,
+                        SymbolKind::BuiltinFunction { .. } | SymbolKind::BuiltinType { .. } | SymbolKind::BuiltinModule { .. }
+                    )
+                })
+        })
+    }
+
+    /// Report a use of a name two imports offer with different items, once per
+    /// name. Whether it was such a use.
+    fn report_import_clash(&mut self, name: &str, span: Span) -> bool {
+        let key = (self.scopes.top_level(), name.to_string());
+        let Some(ImportPick::Clash(offers)) = self.import_picks.get(&key) else { return false };
+        let offers = offers.clone();
+        if self.reported_import_clashes.insert(key) {
+            self.errors.push(ResolveError::import_clash(name.to_string(), offers, span));
+        }
+        true
+    }
+
     /// Declare one top-level declaration. Returns the symbol of a function,
     /// extern or type.
     fn collect_declaration(&mut self, decl: &Decl) -> Option<SymbolId> {
-        // A dependency's declarations and imports are its own. Its
-        // annotations still go in the global scope.
+        // A dependency's declarations and imports are its own.
         let own_scope = matches!(
             decl.kind,
             DeclKind::Fn(_)
+                | DeclKind::Annotation(_)
                 | DeclKind::Extern(_)
                 | DeclKind::Import(_)
                 | DeclKind::Struct(_)
@@ -1548,13 +1713,7 @@ impl Resolver {
     /// The stdlib module that exports `name`, for the message. `None` when the
     /// name came from a package rather than the stdlib.
     fn owning_module(name: &str) -> Option<String> {
-        rask_stdlib::modules::module_names()
-            .iter()
-            .find(|m| {
-                rask_stdlib::modules::exports(m).exports(name)
-                    || rask_stdlib::modules::exports_interface(m, name)
-            })
-            .map(|m| m.to_string())
+        owning_module(name)
     }
 
     fn declare_function(&mut self, fn_decl: &FnDecl, span: Span, is_pub: bool) -> SymbolId {
@@ -1769,6 +1928,9 @@ impl Resolver {
         if path.len() == 1 || names_package.is_some() {
             let pkg_name = path.last().unwrap();
             let binding_name = import_decl.alias.as_ref().unwrap_or(pkg_name).clone();
+            if !import_decl.is_glob && !self.stdlib_mode && self.import_clashes(&binding_name) {
+                return;
+            }
 
             // A dependency the program declared outranks a stdlib module of
             // its name: `import json` with `json` in rask.toml means that
@@ -1811,6 +1973,9 @@ impl Resolver {
                     // Glob import: bring all public symbols directly into scope
                     if let Some(exports) = self.package_exports.get(&pkg_id).cloned() {
                         for (name, sym_id) in &exports {
+                            if !self.import_binds(name, &ImportItem::Package(*sym_id)) {
+                                continue;
+                            }
                             if let Err(e) = self.scopes.define(name.clone(), *sym_id, span) {
                                 self.errors.push(e);
                             }
@@ -1855,28 +2020,13 @@ impl Resolver {
             let symbol_name = path.last().unwrap();
             let binding_name = import_decl.alias.as_ref().unwrap_or(symbol_name).clone();
 
-            // `import liba.Cat` and `import libb.Cat` both bind `Cat`; the
-            // second used to replace the first without a word. The same import
-            // written twice is harmless.
-            if !self.stdlib_mode {
-                let key = (self.scopes.top_level(), binding_name.clone());
-                let module = path[..path.len() - 1].to_vec();
-                match self.import_origins.get(&key) {
-                    Some((first, first_span)) if *first != module => {
-                        self.errors.push(ResolveError::imported_twice(
-                            binding_name.clone(),
-                            first.join("."),
-                            module.join("."),
-                            *first_span,
-                            span,
-                        ));
-                        return;
-                    }
-                    Some(_) => {}
-                    None => {
-                        self.import_origins.insert(key, (module, span));
-                    }
-                }
+            // Two imports offering different items under one name bind
+            // neither; a use of the name is the error (`report_import_clash`).
+            if import_decl.from_glob && !self.import_binds(&binding_name, &ImportItem::Stdlib(pkg_name.clone(), symbol_name.clone())) {
+                return;
+            }
+            if !self.stdlib_mode && self.import_clashes(&binding_name) {
+                return;
             }
 
             if let Some(existing_id) = self.scopes.lookup(&binding_name) {
@@ -2347,11 +2497,26 @@ impl Resolver {
     /// scope, then builtins and the stdlib.
     fn see_from(&mut self, decl: &Decl) {
         let copy = self.instances.contains(&decl.id);
-        self.code_package = if copy { None } else { Some(self.package_of(decl.span)) };
+        // A copy of a dependency's template is declared in the program, which
+        // reached it, but its body was written in the dependency and names
+        // that package's private helpers. It reads them from the dependency's
+        // scope, and falls back to the program's for what the copy added: the
+        // program's types it was written out for, and other copies.
+        let home = self
+            .package_of(decl.span)
+            .filter(|p| copy && !self.stdlib_mode && Some(*p) != self.current_package);
+        self.code_package = match home {
+            Some(pkg) => Some(Some(pkg)),
+            None if copy => None,
+            None => Some(self.package_of(decl.span)),
+        };
         let program = !self.stdlib_mode && !copy;
-        self.scopes.set_hidden_symbols(if program { self.stdlib_private.clone() } else { HashSet::new() });
-        self.scopes.set_see_root(self.stdlib_mode && copy);
-        let scope = self.top_level_scope(decl);
+        self.scopes.set_hidden_symbols(if program || home.is_some() { self.stdlib_private.clone() } else { HashSet::new() });
+        self.scopes.set_see_root((self.stdlib_mode && copy) || home.is_some());
+        let scope = match home {
+            Some(pkg) => *self.package_scopes.entry(pkg).or_insert_with(|| self.scopes.package_scope()),
+            None => self.top_level_scope(decl),
+        };
         self.scopes.enter(scope);
     }
 
@@ -2454,6 +2619,9 @@ impl Resolver {
         });
         if local {
             return;
+        }
+        if !self.bound_by_program(root) {
+            self.report_import_clash(root, span);
         }
         self.used_names.insert((pkg, root.to_string()));
     }
@@ -2934,27 +3102,15 @@ impl Resolver {
                 return None;
             }
         }
-        let owned = rask_stdlib::mir_metadata::stdlib_module_names().contains(name)
-            || rask_stdlib::mir_metadata::stdlib_type_names().contains(name)
-            // A stdlib interface needs its module like a struct does: `Reader`
-            // resolved bare because the type list above holds only structs and
-            // enums (#2379). The language's own interfaces are the exception.
-            || rask_stdlib::modules::interface_needs_import(name)
-            || crate::symbol::BUILTIN_TYPES
-                .iter()
-                .any(|t| t.name == name && t.module.is_some())
-            || crate::symbol::module_builtin_type("math", name).is_some();
-        if !owned {
-            return None;
-        }
-        // A module imports as itself; a type imports out of the module that
-        // exports it.
-        Some(Self::owning_module(name).unwrap_or_else(|| name.to_string()))
+        import_for(name)
     }
 
     /// Report `name` as needing an import, once. True when it did.
     fn report_missing_import(&mut self, name: &str, span: Span) -> bool {
         self.note_use(name, span);
+        if !self.stdlib_mode && !self.bound_by_program(name) && self.report_import_clash(name, span) {
+            return true;
+        }
         let Some(module) = self.needs_import_from(name) else { return false };
         if !self.reported_missing_imports.insert(name.to_string()) {
             // Already said. Still "yes, this name needs an import" for callers
@@ -3780,6 +3936,21 @@ impl Resolver {
         }
     }
 
+    /// A variant or type a pattern names. A module at its head needs an
+    /// import like it does in an expression: `io.IoError.NotFound(p)` with no
+    /// `import io` names nothing, and the checker could only say the pattern
+    /// can't match, not why (#2298). A type at its head doesn't:
+    /// `JoinError.Panicked(m)` names a variant of the matched value's type,
+    /// which the checker finds from the value.
+    fn note_pattern_name(&mut self, name: &str, span: Span) {
+        match name.split_once('.') {
+            Some((head, _)) if rask_stdlib::mir_metadata::stdlib_module_names().contains(head) => {
+                self.report_missing_import(head, span);
+            }
+            _ => self.note_use(name, span),
+        }
+    }
+
     fn resolve_pattern_names(&mut self, pattern: &Pattern, mutable: bool) {
         match &pattern.kind {
             PatternKind::Wildcard => {}
@@ -3799,7 +3970,7 @@ impl Resolver {
                 // A dotted name (`ReceiveError.Cancelled`, `j.JsonError`)
                 // names a variant or a type; a binding is one identifier.
                 if name.contains('.') || self.pattern_name_is_not_a_binding(name) {
-                    self.note_use(name, pattern.span);
+                    self.note_pattern_name(name, pattern.span);
                     // A constant read here is a use like any other, also one
                     // reached through its package: `libpkg.LIMIT => …`.
                     let through_package = name.split_once('.').and_then(|(head, member)| {
@@ -3821,13 +3992,13 @@ impl Resolver {
                 self.resolve_expr(expr);
             }
             PatternKind::Constructor { name, fields, .. } => {
-                self.note_use(name, pattern.span);
+                self.note_pattern_name(name, pattern.span);
                 for field_pattern in fields {
                     self.resolve_pattern(field_pattern, mutable);
                 }
             }
             PatternKind::Struct { name, fields, .. } => {
-                self.note_use(name, pattern.span);
+                self.note_pattern_name(name, pattern.span);
                 for (field, field_pattern) in fields {
                     // `Cash(amount: i32)`: after the colon goes a pattern, and a
                     // bare type name there tests the field's type (ER27); it
@@ -3929,6 +4100,7 @@ mod tests {
                 is_glob,
                 is_lazy,
                 implicit: false,
+                from_glob: false,
                 member_span: None,
             }),
             span: Span::new(0, 10),
@@ -3995,7 +4167,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: Span::new(0, 10),
-                decl_start: 0,
+                decl_start: 0, header: None,
             }),
             span: Span::new(0, 10),
         }
@@ -4342,7 +4514,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: Span::new(0, 10),
-                decl_start: 0,
+                decl_start: 0, header: None,
             }),
             span: Span::new(0, 10),
         }
@@ -4671,7 +4843,7 @@ mod tests {
                 attrs: vec![],
                 doc: None,
                 span: Span::new(0, 20),
-                decl_start: 0,
+                decl_start: 0, header: None,
             }),
             span: Span::new(0, 20),
         };
@@ -4719,4 +4891,40 @@ fn private_stdlib_name(decl: &Decl) -> Option<&str> {
         DeclKind::Extern(e) => Some(&e.name),
         _ => None,
     }
+}
+
+fn owning_module(name: &str) -> Option<String> {
+    rask_stdlib::modules::module_names()
+        .iter()
+        .find(|m| {
+            rask_stdlib::modules::exports(m).exports(name)
+                || rask_stdlib::modules::exports_interface(m, name)
+        })
+        .map(|m| m.to_string())
+}
+
+/// What a file imports to name the stdlib's `name`: the module for a module,
+/// the exporting module for a type or interface. `None` for a name in scope
+/// with no import (BI1, the language's own interfaces) and for names the
+/// stdlib doesn't own. Says nothing about what a program declares itself.
+pub fn import_for(name: &str) -> Option<String> {
+    if crate::symbol::is_always_in_scope(name) {
+        return None;
+    }
+    let owned = rask_stdlib::mir_metadata::stdlib_module_names().contains(name)
+        || rask_stdlib::mir_metadata::stdlib_type_names().contains(name)
+        // A stdlib interface needs its module like a struct does: `Reader`
+        // resolved bare because the type list above holds only structs and
+        // enums (#2379). The language's own interfaces are the exception.
+        || rask_stdlib::modules::interface_needs_import(name)
+        || crate::symbol::BUILTIN_TYPES
+            .iter()
+            .any(|t| t.name == name && t.module.is_some())
+        || crate::symbol::module_builtin_type("math", name).is_some();
+    if !owned {
+        return None;
+    }
+    // A module imports as itself; a type imports out of the module that
+    // exports it.
+    Some(owning_module(name).unwrap_or_else(|| name.to_string()))
 }

@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 
 use rask_ast::decl::{Decl, DeclKind};
 use rask_ast::Span;
-use rask_diagnostics::{Diagnostic, Severity, ToDiagnostic};
+use rask_diagnostics::{mark_stage, Diagnostic, Severity, ToDiagnostic};
 
 pub mod emit;
 pub mod c_import;
@@ -63,6 +63,7 @@ pub use rask_mir::{ComptimeGlobalMeta, Folded};
 pub use rask_mono::MonoProgram;
 pub use rask_resolve::{PackageId, PackageRegistry};
 pub use rask_check::TypedProgram;
+pub use rask_diagnostics::Stage;
 
 // ============================================================================
 // Core types
@@ -162,6 +163,8 @@ pub struct CheckResult {
     pub qualified_names: HashMap<String, HashMap<String, String>>,
     pub source_files: Vec<(PathBuf, String)>,
     pub effects: EffectMap,
+    /// The direct calls effect inference followed.
+    pub effect_calls: rask_effects::CallGraph,
     pub effect_warnings: Vec<EffectWarning>,
     /// Where `format(…)` was called. Desugar compiles each one into string
     /// building, so `decls` has no call left to find (std.fmt/CM5).
@@ -251,6 +254,13 @@ pub fn source_map(source_files: &[(PathBuf, String)]) -> rask_ast::SourceMap {
 /// the directory as a file and said "Is a directory", and handed a file
 /// inside the package it checked that file alone.
 pub fn detect_package(file_path: &str) -> Result<Option<PackageContext>, rask_resolve::PackageError> {
+    detect_package_with(file_path, &HashMap::new())
+}
+
+fn detect_package_with(
+    file_path: &str,
+    sources: &HashMap<PathBuf, String>,
+) -> Result<Option<PackageContext>, rask_resolve::PackageError> {
     let path = Path::new(file_path);
     // A directory is the package itself, not a file inside one. Taking
     // `parent()` of `app/` looked one level too far up and found whatever
@@ -264,7 +274,7 @@ pub fn detect_package(file_path: &str) -> Result<Option<PackageContext>, rask_re
         // sub-packages.
         let root = find_project_root(path)
             .unwrap_or_else(|| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
-        return discover_package(&root);
+        return discover_package(&root, sources);
     }
     let Some(dir) = path.parent() else { return Ok(None) };
     let file_dir = if dir.as_os_str().is_empty() {
@@ -275,7 +285,7 @@ pub fn detect_package(file_path: &str) -> Result<Option<PackageContext>, rask_re
     };
 
     let Some(project_root) = find_project_root(&file_dir) else { return Ok(None) };
-    discover_package(&project_root)
+    discover_package(&project_root, sources)
 }
 
 /// Find the project root from a file path (public for output directory logic).
@@ -306,8 +316,12 @@ fn find_project_root(start_dir: &Path) -> Option<PathBuf> {
     }
 }
 
-fn discover_package(root: &Path) -> Result<Option<PackageContext>, rask_resolve::PackageError> {
+fn discover_package(
+    root: &Path,
+    sources: &HashMap<PathBuf, String>,
+) -> Result<Option<PackageContext>, rask_resolve::PackageError> {
     let mut registry = PackageRegistry::new();
+    registry.use_sources(sources.clone());
     // The check path keeps every `test` block — it never strips them, the way a
     // release build does — so it needs the same dev dependencies compiling them
     // requires (struct.build/D4). Without this, `rask check` and
@@ -338,29 +352,34 @@ fn package_error_output<T>(e: &rask_resolve::PackageError) -> PipelineOutput<T> 
 
 fn collect_package_error<T>(e: &rask_resolve::PackageError, out: &mut PipelineOutput<T>) {
     use rask_resolve::PackageError;
-    let mut push_file = |out: &mut PipelineOutput<T>, file: &PathBuf, source: &str, diags: Vec<Diagnostic>| {
+    let mut push_file = |out: &mut PipelineOutput<T>, file: &PathBuf, source: &str, stage: Stage, diags: Vec<Diagnostic>| {
         let id = out.source_files.len() as u16;
         out.source_files.push((file.clone(), source.to_string()));
         for mut d in diags {
             for label in &mut d.labels {
                 label.span.file_id = id;
             }
+            d.stage = Some(stage);
             out.diagnostics.push(d);
         }
     };
     match e {
         PackageError::Parse { file, source, errors } => {
-            push_file(out, file, source, errors.iter().map(|err| err.to_diagnostic()).collect());
+            push_file(out, file, source, Stage::Parse, errors.iter().map(|err| err.to_diagnostic()).collect());
         }
         PackageError::Lex { file, source, errors } => {
-            push_file(out, file, source, errors.iter().map(|err| err.to_diagnostic()).collect());
+            push_file(out, file, source, Stage::Lex, errors.iter().map(|err| err.to_diagnostic()).collect());
         }
         PackageError::Multiple(errors) => {
             for inner in errors {
                 collect_package_error(inner, out);
             }
         }
-        other => out.diagnostics.push(Diagnostic::error(other.to_string())),
+        other => {
+            let mut d = Diagnostic::error(other.to_string());
+            d.stage = Some(Stage::Package);
+            out.diagnostics.push(d);
+        }
     }
 }
 
@@ -405,9 +424,20 @@ pub fn program_decls(decls: &[Decl], typed: Option<&TypedProgram>) -> Vec<Decl> 
 /// Auto-detects package context. Accumulates errors from all stages that run,
 /// so callers see everything at once instead of one error category at a time.
 pub fn check_file(path: &str, config: &CompilerConfig) -> PipelineOutput<CheckResult> {
-    match detect_package(path) {
+    check_file_with_sources(path, config, &HashMap::new())
+}
+
+/// `check_file`, reading the files `sources` holds (by canonical path) from
+/// there rather than from disk: what a candidate edit would give, checked
+/// without writing it.
+pub fn check_file_with_sources(
+    path: &str,
+    config: &CompilerConfig,
+    sources: &HashMap<PathBuf, String>,
+) -> PipelineOutput<CheckResult> {
+    match detect_package_with(path, sources) {
         Ok(Some(mut pkg_ctx)) => check_package(&mut pkg_ctx, config),
-        Ok(None) => check_single(path, config),
+        Ok(None) => check_sources(&companion_group(Path::new(path)), config, sources),
         Err(e) => package_error_output(&e),
     }
 }
@@ -437,20 +467,24 @@ fn companion_group(path: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// Check one .rk file, plus its `_test.rk` companion if it has one.
-fn check_single(path: &str, config: &CompilerConfig) -> PipelineOutput<CheckResult> {
-    check_sources(&companion_group(Path::new(path)), config)
-}
-
 /// Check a set of .rk files as one compilation unit (no package context).
-fn check_sources(paths: &[PathBuf], config: &CompilerConfig) -> PipelineOutput<CheckResult> {
+fn check_sources(
+    paths: &[PathBuf],
+    config: &CompilerConfig,
+    in_hand: &HashMap<PathBuf, String>,
+) -> PipelineOutput<CheckResult> {
     let mut loaded: Vec<(PathBuf, String)> = Vec::new();
     for path in paths {
+        if let Some(text) = path.canonicalize().ok().and_then(|c| in_hand.get(&c)) {
+            loaded.push((path.clone(), text.clone()));
+            continue;
+        }
         match std::fs::read_to_string(path) {
             Ok(s) => loaded.push((path.clone(), s)),
             Err(e) => {
-                let d = Diagnostic::error(format!("reading {}: {}", path.display(), e));
-                return PipelineOutput::fail(vec![d]);
+                let mut diags = vec![Diagnostic::error(format!("reading {}: {}", path.display(), e))];
+                mark_stage(&mut diags, Stage::Package);
+                return PipelineOutput::fail(diags);
             }
         }
     }
@@ -512,6 +546,7 @@ pub fn check_build_script(path: &Path, source: &str, config: &CompilerConfig) ->
                 .with_code("E0988")
                 .with_help("`rask build` calls the script's `build` with the package's context; declare it with this signature"),
         );
+        mark_stage(&mut out.diagnostics, Stage::Typecheck);
         out.result = None;
     }
     out
@@ -636,6 +671,7 @@ fn check_loaded_scoped(
         for e in &lex_result.errors {
             diags.push(e.to_diagnostic());
         }
+        mark_stage(&mut diags, Stage::Lex);
 
         // --- Parse (continue even with lex errors — parser handles partial tokens) ---
         let mut parser =
@@ -645,6 +681,7 @@ fn check_loaded_scoped(
         for e in &parse_result.errors {
             diags.push(e.to_diagnostic());
         }
+        mark_stage(&mut diags, Stage::Parse);
         source_files.push((path.clone(), source));
         // Tokens the lexer dropped leave a tree that isn't what was written,
         // and checking it would report mistakes that aren't there.
@@ -660,6 +697,7 @@ fn check_loaded_scoped(
     }
     if !misplaced.is_empty() {
         diags.extend(misplaced);
+        mark_stage(&mut diags, Stage::Package);
         return PipelineOutput::fail_with_sources(diags, source_files);
     }
 
@@ -683,6 +721,7 @@ fn check_loaded_scoped(
     );
     exports.extend(c.exports);
     diags.extend(c.diagnostics);
+    mark_stage(&mut diags, Stage::CHeaders);
     if diags.iter().any(|d| d.severity == Severity::Error) {
         return PipelineOutput::fail_with_sources(diags, source_files);
     }
@@ -694,6 +733,7 @@ fn check_loaded_scoped(
         &parse_result.decls,
         &package_scope::declared_type_names(&parse_result.decls),
     ));
+    mark_stage(&mut diags, Stage::Resolve);
 
     package_scope::expand_stdlib_globs(&mut parse_result.decls);
 
@@ -715,6 +755,7 @@ fn check_loaded_scoped(
                 .with_primary(e.span, e.label.clone()),
         );
     }
+    mark_stage(&mut diags, Stage::Desugar);
 
     // Templates (ctrl.comptime/CT50): a generic function with comptime control
     // is checked as written once, then written out as a plain function per
@@ -746,13 +787,22 @@ fn check_loaded_scoped(
                 for e in &errors {
                     diags.push(e.to_diagnostic());
                 }
+                mark_stage(&mut diags, Stage::Resolve);
                 return PipelineOutput::fail_with_sources(diags, source_files);
             }
     };
     diags.extend(resolved.unused_locals.iter().map(|u| u.to_diagnostic()));
     diags.extend(resolved.glob_imports.iter().map(|g| g.to_diagnostic()));
     diags.extend(written.unused_imports(&resolved));
+    mark_stage(&mut diags, Stage::Resolve);
     parse_result.decls.extend(rounds.library_copies().iter().cloned());
+    let calls = settle_call_conditions(
+        &resolved,
+        &parse_result.decls,
+        &rounds.operator_calls,
+        config.cfg.target(),
+        &source_files,
+    );
 
     // --- Typecheck (lenient — always returns TypedProgram + errors, so
     //     ownership/effects can still run and show accumulated diagnostics) ---
@@ -762,8 +812,10 @@ fn check_loaded_scoped(
             &mut parse_result.decls,
             &rounds.operator_calls,
             config.cfg.target(),
+            &calls,
         );
     diags.extend(written.type_diagnostics(&type_errors));
+    mark_stage(&mut diags, Stage::Typecheck);
     if diags[round_start..].iter().any(|d| matches!(d.severity, Severity::Error)) {
         break typed;
     }
@@ -772,17 +824,18 @@ fn check_loaded_scoped(
         Ok(false) => break typed,
         Err(errors) => {
             diags.extend(errors);
+            mark_stage(&mut diags, Stage::Typecheck);
             break typed;
         }
     }
     };
-    name_template_instances(&mut diags[round_start..], &rounds.instances);
+    name_template_instances(&mut diags, round_start, &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
 
     // --- Effects (non-blocking metadata) ---
     let call_targets = typed.call_targets();
-    let (effects, effect_warnings) =
+    let rask_effects::EffectReport { effects, warnings: effect_warnings, calls: effect_calls } =
         rask_effects::infer_effects(&parse_result.decls, &stdlib_decls, &call_targets, &typed.c_macro_bodies, &config.warn);
     for w in &effect_warnings {
         diags.push(effect_warning_to_diagnostic(w));
@@ -795,6 +848,7 @@ fn check_loaded_scoped(
     for e in rask_effects::comptime_purity::check_compile_time_values(&parse_result.decls, &effects, &call_targets) {
         diags.push(compile_time_value_to_diagnostic(&e));
     }
+    mark_stage(&mut diags, Stage::Effects);
 
     let package_names = collect_builtin_imports(&parse_result.decls);
 
@@ -802,11 +856,13 @@ fn check_loaded_scoped(
     if !diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
         diags.extend(comptime_diagnostics_for(&parse_result.decls, &typed, builtin_modules(&parse_result.decls), &source_files));
     }
+    mark_stage(&mut diags, Stage::Comptime);
 
     // --- Ownership verdict, on MIR ---
     if !diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
         diags.extend(ownership_diagnostics(&parse_result.decls, &typed, builtin_modules(&parse_result.decls), &source_files));
     }
+    mark_stage(&mut diags, Stage::Ownership);
 
     drop_stdlib_cascade(&mut diags);
     if diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
@@ -821,6 +877,7 @@ fn check_loaded_scoped(
             qualified_names: exports.clone(),
             source_files: source_files.clone(),
             effects,
+            effect_calls,
             effect_warnings,
             format_calls: desugared.format_calls.clone(),
             cfg: config.cfg.clone(),
@@ -833,9 +890,24 @@ fn check_loaded_scoped(
 
 /// An error inside a template is an error in the copies written out from it
 /// (CT50): say which instances those are, since the template's text is what
-/// the error points at.
-fn name_template_instances(diags: &mut [Diagnostic], instances: &[(Span, String)]) {
-    for d in diags.iter_mut().filter(|d| matches!(d.severity, Severity::Error)) {
+/// the error points at. The copies keep the template's spans, so a mistake
+/// every instance makes comes once per copy, word for word: it's reported
+/// once.
+fn name_template_instances(diags: &mut Vec<Diagnostic>, from: usize, instances: &[(Span, String)]) {
+    let in_template = |d: &Diagnostic| {
+        d.labels.first().is_some_and(|l| {
+            instances.iter().any(|(t, _)| t.file_id == l.span.file_id && t.start <= l.span.start && l.span.end <= t.end)
+        })
+    };
+    let mut kept: Vec<Diagnostic> = Vec::new();
+    for d in diags.drain(from..).collect::<Vec<_>>() {
+        if in_template(&d) && kept.contains(&d) {
+            continue;
+        }
+        kept.push(d);
+    }
+    diags.extend(kept);
+    for d in diags[from..].iter_mut().filter(|d| matches!(d.severity, Severity::Error)) {
         let Some(at) = d.labels.first().map(|l| l.span) else { continue };
         let names: Vec<&str> = instances
             .iter()
@@ -851,7 +923,16 @@ fn name_template_instances(diags: &mut [Diagnostic], instances: &[(Span, String)
 
 /// What a failed monomorphization tells the programmer. `typed` names the
 /// program's own types in the message.
+/// A failure building a generic's instances. Tagged `Mono` here, since
+/// comptime or ownership may be what asked for the instances first, and
+/// the error is the same either way.
 pub(crate) fn mono_error_diagnostic(e: &rask_mono::MonomorphizeError, typed: &TypedProgram) -> Diagnostic {
+    let mut d = mono_error_text(e, typed);
+    d.stage = Some(Stage::Mono);
+    d
+}
+
+fn mono_error_text(e: &rask_mono::MonomorphizeError, typed: &TypedProgram) -> Diagnostic {
     let checker_error = |err: rask_check::TypeError| typed.types.resolve_error_types(err).to_diagnostic();
     match e {
         rask_mono::MonomorphizeError::InstantiationTooDeep { .. } => Diagnostic::error(e.to_string())
@@ -874,6 +955,14 @@ pub(crate) fn mono_error_diagnostic(e: &rask_mono::MonomorphizeError, typed: &Ty
         }
         rask_mono::MonomorphizeError::LaneTypeInvalid { ty, elem, span } => {
             checker_error(rask_check::TypeError::LaneTypeInvalid { ty: ty.clone(), elem: elem.clone(), span: *span })
+        }
+        rask_mono::MonomorphizeError::NotDisplayableInInstance(u) => {
+            checker_error(rask_check::TypeError::NotDisplayableInInstance {
+                ty: u.ty.clone(),
+                chain: u.chain.clone(),
+                at: u.at,
+                call: u.call,
+            })
         }
         _ => Diagnostic::error(e.to_string()),
     }
@@ -941,6 +1030,63 @@ fn has_comptime_length(decls: &[Decl]) -> bool {
     })
 }
 
+/// The branch each `comptime if` takes whose condition calls a `comptime
+/// func`, so the check skips the one it drops, as it does for a condition on
+/// a const (ctrl.comptime/CT59, #2676).
+///
+/// The condition runs in the interpreter, and the interpreter runs checked
+/// code. So: check a copy of the program with those `comptime if`s' branches
+/// emptied, fold it, and read which branch each took. A `comptime if` inside
+/// a branch is only reached once the one around it is settled, so this goes
+/// again until a round settles nothing new. A condition that doesn't fold
+/// (it failed, or a generic's `comptime` parameter decides it) stays
+/// unsettled, and both its branches are checked, as before.
+pub fn settle_call_conditions(
+    resolved: &rask_resolve::ResolvedProgram,
+    decls: &[Decl],
+    operator_calls: &HashSet<rask_ast::NodeId>,
+    target: rask_ast::Target,
+    source_files: &[(PathBuf, String)],
+) -> rask_check::CallConditions {
+    let mut calls = rask_check::CallConditions::default();
+    if !rask_check::CallConditions::any_to_run(decls, resolved) {
+        return calls;
+    }
+    let sources = source_map(source_files);
+    loop {
+        let mut first = decls.to_vec();
+        let pass = rask_check::CallConditions { settled: calls.settled.clone(), blank_rest: true };
+        let (typed, errors) = rask_check::typecheck(resolved.clone(), &mut first, operator_calls, target, &pass);
+        // What's wrong outside those branches is reported by the real check.
+        if errors.iter().any(|e| e.to_diagnostic().severity == Severity::Error) {
+            break;
+        }
+        let modules = builtin_modules(&first);
+        let mut stdlib = rask_stdlib::StubRegistry::compilable_decls();
+        typed.rewrite_checked_nodes(&mut stdlib);
+        first.extend(stdlib);
+        let Ok(mono) = rask_mono::monomorphize(&typed, &first, Default::default(), rask_mono::Roots::Analysis) else {
+            break;
+        };
+        let (folded, _) = fold_comptime(&first, &typed, &mono, &modules, &sources, false);
+        let before = calls.settled.len();
+        for (id, stmt) in &folded.statements {
+            // Only the ones this pass blanked: the fold settles every
+            // `comptime if` it can run, generic ones too, and those answer
+            // per instance (`const_branches::settleable`).
+            if let rask_mir::FoldedStmt::Branch(taken) = stmt {
+                if typed.blanked_comptime_ifs.contains(id) {
+                    calls.settled.entry(*id).or_insert(*taken);
+                }
+            }
+        }
+        if calls.settled.len() == before {
+            break;
+        }
+    }
+    calls
+}
+
 fn comptime_diagnostics_for(
     decls: &[Decl],
     typed: &rask_check::TypedProgram,
@@ -973,7 +1119,8 @@ fn comptime_diagnostics_for(
         Err(
             e @ (rask_mono::MonomorphizeError::ValueTooLarge { .. }
             | rask_mono::MonomorphizeError::LaneCountInvalid { .. }
-            | rask_mono::MonomorphizeError::LaneTypeInvalid { .. }),
+            | rask_mono::MonomorphizeError::LaneTypeInvalid { .. }
+            | rask_mono::MonomorphizeError::NotDisplayableInInstance(_)),
         ) => {
             diags.push(mono_error_diagnostic(&e, typed));
             return diags;
@@ -1120,6 +1267,7 @@ fn check_package_scoped(
             .iter()
             .map(unallowed_capability_diagnostic),
     );
+    mark_stage(&mut diags, Stage::Package);
     let index = rask_resolve::ImportIndex::new(&pkg_ctx.registry, pkg_ctx.root_id);
     // PC4 against the root package's own types.
     diags.extend(package_scope::type_params_named_like_types(
@@ -1177,6 +1325,7 @@ fn check_package_scoped(
             diags.extend(shadowed.iter().map(shadowed_import_diagnostic));
         }
     }
+    mark_stage(&mut diags, Stage::Resolve);
     if !config.claims {
         diags.extend(misplaced_claims(&pkg_ctx.all_decls));
         diags.extend(build_module_outside_build_script(&pkg_ctx.all_decls));
@@ -1185,6 +1334,7 @@ fn check_package_scoped(
         diags.extend(misplaced_claims(decls));
         diags.extend(build_module_outside_build_script(decls));
     }
+    mark_stage(&mut diags, Stage::Package);
 
     // --- C headers, translated and merged as packages (struct.c-interop/CI1) ---
     // Before the merge: an alias means the header its own package imported.
@@ -1221,12 +1371,15 @@ fn check_package_scoped(
         }
         exports.extend(c.exports);
         diags.extend(c.diagnostics);
+        mark_stage(&mut diags, Stage::CHeaders);
     }
-    for (_, decls) in merged {
+    // Per package: what one package declares or imports says nothing about
+    // another's globs.
+    package_scope::expand_stdlib_globs(&mut pkg_ctx.all_decls);
+    for (_, mut decls) in merged {
+        package_scope::expand_stdlib_globs(&mut decls);
         pkg_ctx.all_decls.extend(decls);
     }
-
-    package_scope::expand_stdlib_globs(&mut pkg_ctx.all_decls);
 
     // --- Build configuration into `comptime` code (CC1) ---
     // After the merge, so a dependency's `comptime if` is settled too.
@@ -1253,6 +1406,7 @@ fn check_package_scoped(
                 .with_primary(e.span, e.label.clone()),
         );
     }
+    mark_stage(&mut diags, Stage::Desugar);
 
     // Templates (ctrl.comptime/CT50), as in the single-file path: check, write
     // out the template instances reached, check again until none are new.
@@ -1296,6 +1450,7 @@ fn check_package_scoped(
                         None => diags.push(e.to_diagnostic()),
                     }
                 }
+                mark_stage(&mut diags, Stage::Resolve);
                 return PipelineOutput::fail_with_sources(diags, source_files);
             }
         };
@@ -1350,12 +1505,20 @@ fn check_package_scoped(
                         )),
                 );
             }
-            if diags.iter().any(|d| d.severity == Severity::Error) {
-                return PipelineOutput::fail_with_sources(diags, source_files);
-            }
+        }
+        mark_stage(&mut diags, Stage::Resolve);
+        if !private_elsewhere.is_empty() && diags.iter().any(|d| d.severity == Severity::Error) {
+            return PipelineOutput::fail_with_sources(diags, source_files);
         }
 
         pkg_ctx.all_decls.extend(rounds.library_copies().iter().cloned());
+        let calls = settle_call_conditions(
+            &resolved,
+            &pkg_ctx.all_decls,
+            &rounds.operator_calls,
+            config.cfg.target(),
+            &source_files,
+        );
 
         // --- Typecheck (lenient — always returns TypedProgram + errors) ---
         let (mut typed, type_errors) =
@@ -1364,6 +1527,7 @@ fn check_package_scoped(
                 &mut pkg_ctx.all_decls,
                 &rounds.operator_calls,
                 config.cfg.target(),
+                &calls,
             );
         // The names a dependency's types were declared with, before a
         // template copy spells one for reflection (`Cat`, not `Cat_libpkg`).
@@ -1371,6 +1535,7 @@ fn check_package_scoped(
             exports.values().flat_map(|m| m.iter().map(|(declared, merged)| (merged.clone(), declared.clone()))),
         );
         diags.extend(written.type_diagnostics(&type_errors));
+        mark_stage(&mut diags, Stage::Typecheck);
         if diags[round_start..].iter().any(|d| matches!(d.severity, Severity::Error)) {
             break typed;
         }
@@ -1379,17 +1544,18 @@ fn check_package_scoped(
             Ok(false) => break typed,
             Err(errors) => {
                 diags.extend(errors);
+                mark_stage(&mut diags, Stage::Typecheck);
                 break typed;
             }
         }
     };
-    name_template_instances(&mut diags[round_start..], &rounds.instances);
+    name_template_instances(&mut diags, round_start, &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
 
     // --- Effects ---
     let call_targets = typed.call_targets();
-    let (effects, effect_warnings) =
+    let rask_effects::EffectReport { effects, warnings: effect_warnings, calls: effect_calls } =
         rask_effects::infer_effects(&pkg_ctx.all_decls, &stdlib_decls, &call_targets, &typed.c_macro_bodies, &config.warn);
     for w in &effect_warnings {
         diags.push(effect_warning_to_diagnostic(w));
@@ -1402,17 +1568,20 @@ fn check_package_scoped(
     for e in rask_effects::comptime_purity::check_compile_time_values(&pkg_ctx.all_decls, &effects, &call_targets) {
         diags.push(compile_time_value_to_diagnostic(&e));
     }
+    mark_stage(&mut diags, Stage::Effects);
 
     // --- Comptime folds (CT1) and comptime tests (T11) ---
     if !diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
         diags.extend(comptime_diagnostics_for(&pkg_ctx.all_decls, &typed, builtin_modules(&pkg_ctx.all_decls), &source_files));
     }
+    mark_stage(&mut diags, Stage::Comptime);
 
     // --- Ownership verdict, on MIR ---
     if !diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
         let modules = builtin_modules(&pkg_ctx.all_decls);
         diags.extend(ownership_diagnostics(&pkg_ctx.all_decls, &typed, modules, &source_files));
     }
+    mark_stage(&mut diags, Stage::Ownership);
 
     drop_stdlib_cascade(&mut diags);
     if diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
@@ -1427,6 +1596,7 @@ fn check_package_scoped(
             qualified_names: exports.clone(),
             source_files: source_files.clone(),
             effects,
+            effect_calls,
             effect_warnings,
             format_calls: desugared.format_calls.clone(),
             cfg: config.cfg.clone(),
@@ -1478,7 +1648,7 @@ fn compile_file_rooted(
 ) -> PipelineOutput<CompileResult> {
     match detect_package(path) {
         Ok(Some(mut pkg_ctx)) => compile_package_rooted(&mut pkg_ctx, config, transform, roots),
-        Ok(None) => finalize_compile(check_single(path, config), HashSet::new(), transform, roots),
+        Ok(None) => finalize_compile(check_sources(&companion_group(Path::new(path)), config, &HashMap::new()), HashSet::new(), transform, roots),
         Err(e) => package_error_output(&e),
     }
 }
@@ -1621,6 +1791,7 @@ fn finalize_compile_inner(
     let ct_failed = ct_diags.iter().any(|d| matches!(d.severity, Severity::Error));
     let seen: Vec<(Option<String>, String)> = diags.iter().map(diag_key).collect();
     diags.extend(ct_diags.into_iter().filter(|d| !seen.contains(&diag_key(d))));
+    mark_stage(&mut diags, Stage::Comptime);
     if ct_failed {
         return PipelineOutput::fail_with_sources(diags, pkg_source_files);
     }

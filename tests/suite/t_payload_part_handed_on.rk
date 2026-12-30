@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// An owned optional's payload can be handed on in parts: `o!!`, `o!.bag`,
+// `(o ?? x).bag`, and a pattern taking `o!` apart. A borrowed or captured
+// one can't (tests/compile_errors/payload_part_given_away.rk, #2561); these
+// are the owned cases that must keep working.
+
+struct Bag { items: Vec<i64> }
+struct Outer { bag: Bag, extra: Vec<string>, n: i64 }
+struct Hold { o: Outer?, k: i64 }
+struct Pair { a: Bag, b: Bag }
+
+func size(take b: Bag) -> i64 {
+    return b.items.len().to<i64>()!
+}
+
+test "a pattern takes an owned payload apart" {
+    let o: Pair? = Pair(a: Bag(items: [1]), b: Bag(items: [2, 3]))
+    let Pair(a, b) = o!
+    assert size(a) == 1
+    assert size(b) == 2
+}
+
+test "a payload's payload moves out" {
+    let p: Bag?? = Bag(items: [3, 4, 5])
+    assert size(p!!) == 3
+}
+
+test "a field of a payload moves out" {
+    let q: Outer? = Outer(bag: Bag(items: [4, 5]), extra: ["e"], n: 1)
+    assert size(q!.bag) == 2
+}
+
+test "a field of a default moves out" {
+    let r: Outer? = none
+    assert size((r ?? Outer(bag: Bag(items: [6, 7, 8]), extra: [], n: 0)).bag) == 3
+    let s: Outer? = Outer(bag: Bag(items: [9]), extra: [], n: 2)
+    assert size((s ?? Outer(bag: Bag(items: []), extra: [], n: 0)).bag) == 1
+}
+
+// Asking whether the optional is present reads its tag, not the field that
+// left: the rest of the payload stays readable.
+test "the rest of a payload is read after a field moves out" {
+    let q: Outer? = Outer(bag: Bag(items: [1, 2]), extra: ["x", "y"], n: 3)
+    assert size(q!.bag) == 2
+    assert q!.extra.len() == 2
+    assert q!.n == 3
+    let h = Hold(o: Outer(bag: Bag(items: [1]), extra: ["z"], n: 4), k: 1)
+    assert size(h.o!.bag) == 1
+    assert h.o!.extra[0] == "z"
+    assert h.k == 1
+}
+
+// Both sides of the `??` sit somewhere: the field moves out of whichever
+// one the value came from.
+func either(take o: Outer?, take p: Outer?) -> i64 {
+    return size((o ?? p!).bag)
+}
+
+func either_field(take o: Outer?, take h: Hold) -> i64 {
+    return size((o ?? h.o!).bag)
+}
+
+test "a field of a choice between two stored values moves out" {
+    let fallback = Outer(bag: Bag(items: [1]), extra: [], n: 0)
+    assert either(none, fallback) == 1
+    assert either(Outer(bag: Bag(items: [1, 2]), extra: [], n: 0), Outer(bag: Bag(items: []), extra: [], n: 0)) == 2
+    assert either_field(none, Hold(o: Outer(bag: Bag(items: [5, 6, 7]), extra: [], n: 0), k: 0)) == 3
+}
