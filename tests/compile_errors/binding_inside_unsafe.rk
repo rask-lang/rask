@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: a condition binding swallowed by an expression-form `unsafe`
-// Rejects: `q` read in the branch of `if unsafe p.q? as q` (E0233)
+// Rejects: `q` read in the branch of `if unsafe p.q? as q` (E1032)
 //
 // `unsafe e` means `unsafe { e }`, so the `unsafe` takes the whole test and
 // `q` ends with it. This used to read as "undefined symbol `q`, did you mean
@@ -13,7 +13,7 @@ struct Holder { s: Shape }
 
 func get(p: *Outer) -> i64 {
     if unsafe p.q? as q {
-        // ERROR: E0233 `q` is bound inside the `unsafe`
+        // ERROR: E1032 `q` is bound inside the `unsafe`
         return unsafe q.b
     }
     return -1
@@ -22,7 +22,7 @@ func get(p: *Outer) -> i64 {
 func walk(p: *Outer) -> i64 {
     mut n = 0
     while unsafe p.q? as q {
-        // ERROR: E0233 `q` is bound inside the `unsafe`
+        // ERROR: E1032 `q` is bound inside the `unsafe`
         n += unsafe q.b
         return n
     }
@@ -32,7 +32,7 @@ func walk(p: *Outer) -> i64 {
 // A pattern test: the fix drops the `?`.
 func radius(h: *Holder) -> f64 {
     if unsafe h.s is Circle(r) {
-        // ERROR: E0233 `r` is bound inside the `unsafe`
+        // ERROR: E1032 `r` is bound inside the `unsafe`
         return r
     }
     return 0.0
@@ -41,8 +41,8 @@ func radius(h: *Holder) -> f64 {
 // The first `unsafe` takes the rest of the chain, the second test included.
 func both(p: *Outer, o: *Outer) -> i64 {
     if unsafe p.q? as a && unsafe o.q? as b {
-        // ERROR: E0233 `a` is bound inside the `unsafe`
-        // ERROR: E0233 `b` is bound inside the `unsafe`
+        // ERROR: E1032 `a` is bound inside the `unsafe`
+        // ERROR: E1032 `b` is bound inside the `unsafe`
         return unsafe a.b + unsafe b.b
     }
     return -1
@@ -51,7 +51,7 @@ func both(p: *Outer, o: *Outer) -> i64 {
 func guarded(p: *Outer, k: i64) -> i64 {
     match k {
         0 if unsafe p.q? as q => {
-            // ERROR: E0233 `q` is bound inside the `unsafe`
+            // ERROR: E1032 `q` is bound inside the `unsafe`
             return unsafe q.b
         }
         _ => { return -1 }
@@ -63,7 +63,7 @@ func guarded(p: *Outer, k: i64) -> i64 {
 func nested(p: *Outer, x: i64?) -> i64 {
     if x? as q { return q } else {
         if unsafe p.q? as q {
-            // ERROR: E0233 `q` is bound inside the `unsafe`
+            // ERROR: E1032 `q` is bound inside the `unsafe`
             return unsafe q.b
         }
     }

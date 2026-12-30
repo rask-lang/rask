@@ -134,7 +134,7 @@ impl ToDiagnostic for crate::ResolveError {
                     crate::error::UnsafeTest::Pattern => "`(unsafe …) is …`".to_string(),
                 };
                 Diagnostic::error(format!("`{name}` is bound inside the `unsafe`, so it ends there"))
-                    .with_code("E0233")
+                    .with_code("E1032")
                     .with_primary(self.span, format!("`{name}` isn't visible here"))
                     .with_secondary(*unsafe_span, format!("this `unsafe` covers the whole test, the binding of `{name}` included"))
                     .with_fix(format!("put the `unsafe` and the value it reads in parentheses, so the binding is outside it: {fixed}"))
