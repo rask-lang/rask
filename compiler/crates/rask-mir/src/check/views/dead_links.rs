@@ -1035,19 +1035,25 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let rack_free = |l: LocalId| func.local_ty(l).is_some_and(|t| program.edges.rack_free(t));
     // `moved`, when given, is a move of the whole vector that is followed
     // (`outer.push(inner)`), so it doesn't count.
-    // Is every read of `w` a copy into a name `rooted` holds, or its end?
-    let only_passed_on = |w: LocalId, rooted: &dyn Fn(LocalId) -> bool| -> bool {
-        func.blocks.iter().all(|b| {
-                !uses::terminator_uses(&b.terminator).contains(&w)
-                    && b.statements.iter().all(|st| {
-                        !uses::stmt_uses(st).contains(&w)
-                            || match &st.kind {
-                                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } => *u == w && frame.copied_through.contains_key(dst) && rooted(*dst),
-                                MirStmtKind::Drop { .. } | MirStmtKind::ScopeEnd { .. } => true,
-                                _ => false,
-                            }
-                    })
-            })
+    // Is every read of `w` that may see the value it was given at `given`
+    // a copy into a name `rooted` holds, or its end? A read after a later
+    // write surely replaced that value (`w = Vec.new()`, then `w.push(x)`)
+    // works on the new one.
+    let only_passed_on = |w: LocalId, given: (usize, usize), rooted: &dyn Fn(LocalId) -> bool| -> bool {
+        let defs = defs_of.get(&w).map(Vec::as_slice).unwrap_or(&[]);
+        let sees = |p: (usize, usize)| reaches(given, p) && !defs.iter().any(|&e| e != given && comes_before(given, e) && surely_before(e, p));
+        func.blocks.iter().enumerate().all(|(bi, b)| {
+            !(uses::terminator_uses(&b.terminator).contains(&w) && sees((bi, b.statements.len())))
+                && b.statements.iter().enumerate().all(|(si, st)| {
+                    !uses::stmt_uses(st).contains(&w)
+                        || !sees((bi, si))
+                        || match &st.kind {
+                            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } => *u == w && frame.copied_through.contains_key(dst) && rooted(*dst),
+                            MirStmtKind::Drop { .. } | MirStmtKind::ScopeEnd { .. } => true,
+                            _ => false,
+                        }
+                })
+        })
     };
     // `after`, when given, is where the variable got the vector asked
     // about: what ran surely before it worked on the one it held before.
@@ -1078,7 +1084,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                         // this one on, into names followed back to it
                         // (`mut w = v`, `mut t = w`, `w = Vec.new()`):
                         // nothing reaches the vector through it (#2948).
-                        MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(_)) } if only_passed_on(*dst, &rooted) => false,
+                        MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(_)) } if only_passed_on(*dst, (bi, si), &rooted) => false,
                         // Reading another field of the struct (`p.n`, `p.spare`):
                         // the value read is placed at that field, or can't hold
                         // a rack at all. A field read that may be this vector
