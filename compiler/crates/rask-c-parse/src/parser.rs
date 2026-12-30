@@ -231,18 +231,43 @@ impl CParser {
         }
     }
 
-    /// At `struct`/`union`/`enum`: does a body or a bare `tag;` follow?
-    fn defines_tagged_type(&self) -> bool {
+    /// At `struct`/`union`/`enum`: is this declaration only the type's
+    /// definition (`struct tag { … };`, `struct tag;`, or a typedef of one)?
+    /// One that goes on to declare something with it (`struct pair { … }
+    /// mkpair(void);`) is parsed like any declaration, and the body becomes a
+    /// declaration of its own on the way.
+    fn defines_tagged_type(&self, is_typedef: bool) -> bool {
         let mut rest = self.tokens[self.pos.min(self.tokens.len())..]
             .iter()
             .skip(1)
             .map(|t| &t.kind)
             .filter(|k| **k != CTokenKind::Newline);
-        match rest.next() {
+        let body = match rest.next() {
             Some(CTokenKind::LBrace) => true,
-            Some(CTokenKind::Ident(_)) => matches!(rest.next(), Some(CTokenKind::LBrace | CTokenKind::Semi)),
-            _ => false,
+            Some(CTokenKind::Ident(_)) => match rest.next() {
+                Some(CTokenKind::LBrace) => true,
+                Some(CTokenKind::Semi) => return true,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        if !body || is_typedef {
+            return body;
         }
+        let mut depth = 1u32;
+        for kind in rest.by_ref() {
+            match kind {
+                CTokenKind::LBrace => depth += 1,
+                CTokenKind::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        matches!(rest.next(), Some(CTokenKind::Semi) | None)
     }
 
     fn skip_newlines(&mut self) {
@@ -415,7 +440,7 @@ impl CParser {
         // that starts with one (`struct node *f(void);`, `typedef struct node
         // *P;`) only uses it as a type, and is parsed like any declaration.
         match self.peek() {
-            _ if !self.defines_tagged_type() => {}
+            _ if !self.defines_tagged_type(is_typedef) => {}
             CTokenKind::Struct => {
                 self.advance();
                 return self.parse_struct_or_union_decl(true, is_typedef);
@@ -533,8 +558,7 @@ impl CParser {
                 }
                 CTokenKind::Enum => {
                     self.advance();
-                    let tag = self.expect_ident()?;
-                    base = Some(CType::EnumTag(tag));
+                    base = Some(self.enum_specifier()?);
                     break;
                 }
                 CTokenKind::Ident(ref name) => {
@@ -924,7 +948,8 @@ impl CParser {
                 }
             }
         } else {
-            // Might have variable declarations after the struct body
+            // Only `;` follows: `defines_tagged_type` sent anything that goes
+            // on to declare something to the ordinary declaration path.
             self.skip_newlines();
             self.match_token(&CTokenKind::Semi);
         }
@@ -969,6 +994,36 @@ impl CParser {
             line,
         });
         Ok(as_type(tag))
+    }
+
+    /// `enum tag`, or an enum defined where a type is expected (`enum color
+    /// { R, G } pick(void);`). Like `struct_specifier`, the body becomes a
+    /// declaration of its own; an anonymous one is named after its container.
+    fn enum_specifier(&mut self) -> Result<CType, ParseError> {
+        let tag = if let CTokenKind::Ident(_) = self.peek() {
+            Some(self.expect_ident()?)
+        } else {
+            None
+        };
+        if self.peek() != CTokenKind::LBrace {
+            return match tag {
+                Some(t) => Ok(CType::EnumTag(t)),
+                None => Err(ParseError::new("enum without a tag or a body".into(), self.line())),
+            };
+        }
+        let tag = tag.unwrap_or_else(|| {
+            let outer = self.outer.iter().rev().flatten().next().cloned().unwrap_or_else(|| "anon".into());
+            self.anon += 1;
+            format!("{}_anon{}", outer, self.anon - 1)
+        });
+        let line = self.line();
+        let variants = self.enum_body()?;
+        self.nested.push(CItem {
+            decl: CDecl::Enum(CEnumDecl { tag: Some(tag.clone()), variants, is_forward: false }),
+            file: self.file.clone(),
+            line,
+        });
+        Ok(CType::EnumTag(tag))
     }
 
     fn parse_struct_fields(&mut self) -> Result<Vec<CField>, ParseError> {
@@ -1026,27 +1081,9 @@ impl CParser {
         Ok(fields)
     }
 
-    /// Parse enum declaration.
-    fn parse_enum_decl(
-        &mut self,
-        is_typedef: bool,
-    ) -> Result<Option<Vec<CDecl>>, ParseError> {
-        let tag = if let CTokenKind::Ident(_) = self.peek() {
-            Some(self.expect_ident()?)
-        } else {
-            None
-        };
-
-        // Forward declaration
-        if self.peek() == CTokenKind::Semi {
-            self.advance();
-            return Ok(Some(vec![CDecl::Enum(CEnumDecl {
-                tag,
-                variants: Vec::new(),
-                is_forward: true,
-            })]));
-        }
-
+    /// `{ A, B = 3, … }`, with the enumerators' values recorded for
+    /// constant expressions later in the header.
+    fn enum_body(&mut self) -> Result<Vec<CEnumVariant>, ParseError> {
         self.expect(&CTokenKind::LBrace)?;
         let mut variants = Vec::new();
         // `None` once an explicit value couldn't be evaluated: the ones
@@ -1077,6 +1114,31 @@ impl CParser {
             self.match_token(&CTokenKind::Comma);
         }
         self.expect(&CTokenKind::RBrace)?;
+        Ok(variants)
+    }
+
+    /// Parse enum declaration.
+    fn parse_enum_decl(
+        &mut self,
+        is_typedef: bool,
+    ) -> Result<Option<Vec<CDecl>>, ParseError> {
+        let tag = if let CTokenKind::Ident(_) = self.peek() {
+            Some(self.expect_ident()?)
+        } else {
+            None
+        };
+
+        // Forward declaration
+        if self.peek() == CTokenKind::Semi {
+            self.advance();
+            return Ok(Some(vec![CDecl::Enum(CEnumDecl {
+                tag,
+                variants: Vec::new(),
+                is_forward: true,
+            })]));
+        }
+
+        let variants = self.enum_body()?;
 
         let mut decls = Vec::new();
         let decl = CEnumDecl { tag: tag.clone(), variants, is_forward: false };

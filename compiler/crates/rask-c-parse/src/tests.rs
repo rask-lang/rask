@@ -63,6 +63,46 @@ use crate::*;
         assert_eq!(typedefs, vec![("NP", CType::Pointer(Box::new(node.clone()))), ("N2", node)]);
     }
 
+    // #1751: a struct, union or enum defined in a declaration's type is a
+    // definition and a declaration. The declaration used to be dropped and
+    // the function came out nameless.
+    #[test]
+    fn a_type_defined_where_a_declaration_names_it() {
+        let r = parse(
+            "struct pair { int a; } mkpair(void);\n\
+             union num { int i; float f; } *nums(int n);\n\
+             enum color { RED, GREEN = 4 } pick(void);\n\
+             struct { long z; } anon(void);\n\
+             struct pt { int x; } origin;\n\
+             int after(void);\n",
+        );
+        let funcs: Vec<_> = r.decls.iter().filter_map(|i| match &i.decl {
+            CDecl::Function(f) => Some((f.name.as_str(), f.ret_ty.clone())),
+            _ => None,
+        }).collect();
+        assert_eq!(funcs, vec![
+            ("mkpair", CType::StructTag("pair".into())),
+            ("nums", CType::Pointer(Box::new(CType::UnionTag("num".into())))),
+            ("pick", CType::EnumTag("color".into())),
+            ("anon", CType::StructTag("anon_anon0".into())),
+            ("after", CType::Int),
+        ]);
+        let tags: Vec<_> = r.decls.iter().filter_map(|i| match &i.decl {
+            CDecl::Struct(s) | CDecl::Union(s) => Some((s.tag.clone().unwrap(), s.fields.len())),
+            CDecl::Enum(e) => Some((e.tag.clone().unwrap(), e.variants.len())),
+            _ => None,
+        }).collect();
+        assert_eq!(tags, vec![
+            ("pair".into(), 1), ("num".into(), 2), ("color".into(), 2), ("anon_anon0".into(), 1), ("pt".into(), 1),
+        ]);
+        let green = r.decls.iter().find_map(|i| match &i.decl {
+            CDecl::Enum(e) => e.variants.iter().find(|v| v.name == "GREEN").and_then(|v| v.value),
+            _ => None,
+        });
+        assert_eq!(green, Some(4));
+        assert!(r.decls.iter().any(|i| matches!(&i.decl, CDecl::Variable(v) if v.name == "origin")));
+    }
+
     #[test]
     fn parse_struct_with_fields() {
         let r = parse("struct Point { int x; int y; };");
