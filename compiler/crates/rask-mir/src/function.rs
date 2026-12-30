@@ -206,6 +206,10 @@ pub struct OwedPayload {
     /// The payload's field index within its variant.
     pub at: u32,
     pub ty: crate::MirType,
+    /// The payload's own tags under which it holds nothing, when it is an
+    /// optional or an enum: `In.Y` in `Ev.P(a, In.Y)` leaves nothing of
+    /// the `In` payload to pay.
+    pub empty_tags: Vec<u64>,
 }
 
 /// `place = value` where `place` may still hold a value that must be
@@ -290,6 +294,10 @@ pub struct View {
     /// The generic body as written copies this value; only this copy of it,
     /// at the caller's type, lends it (type.generics/G1b).
     pub by_instance: bool,
+    /// Read out of a `Heap` whose payload has to be consumed (a resource,
+    /// or a value holding one): the payload's type. Nothing takes a value
+    /// back out of a box, so a copy or a move-out is no way out.
+    pub owed: Option<String>,
 }
 
 impl View {
@@ -479,9 +487,10 @@ pub struct Hold {
     pub form: HoldForm,
     /// The binding (`with`) or the loop header.
     pub at: rask_ast::Span,
-    /// The name bound to the element where it sits, when there is one
-    /// (`with v[0] as x`, `for mutate x in v`): the collection still owns it.
-    pub binding: Option<(LocalId, String)>,
+    /// The names bound to the element, or its parts, where they sit
+    /// (`with v[0] as x`, `for mutate x in v`, `for mutate (a, b) in v`):
+    /// the collection still owns them.
+    pub bindings: Vec<(LocalId, String)>,
     /// The statements of the body, by block and position.
     pub body: Vec<(BlockId, usize)>,
 }
@@ -538,7 +547,7 @@ pub struct Owed {
 /// further out (`break outer`); the enclosing frame tells them apart by the
 /// flag the body raised. A `break` or the sequence running out lands it
 /// after the loop like `next` does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeqBody {
     pub next: BlockId,
     pub returns: BlockId,
@@ -546,6 +555,12 @@ pub struct SeqBody {
     /// The body's view of the flag it raises to say how it left: 1 for
     /// `return`, `OUTER_EXIT_BASE + i` for the `i`th labelled exit.
     pub flag: Option<LocalId>,
+    /// The captures of what the enclosing frame itself only borrows, with
+    /// who lends it there: a `mutate` parameter, a loop item, a capture of
+    /// its own. The body may give one away whole, as that frame could
+    /// (#2624), but a part bound out of one stays the lender's, as it does
+    /// there. A parameter the caller lent is a `BorrowedCapture` instead.
+    pub lenders: Vec<(LocalId, crate::check::Lender)>,
 }
 
 /// MIR function
@@ -588,6 +603,12 @@ pub struct MirFunction {
     pub linear_locals: std::collections::BTreeMap<LocalId, Owed>,
     /// Temporaries holding `none`: a linear variable given one owes nothing.
     pub empty_values: std::collections::BTreeSet<LocalId>,
+    /// A temporary holding the only payload of the variant its variable was
+    /// tested to hold, `Holder` in `Outer.In(Holder)`, with that payload's
+    /// own variant debts. Testing it for a variant that owes nothing
+    /// (`Outer.In(Holder.Empty)`) proves the variable empty, the way testing
+    /// the variable's own tag does.
+    pub part_variants: std::collections::BTreeMap<LocalId, Vec<(u64, bool)>>,
     /// Locals holding a field read that isn't Copy: a view of storage the
     /// struct still holds (mem.borrowing/S1). The temporary the read lands
     /// in, and a `let` bound straight to one.
@@ -698,6 +719,11 @@ pub struct MirFunction {
     /// erase the strategy, so lowering says which (conc.async/B3: a task
     /// and the code beside it may not both name one).
     pub local_boxes: std::collections::BTreeSet<LocalId>,
+    /// Locals whose checked type holds a rack. A collection's MIR type
+    /// doesn't say what it holds, so a `Vec<Rack<T>>` is a bare `vec`;
+    /// this is how the task check knows that emptying one frees racks
+    /// (#3009).
+    pub rack_locals: std::collections::BTreeSet<LocalId>,
     /// Variables declared `let`. A rack held by one is read-only: writing
     /// one of its nodes through a link needs `mut` (mem.racks).
     pub let_locals: std::collections::BTreeSet<LocalId>,

@@ -171,12 +171,21 @@ pub(super) fn unpaid(
         let Some((v, path)) = tags::tagged(&def_of, t).and_then(|x| place_of(frame, &MirOperand::Local(x))) else {
             return Vec::new();
         };
+        // A tag read one level further down, on the payload itself, settles
+        // that payload when the tag holds nothing: the `In.Y` row of
+        // `Ev.P(a, In.Y)` leaves nothing of the `In` to pay (#2397).
+        let in_payload = |debt: &crate::FieldDebt| {
+            path.len() == debt.path.len() + 1
+                && path.starts_with(&debt.path)
+                && debt.payload.as_ref().is_some_and(|p| p.at == path[debt.path.len()] && p.empty_tags.contains(&k))
+        };
         (0..debts.len())
             .filter(|&d| {
                 let debt = &debts[d];
                 debt.owner == v
-                    && debt.path == path
-                    && (debt.empty_tags.contains(&k) || debt.payload.as_ref().is_some_and(|p| p.tag != k))
+                    && ((debt.path == path
+                        && (debt.empty_tags.contains(&k) || debt.payload.as_ref().is_some_and(|p| p.tag != k)))
+                        || in_payload(debt))
             })
             .collect()
     };
@@ -305,14 +314,34 @@ fn paid(frame: &Frame, stmt: &MirStmt) -> Vec<Place> {
                         d.payload.as_ref().is_some_and(|p| p.at == *field_index && ty == Some(&p.ty))
                     });
                 if !plain {
-                    out.push((v, path));
+                    out.push((v, path.clone()));
+                }
+                // A resource bound further inside a payload takes what that
+                // payload owes: `c` in `Ev.P(a, In.X(c))` is bound only once
+                // every tag on the way down has passed, and a part the
+                // pattern leaves unnamed is refused where it is dropped
+                // (#2397). Read through a name, `In.X(c)` on a bound `i`,
+                // the payload was paid when `i` took it.
+                let through_temp = uses::operand_local(base).is_some_and(|l| !frame.keeps(l));
+                if through_temp && frame.func.linear_locals.contains_key(dst) {
+                    for d in frame.func.field_debts.iter().filter(|d| {
+                        d.owner == v
+                            && path.len() > d.path.len() + 1
+                            && path.starts_with(&d.path)
+                            && d.payload.as_ref().is_some_and(|p| p.at == path[d.path.len()])
+                    }) {
+                        out.push((v, path[..=d.path.len()].to_vec()));
+                    }
                 }
             }
         }
         MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => out.extend(part(value)),
         // `self.inner.close()` on an `any Closer` part: the method takes the box.
-        MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
-            out.extend(part(&MirOperand::Local(*interface_object)))
+        MirStmtKind::InterfaceCall { interface_object, takes_receiver, args, taken, .. } => {
+            if *takes_receiver {
+                out.extend(part(&MirOperand::Local(*interface_object)));
+            }
+            out.extend(args.iter().zip(taken).filter(|(a, t)| **t && !frame.is_address(a)).filter_map(|(a, _)| part(a)));
         }
         _ => {}
     }

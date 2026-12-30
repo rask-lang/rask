@@ -182,7 +182,7 @@ impl Interpreter {
             // borrows share the caller's storage by design. A `take` copies too:
             // a moved value's source is dead, but a copyable one's caller still
             // has it, and `p.x = 50` reached the caller's `b` (#1757).
-            let arg = if param.is_mutate || (param.name == "self" && !param.is_take) {
+            let arg = if param.is_mutate || (param.name == "self" && !self.param_is_take(func, param)) {
                 arg
             } else {
                 arg.copy_on_bind()
@@ -198,7 +198,7 @@ impl Interpreter {
             // An argument that isn't one (a temporary) gets storage of its
             // own, since nobody can see what is written there. Either way the
             // binding is borrowed, which a closure built here has to know (CM3).
-            if param.is_mutate {
+            if self.param_is_mutate(func, param) {
                 let cell = lent.get(i).cloned().flatten().unwrap_or_else(|| crate::env::slot(arg));
                 self.env.define_lent(param.name.clone(), cell);
                 continue;
@@ -232,8 +232,10 @@ impl Interpreter {
             }
             _ => {}
         }
-        for param in func.params.iter().filter(|p| p.is_mutate) {
-            if let Some(v) = self.env.get(&param.name) {
+        let mutate_params: Vec<&str> =
+            func.params.iter().filter(|p| self.param_is_mutate(func, p)).map(|p| p.name.as_str()).collect();
+        for name in mutate_params {
+            if let Some(v) = self.env.get(name) {
                 self.hand_resources_to_caller(&v, caller_depth);
             }
         }
@@ -476,6 +478,19 @@ impl Interpreter {
             }
         }
         first_panic
+    }
+
+    /// Is this parameter `mutate`? Written, or a bare `self` the checker
+    /// inferred as `mutate` (GC9), which binds the same way.
+    fn param_is_mutate(&self, func: &FnDecl, param: &rask_ast::decl::Param) -> bool {
+        param.is_mutate
+            || (param.name == "self" && !self.param_is_take(func, param) && self.mutate_self_fns.contains(&func.id))
+    }
+
+    /// Is this parameter `take`? Written, or a bare `self` the checker
+    /// inferred as `take` (GC9).
+    pub(crate) fn param_is_take(&self, func: &FnDecl, param: &rask_ast::decl::Param) -> bool {
+        param.is_take || (param.name == "self" && self.take_self_fns.contains(&func.id))
     }
 
     /// Report a panic that fired during unwind and was contained (E3). The first

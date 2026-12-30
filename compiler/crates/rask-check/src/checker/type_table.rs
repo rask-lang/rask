@@ -252,16 +252,15 @@ pub struct TypeTable {
     /// navigation tools' (tool.navigate) only way from a type's spelling back
     /// to its declaration, since a `TypeExpr` has no node id.
     written_at: WrittenLog,
-    /// A program type sharing a stdlib type's name, by its symbol: the name as
-    /// the program wrote it.
+    /// Types whose name another type in the build already has: a second
+    /// program type of a name, or one sharing a stdlib type's.
     ///
-    /// The checker tells the two apart by `TypeId`, but everything after it
-    /// keys types, methods and layouts by name, so two types called
-    /// `ParseError` were one type there and one `ParseError_message` served
-    /// both (#1333). The program's gets a name of its own from the moment it is
-    /// registered (`ParseError#57` — `#` is in no identifier), and this is how
-    /// a message or a printed value still says what the program wrote.
-    pub(super) written_names: HashMap<String, String>,
+    /// The declaration keeps the name the source wrote. Symbols and the
+    /// name-keyed tables after the checker go by `type_name`, which for these
+    /// is the name plus the id (`ParseError#57`; `#` is in no identifier), so
+    /// two types called `ParseError` don't share one `ParseError_message`
+    /// (#1333).
+    pub(super) own_symbols: HashSet<TypeId>,
     /// Whether registrations and lookups are on behalf of stdlib code.
     /// Mirrors the resolver's flag of the same name.
     pub(crate) stdlib_mode: bool,
@@ -467,7 +466,7 @@ impl TypeTable {
             stdlib_type_names: HashMap::new(),
             stdlib_decls: HashSet::new(),
             written_at: Default::default(),
-            written_names: HashMap::new(),
+            own_symbols: HashSet::new(),
             stdlib_mode: false,
             package: None,
             package_types: HashMap::new(),
@@ -679,7 +678,6 @@ impl TypeTable {
         }
 
         let id = TypeId(self.types.len() as u32);
-        let mut def = def;
         if self.stdlib_mode {
             // `@lang(…)`: one of the declarations the compiler relies on.
             if def.attrs().iter().any(|a| a.is("lang")) {
@@ -705,10 +703,8 @@ impl TypeTable {
             // answers to it between declarations.
             let other_program = self.type_names.get(&name).is_some_and(|o| !self.stdlib_decls.contains(o));
             if other_program || self.shadows_stdlib_type(&name, &def) {
-                let symbol = format!("{name}#{}", id.0);
-                *Self::def_name_mut(&mut def) = symbol.clone();
-                self.type_names.insert(symbol.clone(), id);
-                self.written_names.insert(symbol, name.clone());
+                self.own_symbols.insert(id);
+                self.type_names.insert(Self::symbol_of(&name, id), id);
             }
             if !other_program {
                 self.type_names.insert(name.clone(), id);
@@ -720,10 +716,8 @@ impl TypeTable {
             // the table names it by its symbol.
             self.type_names.insert(name.clone(), id);
             if self.shadows_stdlib_type(&name, &def) {
-                let symbol = format!("{name}#{}", id.0);
-                *Self::def_name_mut(&mut def) = symbol.clone();
-                self.type_names.insert(symbol.clone(), id);
-                self.written_names.insert(symbol, name);
+                self.own_symbols.insert(id);
+                self.type_names.insert(Self::symbol_of(&name, id), id);
             }
         }
         self.types.push(def);
@@ -731,12 +725,8 @@ impl TypeTable {
     }
 
     /// Does a program declaration of `name` share it with a stdlib type?
-    ///
-    /// An interface is left out: `interface_symbol` names those, and only
-    /// where a type is written as `any I`.
     fn shadows_stdlib_type(&self, name: &str, def: &TypeDef) -> bool {
-        !matches!(def, TypeDef::Interface { .. } | TypeDef::Primitive { .. })
-            && self.stdlib_type_names.contains_key(name)
+        !matches!(def, TypeDef::Primitive { .. }) && self.stdlib_type_names.contains_key(name)
     }
 
     /// Hand each written name back to the stdlib once checking is done
@@ -744,18 +734,24 @@ impl TypeTable {
     /// stdlib's to every pass, the same as inside the stdlib's bodies, and
     /// the program's type is `ParseError#57`.
     pub(super) fn release_written_names(&mut self) {
-        for written in self.written_names.values() {
-            if let Some(std) = self.stdlib_type_names.get(written) {
-                self.type_names.insert(written.clone(), *std);
+        for id in &self.own_symbols {
+            let written = self.written_type_name(*id);
+            if let Some(std) = self.stdlib_type_names.get(&written) {
+                self.type_names.insert(written, *std);
             }
         }
     }
 
-    /// Written name → symbol, for each program type that shares its name
-    /// with a stdlib type. The playground interpreter keys types by name and
+    /// Written name → symbol, for each type whose name another type in the
+    /// build already has. The playground interpreter keys types by name and
     /// rewrites its copy of the program with this (#2344).
     pub fn shadowing_symbols(&self) -> HashMap<String, String> {
-        self.written_names.iter().map(|(symbol, written)| (written.clone(), symbol.clone())).collect()
+        self.own_symbols.iter().map(|id| (self.written_type_name(*id), self.type_name(*id))).collect()
+    }
+
+    /// `name` with the id that tells it apart from another type of the name.
+    fn symbol_of(name: &str, id: TypeId) -> String {
+        format!("{name}#{}", id.0)
     }
 
     /// `time.Duration`: the type a stdlib module exports under `name`.
@@ -806,25 +802,6 @@ impl TypeTable {
     fn shadowed_stdlib_type(&self, name: &str) -> Option<TypeId> {
         let std = *self.stdlib_type_names.get(name)?;
         (self.type_names.get(name) != Some(&std)).then_some(std)
-    }
-
-    /// A type name as the program wrote it, for a message or a printed value.
-    /// The name itself for every type that has no symbol of its own.
-    pub fn written_name<'a>(&'a self, name: &'a str) -> &'a str {
-        self.written_names
-            .get(name)
-            .map_or(name, String::as_str)
-    }
-
-    fn def_name_mut(def: &mut TypeDef) -> &mut String {
-        match def {
-            TypeDef::Struct { name, .. }
-            | TypeDef::Enum { name, .. }
-            | TypeDef::Interface { name, .. }
-            | TypeDef::Union { name, .. }
-            | TypeDef::NominalAlias { name, .. }
-            | TypeDef::Primitive { name, .. } => name,
-        }
     }
 
     /// The name map to consult first, given who's asking.
@@ -879,7 +856,7 @@ impl TypeTable {
     /// id, as `pin_declared` writes it, anything else by name.
     pub(super) fn key_arg(&self, id: TypeId) -> TypeExpr {
         match self.get(id) {
-            Some(def) if self.type_package.contains_key(&id) => {
+            Some(def) if self.type_package.contains_key(&id) || self.own_symbols.contains(&id) => {
                 TypeExpr::Declared { id: id.0, name: def.name().to_string(), args: Vec::new() }
             }
             _ => TypeExpr::named(self.type_name(id)),
@@ -888,13 +865,13 @@ impl TypeTable {
 
     /// A conformance argument's name as its header wrote it, which is what a
     /// conformance's methods are filed under: `mul$Meters`, and `add$Duration`
-    /// for a program `Duration` the table calls `Duration#57`.
+    /// for a program `Duration` the table calls `Duration#57` (`key_arg`
+    /// writes that one as its declaration).
     pub(super) fn written_arg_name(&self, arg: &TypeExpr) -> Option<String> {
-        let name = match arg {
-            TypeExpr::Declared { name, .. } => name.clone(),
-            t => t.name()?,
-        };
-        Some(self.written_name(&name).to_string())
+        match arg {
+            TypeExpr::Declared { name, .. } => Some(name.clone()),
+            t => t.name(),
+        }
     }
 
     /// `pkg.Name`: the type package `pkg` declares under that name.
@@ -1760,14 +1737,14 @@ impl TypeTable {
     /// The name an interface goes by after checking, in the backends' tables
     /// and in vtable symbols: one per declaration.
     ///
-    /// The plain name, except for a program interface that shadows one the
-    /// stdlib declares. That one gets its `TypeId` attached, so `any Writer` in
-    /// the program and `any Writer` in `io.copy`'s signature reach different
-    /// method lists and different vtables (#1426).
+    /// Its `type_name`: a program interface named like a stdlib one has its
+    /// `TypeId` attached, so `any Writer` in the program and `any Writer` in
+    /// `io.copy`'s signature reach different method lists and different
+    /// vtables (#1426).
     pub fn interface_symbol(&self, name: &str, decl: Option<TypeId>) -> String {
         match decl {
-            Some(id) if self.shadows_stdlib_interface(name, id) => format!("{name}#{}", id.0),
-            _ => name.to_string(),
+            Some(id) => self.type_name(id),
+            None => name.to_string(),
         }
     }
 
@@ -1780,14 +1757,6 @@ impl TypeTable {
     pub fn interface_is_local(&self, symbol: &str) -> bool {
         self.interface_of_symbol(symbol)
             .is_some_and(|id| matches!(self.get(id), Some(TypeDef::Interface { local: true, .. })))
-    }
-
-    /// Is `id` a declaration of `name` other than the stdlib's interface of
-    /// that name?
-    fn shadows_stdlib_interface(&self, name: &str, id: TypeId) -> bool {
-        self.stdlib_type_names
-            .get(name)
-            .is_some_and(|std| *std != id && matches!(self.get(*std), Some(TypeDef::Interface { .. })))
     }
 
     /// Every declared interface with its id.
@@ -3109,6 +3078,16 @@ impl TypeTable {
         self.match_header(patterns, &is_param, args)
     }
 
+    /// Does `written`, a header's name for a type, mean `id`? A program type
+    /// that shares its name with a stdlib one gets a symbol (`Wrap#203`), so
+    /// its written name is compared, and has to lead back to it from the code
+    /// that declared it: `extend Wrap<Wrap<U>>` beside the stdlib's
+    /// `net.Wrap` fitted no receiver at all.
+    fn written_means(&self, written: &str, id: TypeId) -> bool {
+        self.type_name(id) == written
+            || (self.written_type_name(id) == written && self.resolve_name_as_declared_by(id, written) == Some(id))
+    }
+
     /// The header patterns against the instance's arguments, `is_param`
     /// saying which words are parameters. What `bind_header_patterns` and
     /// `patterns_fit` share.
@@ -3183,12 +3162,13 @@ impl TypeTable {
                 parts.len() == elems.len() && all(parts.iter().zip(elems).collect(), state)
             }
             TypeExpr::Named { path, args, .. } if !args.is_empty() => {
-                let (head, actual_args) = match actual {
-                    Type::Generic { base, args } => (self.type_name(*base), args),
-                    Type::UnresolvedGeneric { name, args } => (name.clone(), args),
+                let written = path.join(".");
+                let (head_fits, actual_args) = match actual {
+                    Type::Generic { base, args } => (self.written_means(&written, *base), args),
+                    Type::UnresolvedGeneric { name, args } => (name.trim() == written, args),
                     _ => return false,
                 };
-                head.trim() == path.join(".")
+                head_fits
                     && args.len() == actual_args.len()
                     && all(args.iter().zip(actual_args.iter().map(|GenericArg::Type(a)| &**a)).collect(), state)
             }
@@ -4742,11 +4722,7 @@ impl TypeTable {
     /// its own copy of the match that builds it; a new `TypeDef` variant made
     /// that four edits for one fact.
     pub fn type_name_map(&self) -> HashMap<TypeId, String> {
-        self.types
-            .iter()
-            .enumerate()
-            .map(|(i, def)| (TypeId(i as u32), def.name().to_string()))
-            .collect()
+        (0..self.types.len() as u32).map(|i| (TypeId(i), self.type_name(TypeId(i)))).collect()
     }
 
     /// OR12: note that a conformance method has no body — the compiler answers
@@ -4819,7 +4795,20 @@ impl TypeTable {
         }
     }
 
+    /// The name a type goes by in symbols and in the name-keyed tables after
+    /// the checker: unique across the build. The written name, or the
+    /// written name plus the id for a type that shares its name
+    /// (`own_symbols`). For what the source wrote, `written_type_name`.
     pub fn type_name(&self, id: TypeId) -> String {
+        let written = self.written_type_name(id);
+        if self.own_symbols.contains(&id) {
+            return Self::symbol_of(&written, id);
+        }
+        written
+    }
+
+    /// The name a type's declaration wrote, for a message or a printed value.
+    pub fn written_type_name(&self, id: TypeId) -> String {
         let name = match self.get(id) {
             Some(TypeDef::Struct { name, .. }) => name,
             Some(TypeDef::Enum { name, .. }) => name,
@@ -4844,7 +4833,7 @@ impl TypeTable {
     /// A nominal type's name as written, for a message.
     pub fn get_nominal_name(&self, id: TypeId) -> Option<String> {
         match self.get(id) {
-            Some(TypeDef::NominalAlias { name, .. }) => Some(self.written_name(name).to_string()),
+            Some(TypeDef::NominalAlias { name, .. }) => Some(name.clone()),
             _ => None,
         }
     }
@@ -4882,7 +4871,7 @@ impl TypeTable {
         let name = self.type_name(id);
         let declared = match spelling {
             Spelling::Symbol => return name,
-            Spelling::Declared | Spelling::Shown => self.written_name(&name),
+            Spelling::Declared | Spelling::Shown => self.written_type_name(id),
         };
         match self.type_package(id).and_then(|p| self.dependency_paths.get(&p)) {
             Some(path) if spelling == Spelling::Shown => format!("{path}.{declared}"),

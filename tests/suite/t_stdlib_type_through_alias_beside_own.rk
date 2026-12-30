@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program with its own `Rack` or `Random` still reaches the stdlib one
+// through an import alias (#2907).
+//
+//     import memory.Rack as Pool
+//     struct Rack<T> { items: Vec<T> }
+//     mut p = Pool.new<Node>()
+//
+// failed with E0313 on `p.insert` and E0361 on `p`: the static call wrote
+// its receiver as the bare name `Rack`, which by then meant the program's.
+import random.Random as Rng
+import memory.Rack as Pool
+
+struct Random { n: i64 }
+struct Rack<T> { items: Vec<T> }
+struct Node { v: i64 }
+
+test "an aliased stdlib type beside a program type of its name" {
+    mut r = Rng.from_seed(7)
+    let a = r.u64()
+    mut r2 = Rng.from_seed(7)
+    assert a == r2.u64()
+    let mine = Random(n: 3)
+    assert mine.n == 3
+    mut p = Pool.new<Node>()
+    let l = p.insert(Node(v: 5))
+    assert l.v == 5
+    assert p.len() == 1
+    let own = Rack(items: Vec.new<i64>())
+    assert own.items.len() == 0
+}

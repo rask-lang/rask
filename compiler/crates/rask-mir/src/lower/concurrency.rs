@@ -27,6 +27,11 @@ pub(super) struct BoxWithSyms {
     pub data: Mint,
     /// Drops access. `None` when the box holds none.
     pub release: Option<Mint>,
+    /// Staged only: takes the lock and sets an empty working copy aside,
+    /// handing back the payload's address, for a payload whose clone runs
+    /// program code. The block calls that clone and stores the result in the
+    /// working copy itself (`lower_box_with_block`).
+    pub open: Option<Mint>,
 }
 
 /// Which synchronization a `Shared<T, S>` takes (`conc.sync/SH1`). The strategy
@@ -139,6 +144,7 @@ impl BoxWithSyms {
         acquire: Mint::like("rask_mutex_acquire", "Shared_read").box_payload(),
         data: Mint::like("rask_mutex_data", "Shared_read"),
         release: Some(Mint::borrowing("rask_mutex_release")),
+        open: None,
     };
 
     /// Acquire and data are both `rask_cell_get`, the slot's address with no
@@ -148,18 +154,21 @@ impl BoxWithSyms {
         acquire: Mint::like("rask_cell_get", "Shared_read").box_payload(),
         data: Mint::like("rask_cell_get", "Shared_read"),
         release: None,
+        open: None,
     };
 
     pub(super) const SHARED_READ: Self = Self {
         acquire: Mint::like("rask_shared_read_acquire", "Shared_read").box_payload(),
         data: Mint::like("rask_shared_data", "Shared_read"),
         release: Some(Mint::borrowing("rask_shared_release")),
+        open: None,
     };
 
     pub(super) const SHARED_WRITE: Self = Self {
         acquire: Mint::like("rask_shared_write_acquire", "Shared_write").box_payload(),
         data: Mint::like("rask_shared_data", "Shared_read"),
         release: Some(Mint::borrowing("rask_shared_release")),
+        open: None,
     };
 
     /// ST1–ST3. `release` is the *commit*: it copies the working copy back and
@@ -170,12 +179,14 @@ impl BoxWithSyms {
         acquire: Mint::like("rask_mutex_staged_acquire", "Shared_read").box_payload(),
         data: Mint::like("rask_mutex_staged_data", "Shared_read"),
         release: Some(Mint::borrowing("rask_mutex_staged_commit")),
+        open: Some(Mint::like("rask_mutex_staged_open", "Shared_read")),
     };
 
     pub(super) const SHARED_STAGED: Self = Self {
         acquire: Mint::like("rask_shared_staged_acquire", "Shared_staged").box_payload(),
         data: Mint::like("rask_shared_staged_data", "Shared_staged"),
         release: Some(Mint::borrowing("rask_shared_staged_commit")),
+        open: Some(Mint::like("rask_shared_staged_open", "Shared_read")),
     };
 }
 
@@ -239,7 +250,6 @@ impl<'a> MirLowerer<'a> {
         &mut self,
         object: &Expr,
         binding: &rask_ast::expr::WithBinding,
-        in_place: bool,
         read_only: bool,
         body: &[rask_ast::stmt::Stmt],
         syms: &BoxWithSyms,
@@ -257,17 +267,54 @@ impl<'a> MirLowerer<'a> {
         // (#2800).
         let guard_ty = self.resolve_sync_payload_mir(object).unwrap_or_else(|| crate::fallback::unknown_type("lower/concurrency:278"));
         let guard_local = self.builder.alloc_local(binding_name.to_string(), guard_ty.clone());
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-            dst: None,
-            func: syms.acquire.call(),
-            args: vec![box_op.clone()],
-        }));
+        // A staged copy is the payload's clone (ST1). Where that clone is
+        // only storage the runtime copies it; a `clone` the program wrote,
+        // anywhere inside, is called here. The runtime's copy shared what
+        // such a clone makes anew (a rack it can't copy), and the commit
+        // freed it under the copy.
+        let program_clone = syms.open.zip(self.sync_type_arg(object, 0)).filter(|(_, payload)| {
+            self.ctx.type_defs.clone_runs_program_code(payload)
+        });
         let slot = self.builder.alloc_temp(MirType::Ptr);
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-            dst: Some(slot),
-            func: syms.data.call(),
-            args: vec![box_op.clone()],
-        }));
+        if let Some((open, payload)) = program_clone {
+            let source = self.builder.alloc_temp(MirType::Ptr);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(source),
+                func: open.call(),
+                args: vec![box_op.clone()],
+            }));
+            let held = self.builder.alloc_temp(guard_ty.clone());
+            self.bind_place(held, source);
+            let cloned = self.clone_one(held, &payload, &guard_ty)?;
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(slot),
+                func: syms.data.call(),
+                args: vec![box_op.clone()],
+            }));
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                addr: slot,
+                offset: 0,
+                value: MirOperand::Local(cloned),
+                store_size: rask_layout::size_of(&guard_ty, self.ctx.target()),
+                field: None,
+            }));
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: None,
+                func: Mint::borrowing("rask_staged_filled").call(),
+                args: vec![box_op.clone()],
+            }));
+        } else {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: None,
+                func: syms.acquire.call(),
+                args: vec![box_op.clone()],
+            }));
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(slot),
+                func: syms.data.call(),
+                args: vec![box_op.clone()],
+            }));
+        }
         self.bind_place(guard_local, slot);
 
         let saved_binding = self.locals.insert(binding_name.to_string(), (guard_local, guard_ty.clone()));
@@ -281,16 +328,17 @@ impl<'a> MirLowerer<'a> {
         let depth = self.ensure_stack.len();
         self.push_guard_cleanup(&box_op, syms);
 
-        // `read` and `write` bind the payload where it sits, so the box still
-        // owns it and the body may not give it away. `staged` binds a copy.
+        // `read` and `write` bind the payload where it sits, and `staged` the
+        // working copy the exit commits back into it. Either way the box owns
+        // what `x` is, so the body may not give it away.
         let hold = match &box_op {
-            MirOperand::Local(b) if in_place => Some(self.builder.open_hold(
+            MirOperand::Local(b) => Some(self.builder.open_hold(
                 *b,
                 None,
                 Self::held_name(object),
                 crate::HoldForm::With,
                 binding.source.span,
-                Some((guard_local, binding.name.clone())),
+                vec![(guard_local, binding.name.clone())],
             )),
             _ => None,
         };

@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A newtype over string named like a stdlib type (`Method`) is still text
+// (#2631).
+//
+//     type Method = string implements Debug, Displayable, …
+//     println("{Method("get")}")
+//
+// printed a pointer address natively: the table of newtypes over text was
+// filed under the written name `Method`, and lowering looked it up under the
+// type's unique symbol, so the value wasn't text any more.
+import json
+
+type Method = string implements Equal, Hashable, Debug, Displayable, Encode
+
+struct Req {
+    m: Method
+    n: i64
+}
+
+test "a newtype over string named like a stdlib type is still text" {
+    let r = Req(m: Method("get"), n: 1)
+    assert json.encode(r) == "\{\"m\":\"get\",\"n\":1\}"
+    mut v = Vec.new<Method>()
+    v.push(Method("a"))
+    assert "{v:debug}" == "[\"a\"]"
+    assert "{r.m}|{r.m:.2}|" == "get|ge|"
+}

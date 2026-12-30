@@ -8,7 +8,9 @@
 // elements, that constraint just gave up and left the binding open (#632).
 // Now it says what's actually wrong, and names the fix for each shape.
 //
-// Spec: ctrl.control-flow, type.gradual
+// Spec: ctrl.control-flow, type.gradual, type.sequence
+
+import memory.{Heap}
 
 struct Row {
     n: i64
@@ -58,6 +60,33 @@ extend Bag {
     }
 }
 
+// A program's own generic type: there's no iterator interface to implement,
+// so it has nothing to walk. The checker left it to the body and lowering
+// crashed (#2893).
+struct Box2<T> {
+    v: T
+}
+
+func over_generic(b: Box2<i64>) -> i64 {
+    mut n = 0
+    // ERROR: `Box2<i64>` can't be iterated [E0827]
+    for x in b {
+        n = n + 1
+    }
+    return n
+}
+
+// A box is walked through its payload, `*hp`. Taken for a user generic, the
+// loop ran zero times over a `Heap<Vec<i64>>` (#2892).
+func over_heap(hp: Heap<Vec<i64>>) -> i64 {
+    mut s = 0
+    // ERROR: `Heap<Vec<i64>>` can't be iterated, walk `*hp` [E0827]
+    for x in hp {
+        s = s + x
+    }
+    return s
+}
+
 // A bare local, not through a field — the same error, the direct route.
 func over_local_int(n: i64) -> i64 {
     mut total = 0
@@ -70,5 +99,8 @@ func over_local_int(n: i64) -> i64 {
 func main() {
     let b = Bag(rows: Vec.new(), count: 3, label: "x", one: Row(n: 1))
     println("{b.over_int()} {b.over_string()} {b.over_struct()} {b.bad_index()}")
-    println("{over_local_int(3)}")
+    println("{over_local_int(3)} {over_generic(Box2(v: 1))}")
+    let hp = Heap(Vec.from([1, 2]))
+    ensure drop(hp)
+    println("{over_heap(hp)}")
 }

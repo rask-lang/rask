@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A call through an `any I` box coerces its arguments to the types the
+// interface declares, as a direct call does: `b.show(5)` for an `x: i64?`
+// parameter passes `Some(5)`. The bare 5 was read as the optional and the
+// call crashed (#2963). A generic interface needs the box's type arguments
+// to know that `x: T?` is `i64?`.
+
+interface Shows {
+    show(self, x: i64?) -> i64
+    pair(self, a: string?, b: i64?) -> string
+}
+
+struct Pt {
+    n: i64
+}
+
+Pt implements Shows {
+    public func show(self, x: i64?) -> i64 {
+        return self.n + (x ?? -100)
+    }
+    public func pair(self, a: string?, b: i64?) -> string {
+        return "{a ?? "-"} {b ?? -1}"
+    }
+}
+
+test "a bare value goes into an optional parameter through a box" {
+    let b = Pt(n: 3) as any Shows
+    assert b.show(5) == 8
+    assert b.show(none) == -97
+    let x: i64? = 7
+    assert b.show(x) == 10
+    assert b.pair("a", 2) == "a 2"
+    assert b.pair(none, none) == "- -1"
+}
+
+interface Gen<T> {
+    func get(self, x: T?) -> string
+}
+
+struct Pp {
+    k: i64
+}
+
+Pp implements Gen<i64> {
+    public func get(self, x: i64?) -> string {
+        if x? as n {
+            return "got {n}"
+        }
+        return "none"
+    }
+}
+
+test "a bare value goes into a generic interface's optional parameter" {
+    let g = Pp(k: 1) as any Gen<i64>
+    assert g.get(none) == "none"
+    assert g.get(7) == "got 7"
+}

@@ -103,8 +103,29 @@ impl Pass<'_> {
             if matches!(e.kind, ExprKind::Closure { .. }) {
                 return false;
             }
-            let ExprKind::Ident(name) = &e.kind else { return true };
-            let (Some(given), Some(symbol)) = (self.consumed.get(&e.id), self.symbol(e)) else { return true };
+            // `if o? as h { h.close() }` takes the resource out of `o`, so the
+            // body cleans up all of `o` (#2560).
+            let unwrapped = match &e.kind {
+                ExprKind::IsPresent { expr, binding: Some(_), .. }
+                    if self.typed.node_types.get(&expr.id).is_some_and(|t| self.typed.types.is_linear_value(t)) =>
+                {
+                    Some(&**expr)
+                }
+                _ => None,
+            };
+            let whole = [(Vec::new(), e.id)];
+            let (name, given, symbol) = match (unwrapped.map(|x| &x.kind), unwrapped) {
+                (Some(ExprKind::Ident(name)), Some(x)) => {
+                    let Some(symbol) = self.symbol(x) else { return true };
+                    (name, &whole[..], symbol)
+                }
+                (Some(_), _) => return true,
+                (None, _) => {
+                    let ExprKind::Ident(name) = &e.kind else { return true };
+                    let (Some(given), Some(symbol)) = (self.consumed.get(&e.id), self.symbol(e)) else { return true };
+                    (name, &given[..], symbol)
+                }
+            };
             // `x` in `ensure { let x = c; x.close() }` is the body's own; `c`
             // is what it cleans up.
             if own.contains(&symbol.0) {

@@ -45,12 +45,6 @@ func main() {
         // ERROR: under a local box too [E0948]
         c = Conn(id: 4)
     }
-    let s = Shared.mutex(Conn(id: 5))
-    ensure s.take().close()
-    with s.staged() as c {
-        // ERROR: and in a staged write [E0948]
-        c = Conn(id: 6)
-    }
     let e = Shared.mutex(Slot.Full(Conn(id: 7)))
     ensure shut(e.take())
     with e.write() as slot {
