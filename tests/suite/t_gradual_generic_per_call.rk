@@ -30,6 +30,12 @@ func relay<U>(take u: U, mutate ys: Vec<U>) {
     put(u, mutate ys)
 }
 
+// A written type argument is the only source of `T` (#3039 review).
+func mk<T>(n) -> Vec<T> {
+    mut v: Vec<T> = Vec.new()
+    return v
+}
+
 test "the untyped parameter meets the call's T" {
     mut v: Vec<i64> = Vec.new()
     put(7, mutate v)
@@ -63,4 +69,9 @@ test "a generic caller passes its own type parameter" {
     relay("z", mutate s)
     assert v[0] == 9
     assert s[0] == "z"
+}
+
+test "a written type argument reaches the copy" {
+    let v = mk<i64>(3)
+    assert v.len() == 0
 }

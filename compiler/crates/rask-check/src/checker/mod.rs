@@ -1345,6 +1345,7 @@ impl TypeChecker {
         // literal defaults, so `Holder { item: 5 }` is checked as the `i64` it
         // became rather than skipped as an open variable (#1462).
         self.validate_pending_bound_checks();
+        self.drop_copies_failing_a_bound();
         self.validate_pending_staged();
 
         // Every callee is known now, so every label has something to name.

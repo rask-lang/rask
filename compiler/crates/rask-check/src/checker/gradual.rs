@@ -51,6 +51,16 @@ pub(super) struct Gradual {
     /// A generic function's own type parameters at a reference, by its
     /// identifier: a fresh variable each, settled by the call.
     own_args: HashMap<NodeId, Vec<(String, Type)>>,
+    /// A call's variables for its callee's type parameters, made by
+    /// `check_call` before it reads the callee, written type arguments
+    /// already pinned: `first<string>(5, 0)`. Taken by `gradual_reference`
+    /// as the reference's own arguments.
+    pub(super) call_type_args: HashMap<NodeId, Vec<(String, Type)>>,
+    /// GC23: a generic function checked per call still keeps the promise
+    /// its bounds make. What its body gets wrong whatever `T` is, checked
+    /// once with `T` as a parameter (`written_type_errors`), reported as it
+    /// is.
+    bound_errors: HashMap<SymbolId, Vec<TypeError>>,
     /// References waiting for a copy: their instance only settles once the
     /// arguments' constraints are solved.
     waiting: Vec<Waiting>,
@@ -89,6 +99,11 @@ pub(super) struct Gradual {
 /// "mismatched types" alone doesn't say which types, and two different
 /// mismatches can sit on the same expression.
 type ErrorKey = (String, String, Vec<(Span, Option<String>)>);
+
+fn primary_span(e: &TypeError) -> Option<Span> {
+    let d = e.to_diagnostic();
+    d.labels.iter().find(|l| l.style == rask_diagnostics::LabelStyle::Primary).map(|l| l.span)
+}
 
 fn error_key(e: &TypeError) -> ErrorKey {
     let d = e.to_diagnostic();
@@ -525,10 +540,23 @@ impl TypeChecker {
             _ => Vec::new(),
         };
         if !names.is_empty() {
-            let own: Vec<(String, Type)> = names.into_iter().map(|n| (n, self.ctx.fresh_var())).collect();
-            if let Some(bounds) = self.fn_type_param_bounds.get(&sym).cloned() {
-                self.note_bound_obligations(&own, &bounds, span);
-            }
+            let own = match self.gradual.call_type_args.remove(&ident) {
+                // The call noted their bounds itself.
+                Some(pairs) => names
+                    .into_iter()
+                    .map(|n| {
+                        let ty = pairs.iter().find(|(p, _)| *p == n).map(|(_, t)| t.clone());
+                        (n, ty.unwrap_or_else(|| self.ctx.fresh_var()))
+                    })
+                    .collect(),
+                None => {
+                    let own: Vec<(String, Type)> = names.into_iter().map(|n| (n, self.ctx.fresh_var())).collect();
+                    if let Some(bounds) = self.fn_type_param_bounds.get(&sym).cloned() {
+                        self.note_bound_obligations(&own, &bounds, span);
+                    }
+                    own
+                }
+            };
             let subst: HashMap<&str, Type> = own.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
             instance = Self::substitute_type_params(&instance, &subst);
             self.gradual.own_args.insert(ident, own);
@@ -539,6 +567,13 @@ impl TypeChecker {
             self.gradual_wait(sym, instance.clone(), None, ident, None, span);
         }
         instance
+    }
+
+    /// The variables a call made for its callee's type parameters, for
+    /// `gradual_reference` to use as the callee's own: one set per call, so
+    /// a written type argument reaches the copy.
+    pub(super) fn note_call_type_args(&mut self, callee: NodeId, pairs: &[(String, Type)]) {
+        self.gradual.call_type_args.insert(callee, pairs.to_vec());
     }
 
     /// The end of a call to a function checked per call.
@@ -836,8 +871,11 @@ impl TypeChecker {
         // the caller's bounds. Its body is checked like the generic's own,
         // and each instance of the caller gets its own instance of the copy:
         // `Vec<i64>` and `Vec<f64>` don't share one body.
+        // A probe (no own arguments) keeps the generic's own parameters: it
+        // checks the body against their bounds.
         if let DeclKind::Fn(f) = &mut decl.kind {
             let at = f.span;
+            let kept = if own.is_empty() { std::mem::take(&mut f.type_params) } else { Vec::new() };
             f.type_params = generics
                 .iter()
                 .map(|g| rask_ast::decl::TypeParam {
@@ -847,6 +885,7 @@ impl TypeChecker {
                     bounds: g.bounds.iter().map(|ty| rask_ast::decl::Bound { ty: ty.clone(), span: at }).collect(),
                     default: None,
                 })
+                .chain(kept)
                 .collect();
         }
         let DeclKind::Fn(f) = &decl.kind else { unreachable!("functions only") };
@@ -925,8 +964,8 @@ impl TypeChecker {
                 self.propagate_constraints();
                 self.gradual.current = outer;
                 let found: Vec<TypeError> = self.errors.drain(before..).collect();
-                if !found.is_empty() {
-                    let of = self.gradual.copies[i].of;
+                let of = self.gradual.copies[i].of;
+                if !found.is_empty() || !self.gradual.copies[i].own.is_empty() {
                     self.written_type_errors(of);
                 }
                 self.gradual.copy_errors.extend(found.into_iter().map(|e| (i, e)));
@@ -982,6 +1021,17 @@ impl TypeChecker {
     /// `i64` whatever `x` is.
     fn report_copy_errors(&mut self) {
         let found = std::mem::take(&mut self.gradual.copy_errors);
+        // Where a generic's body is wrong whatever `T` is, that error says
+        // so; a copy failing at the same spot adds nothing.
+        let mut at_bounds: HashSet<Span> = HashSet::new();
+        for (_, errors) in std::mem::take(&mut self.gradual.bound_errors) {
+            for e in errors {
+                at_bounds.extend(primary_span(&e));
+                self.errors.push(e);
+            }
+        }
+        let found: Vec<(usize, TypeError)> =
+            found.into_iter().filter(|(_, e)| primary_span(e).is_none_or(|at| !at_bounds.contains(&at))).collect();
         let mut by_copy: HashMap<usize, HashSet<ErrorKey>> = HashMap::new();
         for (i, e) in &found {
             by_copy.entry(*i).or_default().insert(error_key(e));
@@ -1002,6 +1052,24 @@ impl TypeChecker {
         }
     }
 
+    /// A call whose type arguments miss a bound (`biggest(x, y)` with `U`
+    /// unbounded) is reported as that. Its copy fails inside for the same
+    /// reason, and saying so again names a symptom.
+    pub(super) fn drop_copies_failing_a_bound(&mut self) {
+        let unbounded: HashSet<Span> = self
+            .errors
+            .iter()
+            .filter_map(|e| match e {
+                TypeError::InterfaceNotSatisfied { span, .. } => Some(*span),
+                _ => None,
+            })
+            .collect();
+        if unbounded.is_empty() {
+            return;
+        }
+        self.errors.retain(|e| !matches!(e, TypeError::InCopy { span, .. } if unbounded.contains(span)));
+    }
+
     /// GC4: the errors `of`'s body makes whatever its untyped parameters are.
     /// A probe copy has an error type for each of them, and the error type
     /// takes part in nothing: what it touches reports no error. So what the
@@ -1015,6 +1083,7 @@ impl TypeChecker {
         let DeclKind::Fn(f) = &self.gradual.fns[&of].kind else { unreachable!("functions only") };
         let untyped: Vec<bool> = f.params.iter().filter(|p| p.name != "self").map(|p| p.ty.is_none()).collect();
         let ret_written = f.ret_ty.is_some();
+        let generic = !own_type_params(f).is_empty() && !self.gradual.homes.contains_key(&of);
         let (params, ret) = match self.symbol_types.get(&of) {
             Some(Type::Fn { params, ret }) => (
                 params
@@ -1022,7 +1091,15 @@ impl TypeChecker {
                     .zip(&untyped)
                     .map(|(p, &open)| if open { Type::Error } else { p.ty.clone() })
                     .collect(),
-                if ret_written { (**ret).clone() } else { Type::Error },
+                // An unwritten return is `()` when the body never returns a
+                // value; an error type would report a missing `return`.
+                if ret_written {
+                    (**ret).clone()
+                } else if !self.has_explicit_return(&f.body) {
+                    Type::Unit
+                } else {
+                    Type::Error
+                },
             ),
             _ => return,
         };
@@ -1037,7 +1114,11 @@ impl TypeChecker {
         let before = self.errors.len();
         self.check_gradual_body(of, None, &decl);
         self.propagate_constraints();
-        let keys = self.errors.drain(before..).map(|e| error_key(&e)).collect();
+        let found: Vec<TypeError> = self.errors.drain(before..).collect();
+        let keys = found.iter().map(error_key).collect();
+        if generic {
+            self.gradual.bound_errors.insert(of, found);
+        }
         self.gradual.probing = was_probing;
         self.gradual.current = outer;
         // It made no copies, so it is still the last.
