@@ -415,6 +415,15 @@ impl<'f> Links<'f> {
         false
     }
 
+    /// The local whose node holds the rack `l` was inserted into, when that
+    /// rack was reached through a field of a node (`a.kids.insert(..)`):
+    /// the rack is freed with that node. The caller checks it is a link.
+    pub(super) fn rack_owner(&self, l: LocalId) -> Option<LocalId> {
+        let rack = self.inserted_into(l)?;
+        let at = self.frame.containers.get(&rack).map_or_else(|| self.frame.place(rack).root, |r| r.root);
+        Some(self.root(at))
+    }
+
     pub(super) fn inserted_into(&self, l: LocalId) -> Option<LocalId> {
         Some(self.root((*self.placed.get(&self.origin(l)?)?)?))
     }
