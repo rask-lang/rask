@@ -4928,23 +4928,35 @@ func main() {
     assert!(ok, "should type-check: {}", out);
 }
 
-// A header's `size_t` is `c_size`, whatever else is in the build. `fs`
-// declares `strlen` too; its old `-> usize` used to win when `fs` was
-// imported, so `c.strlen` changed type with an unrelated import (#2984).
+// A libc header's declarations are the header's, whatever else is in the
+// build. fs.rk used to declare `strlen -> usize` and `fclose(*u8)` itself, and
+// those replaced the header's when fs was imported: `c.strlen` changed type
+// and `c.fclose(fp)` refused the header's own `FILE *` (#2984).
 #[test]
 fn c_import_type_does_not_depend_on_stdlib_imports() {
     for prelude in ["", "import fs\n"] {
         let rask = rask_binary();
         let tmp = std::env::temp_dir().join(format!("rask_cstrlen_{}_{}.rk", std::process::id(), next_tmp_id()));
         let source = format!(
-            "import c \"string.h\"\n{prelude}\nfunc main() {{\n    let s = \"hello\".to_cstring()!\n    let n: c_size = unsafe c.strlen(s.as_ptr())\n    let m: usize = n.wrap<usize>()\n    println(\"{{m}}\")\n}}\n"
+            "import c \"stdio.h\"\nimport c \"string.h\"\n{prelude}\n\
+             func main() {{\n\
+             \x20   let s = \"hello\".to_cstring()!\n\
+             \x20   let n: c_size = unsafe c.strlen(s.as_ptr())\n\
+             \x20   let m: usize = n.wrap<usize>()\n\
+             \x20   let back: c_size = m.wrap<c_size>()\n\
+             \x20   let fp = unsafe c.fopen(s.as_ptr(), \"r\".to_cstring()!.as_ptr())\n\
+             \x20   if fp != none {{\n\
+             \x20       unsafe c.fclose(fp)\n\
+             \x20   }}\n\
+             \x20   println(\"{{m}} {{back}}\")\n\
+             }}\n"
         );
         std::fs::write(&tmp, &source).unwrap();
         let out = Command::new(&rask).arg("run").arg(&tmp).output().expect("failed to run rask run");
         let _ = std::fs::remove_file(&tmp);
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success(), "with {prelude:?}: {text}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "5", "with {prelude:?}: {text}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "5 5", "with {prelude:?}: {text}");
     }
 }
 
