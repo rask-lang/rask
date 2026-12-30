@@ -63,51 +63,112 @@ struct Region {
 }
 
 /// The pointers followed from a root, each a byte offset in the block the
-/// one before it led to. Past `DEPTH` boxes the last block stands for
-/// everything deeper (see `Frame::past`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// one before it led to. As deep as the program goes: cut off at four, a
+/// store into one field of a box five pointers down conflicted with a view
+/// of another field of it (#3062). The first `INLINE` steps sit in place;
+/// the rest, rare, are interned so the value stays `Copy`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Blocks {
-    depth: u8,
-    at: [u32; Blocks::DEPTH],
+    depth: u32,
+    at: [u32; Blocks::INLINE],
+    /// The steps past `INLINE`, interned (`deeper`); 0 when there are none.
+    rest: u32,
 }
 
 impl Blocks {
-    const DEPTH: usize = 4;
-    const NONE: Blocks = Blocks { depth: 0, at: [0; Blocks::DEPTH] };
+    const INLINE: usize = 4;
+    const NONE: Blocks = Blocks { depth: 0, at: [0; Blocks::INLINE], rest: 0 };
 
     fn is_none(self) -> bool {
         self.depth == 0
     }
 
-    fn steps(&self) -> &[u32] {
-        &self.at[..self.depth as usize]
+    fn steps(&self) -> std::borrow::Cow<'_, [u32]> {
+        let d = self.depth as usize;
+        if d <= Blocks::INLINE {
+            return std::borrow::Cow::Borrowed(&self.at[..d]);
+        }
+        let mut all = self.at.to_vec();
+        all.extend_from_slice(&deeper::steps(self.rest));
+        std::borrow::Cow::Owned(all)
     }
 
     fn first(self) -> Option<u32> {
-        self.steps().first().copied()
+        (!self.is_none()).then_some(self.at[0])
     }
 
-    /// One box further, through the pointer at byte `s` of the last block;
-    /// `None` when already `DEPTH` deep.
-    fn then(self, s: u32) -> Option<Blocks> {
+    /// One box further, through the pointer at byte `s` of the last block.
+    fn then(self, s: u32) -> Blocks {
         let d = self.depth as usize;
-        (d < Blocks::DEPTH).then(|| {
-            let mut b = self;
+        let mut b = self;
+        if d < Blocks::INLINE {
             b.at[d] = s;
-            b.depth += 1;
-            b
-        })
+        } else {
+            let mut rest = deeper::steps(self.rest).to_vec();
+            rest.push(s);
+            b.rest = deeper::intern(rest);
+        }
+        b.depth += 1;
+        b
     }
 
     /// `self`, counted from a value that sits at byte `by` of the last
     /// block of `base`: what a callee reached through its parameter, seen
-    /// from the caller. `None` when the two don't fit in `DEPTH`.
-    fn after(self, base: Blocks, by: u32) -> Option<Blocks> {
+    /// from the caller.
+    fn after(self, base: Blocks, by: u32) -> Blocks {
         let mut out = base;
         for (i, &s) in self.steps().iter().enumerate() {
-            out = out.then(if i == 0 { by.saturating_add(s) } else { s })?;
+            out = out.then(if i == 0 { by.saturating_add(s) } else { s });
         }
-        Some(out)
+        out
+    }
+}
+
+impl PartialOrd for Blocks {
+    fn partial_cmp(&self, other: &Blocks) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// By the steps themselves, not by intern order, so a set of them reads
+/// the same whatever was interned before.
+impl Ord for Blocks {
+    fn cmp(&self, other: &Blocks) -> std::cmp::Ordering {
+        self.depth.cmp(&other.depth).then_with(|| self.steps().cmp(&other.steps()))
+    }
+}
+
+/// The steps of paths deeper than `Blocks::INLINE`, shared by every check
+/// in the process. Ids are never reused, so equal ids mean equal steps.
+mod deeper {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    #[derive(Default)]
+    struct Table {
+        ids: HashMap<Arc<[u32]>, u32>,
+        steps: Vec<Arc<[u32]>>,
+    }
+
+    fn table() -> &'static Mutex<Table> {
+        static T: OnceLock<Mutex<Table>> = OnceLock::new();
+        T.get_or_init(|| Mutex::new(Table { ids: HashMap::new(), steps: vec![Arc::from([])] }))
+    }
+
+    pub(super) fn intern(steps: Vec<u32>) -> u32 {
+        let mut t = table().lock().unwrap_or_else(|e| e.into_inner());
+        let steps: Arc<[u32]> = steps.into();
+        if let Some(&id) = t.ids.get(&steps) {
+            return id;
+        }
+        let id = u32::try_from(t.steps.len()).expect("view check: more deep box paths than fit in u32");
+        t.steps.push(steps.clone());
+        t.ids.insert(steps, id);
+        id
+    }
+
+    pub(super) fn steps(id: u32) -> Arc<[u32]> {
+        table().lock().unwrap_or_else(|e| e.into_inner()).steps[id as usize].clone()
     }
 }
 
@@ -128,10 +189,10 @@ impl Region {
                 ..self
             };
         }
-        match block.after(self.block, self.off).filter(|_| self.len != u32::MAX) {
-            Some(block) => Region { block, off, len, ..self },
-            None => Region { len: u32::MAX, ..self },
+        if self.len == u32::MAX {
+            return Region { len: u32::MAX, ..self };
         }
+        Region { block: block.after(self.block, self.off), off, len, ..self }
     }
 
     fn holds_byte(self, at: u32) -> bool {
@@ -143,6 +204,7 @@ impl Region {
     /// so does `*hh = …` over a box `**hh` follows.
     fn overlaps(self, other: Region) -> bool {
         let (a, b) = (self.block.steps(), other.block.steps());
+        let (a, b) = (&*a, &*b);
         self.root == other.root
             && if a == b {
                 self.off < other.off.saturating_add(other.len) && other.off < self.off.saturating_add(self.len)
@@ -158,6 +220,7 @@ impl Region {
     /// Every byte of `other` lies inside `self`.
     fn covers(self, other: Region) -> bool {
         let (a, b) = (self.block.steps(), other.block.steps());
+        let (a, b) = (&*a, &*b);
         self.root == other.root
             && if a == b {
                 self.off <= other.off && other.off.saturating_add(other.len) <= self.off.saturating_add(self.len)
@@ -191,10 +254,10 @@ struct Place {
     /// `Region`).
     block: Blocks,
     /// Went past a pointer without knowing which box it reached: one
-    /// picked by an index only known at run time (`h.hs[i].v`), or one
-    /// deeper than `Blocks` follows. It stands for the bytes of the
-    /// pointers it may have gone through, which hold everything behind
-    /// them, so a field or an index past it doesn't move it.
+    /// picked by an index only known at run time (`h.hs[i].v`). It
+    /// stands for the bytes of the pointers it may have gone through,
+    /// which hold everything behind them, so a field or an index past it
+    /// doesn't move it.
     opaque: bool,
 }
 
@@ -1141,9 +1204,10 @@ impl<'a> Frame<'a> {
                 let joined = if r.block.is_none() {
                     Region { root: p.root, block: p.block, off, len }
                 } else {
-                    match r.block.after(p.block, p.off).filter(|_| !p.dynamic) {
-                        Some(block) => Region { root: p.root, block, off: r.off, len: r.len },
-                        None => Region { root: p.root, block: p.block, off: p.off, len: u32::MAX },
+                    if p.dynamic {
+                        Region { root: p.root, block: p.block, off: p.off, len: u32::MAX }
+                    } else {
+                        Region { root: p.root, block: r.block.after(p.block, p.off), off: r.off, len: r.len }
                     }
                 };
                 out.push(joined);
@@ -1170,12 +1234,11 @@ impl<'a> Frame<'a> {
         if !pointer {
             return p;
         }
-        match p.block.then(p.off) {
-            Some(block) if !p.dynamic && !p.opaque => Place { block, off: 0, len: u32::MAX, end: u32::MAX, loaded: false, ..p },
-            // Which pointer isn't known, or it is deeper than `Blocks`
-            // follows: the pointer bytes it may be, here.
-            _ => Place { loaded: false, opaque: true, ..p },
+        if p.dynamic || p.opaque {
+            // Which pointer isn't known: the pointer bytes it may be, here.
+            return Place { loaded: false, opaque: true, ..p };
         }
+        Place { block: p.block.then(p.off), off: 0, len: u32::MAX, end: u32::MAX, loaded: false, ..p }
     }
 
     /// The storage a join temporary sits in: the one arm that reads
@@ -1360,10 +1423,10 @@ impl<'a> Frame<'a> {
         if block.is_none() {
             return self.bytes_at(a, p, off, len);
         }
-        match block.after(p.block, p.off).filter(|_| p.exact()) {
-            Some(block) => Region { root: p.root, block, off, len },
-            None => Region { root: p.root, block: p.block, off: p.off, len: u32::MAX },
+        if !p.exact() {
+            return Region { root: p.root, block: p.block, off: p.off, len: u32::MAX };
         }
+        Region { root: p.root, block: block.after(p.block, p.off), off, len }
     }
 
     /// `pointee`, when `reach` allows it, as `written_if`.

@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: replacing a field of a box five pointers down while a view of
+// that same field is alive
+//
+// Telling the box's fields apart must not lose the conflict on the field
+// that is viewed: the new vector frees the buffer `x` points into.
+import memory.Heap
+
+struct L5 { a: Vec<i64>, n: i64 }
+struct L4 { p: Heap<L5> }
+struct L3 { p: Heap<L4> }
+struct L2 { p: Heap<L3> }
+struct L1 { p: Heap<L2> }
+
+func replace(mutate h: Heap<L1>, again: bool) -> i64 {
+    let x = h.p.p.p.p.a
+    if again {
+        // ERROR: [E0958]
+        h.p.p.p.p.a = Vec.from([2])
+    }
+    return x[0]
+}
+
+func main() {
+    mut h = Heap(L1(p: Heap(L2(p: Heap(L3(p: Heap(L4(p: Heap(L5(a: Vec.from([1]), n: 0))))))))))
+    ensure drop(h)
+    println("{replace(mutate h, true)}")
+}
