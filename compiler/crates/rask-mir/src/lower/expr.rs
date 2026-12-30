@@ -8186,7 +8186,7 @@ impl<'a> MirLowerer<'a> {
             let aliased = self
                 .ctx
                 .type_defs
-                .alias_target_name_at(name, object.span);
+                .alias_head_name_at(name, object.span);
             let name = match &aliased {
                 _ if declared || self.locals.contains_key(name) => name,
                 Some(target) => target.as_str(),

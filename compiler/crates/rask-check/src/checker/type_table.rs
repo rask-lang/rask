@@ -1281,6 +1281,81 @@ impl TypeTable {
         }
     }
 
+    /// The declaration an alias's target is spelled with, whatever its
+    /// arguments and through any chain of aliases: `Bag` for `Sack<T> =
+    /// Bag<T>`, `IntBag = Bag<i64>` and `Tote<T> = Sack<T>` alike. A static
+    /// call through an alias is a call on that declaration (IM3).
+    pub fn alias_head_name_at(&self, name: &str, at: Span) -> Option<String> {
+        let package = self.file_packages.get(&at.file_id).copied().or(self.package);
+        self.alias_head_in(package, name)
+    }
+
+    pub fn alias_head(&self, name: &str) -> Option<String> {
+        self.alias_head_in(self.package, name)
+    }
+
+    fn alias_head_in(&self, package: Option<PackageId>, name: &str) -> Option<String> {
+        let mut head = Self::head_name(&self.alias_in(package, name)?.target)?;
+        let mut seen = vec![name.to_string()];
+        // A cycle was rejected at registration; `seen` only keeps a bad table
+        // from looping.
+        while let Some(next) = self.alias_in(package, &head) {
+            if seen.contains(&head) {
+                return None;
+            }
+            seen.push(std::mem::replace(&mut head, Self::head_name(&next.target)?));
+        }
+        Some(head)
+    }
+
+    fn head_name(target: &TypeExpr) -> Option<String> {
+        match target {
+            TypeExpr::Declared { name, .. } => Some(name.clone()),
+            t => t.name(),
+        }
+    }
+
+    /// What alias `name` stands for with `args` written on it, through any
+    /// chain of aliases and with aliases inside expanded: `Sack<string>`
+    /// under `type alias Sack<T> = Bag<T>` is `Bag<string>`, `IntBag` is
+    /// `Bag<i64>`, `Tote<string>` under `Tote<T> = Sack<T>` is `Bag<string>`.
+    /// `None` when `name` isn't an alias or a count is wrong.
+    pub fn alias_applied(&self, name: &str, args: &[TypeExpr]) -> Option<TypeExpr> {
+        let mut applied = self.alias_once(name, args)?;
+        let mut seen = vec![name.to_string()];
+        while let Some(head) = Self::head_name(&applied).filter(|h| self.alias(h).is_some()) {
+            if seen.contains(&head) {
+                return None;
+            }
+            applied = self.alias_once(&head, &applied.args().to_vec())?;
+            seen.push(head);
+        }
+        Some(self.expand_aliases(&applied))
+    }
+
+    fn alias_once(&self, name: &str, args: &[TypeExpr]) -> Option<TypeExpr> {
+        let alias = self.alias(name)?;
+        match alias.params.is_empty() {
+            true if args.is_empty() => Some(alias.target.clone()),
+            true => None,
+            false => self.alias_at(name, args),
+        }
+    }
+
+    /// Whether generic alias `name` hands its parameters to its target
+    /// unchanged and in order, `Sack<T> = Bag<T>`, down a chain of aliases:
+    /// then a bare `Sack` is `Bag` with its arguments left to inference.
+    pub fn alias_renames(&self, name: &str) -> bool {
+        let Some(alias) = self.alias(name) else { return false };
+        let args = alias.target.args();
+        !alias.params.is_empty()
+            && args.len() == alias.params.len()
+            && args.iter().zip(&alias.params).all(|(a, p)| a.bare_name() == Some(p.as_str()))
+            && Self::head_name(&alias.target)
+                .filter(|h| h != name && self.alias(h).is_some())
+                .is_none_or(|h| self.alias_renames(&h))
+    }
+
     /// `alias_target_name` for a name written at `at`, in that file's
     /// package. For readers past the checker, where no package is current.
     pub fn alias_target_name_at(&self, name: &str, at: Span) -> Option<String> {
