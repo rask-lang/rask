@@ -4836,7 +4836,6 @@ impl TypeChecker {
             .map(|(p, b)| (p.clone(), b.clone()))
             .collect()
     }
-
 }
 
 /// The bounds the type's own declaration puts on the parameters an `extend`
@@ -4852,8 +4851,17 @@ types: &crate::TypeTable,
         return out;
     };
     let declared = types.param_bounds(type_id);
-    let header = i.target_ty.args();
     let params = header_type_params(i, types);
+    // `extend Labelled { }` names no arguments and means the declaration's
+    // own (`header_type_params`), so its methods get the declared bounds
+    // under the declared names.
+    let written = i.target_ty.args();
+    let header: Vec<TypeExpr> = if written.is_empty() {
+        declared.iter().map(|(p, _)| TypeExpr::named(p.clone())).collect()
+    } else {
+        written.to_vec()
+    };
+    let header = header.as_slice();
     if declared.len() != header.len() {
         return out;
     }

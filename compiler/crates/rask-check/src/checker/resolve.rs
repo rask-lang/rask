@@ -844,6 +844,29 @@ impl TypeChecker {
                 name.as_str(),
                 "Vec" | "Map" | "Set" | "Rack"
             ),
+            // A generic body is checked with `T`'s bounds (GC23), so `{x}`
+            // needs one that renders: `T: Displayable`, or `T: Error`, whose
+            // `message` stands in for `to_string` (std.fmt/D5). Saying yes to
+            // every parameter let `"{x}"` through for any `T`, and the instance
+            // then printed a `Vec`'s buffer address or asked codegen for a
+            // `to_string` the struct never wrote (#2635).
+            Type::UnresolvedNamed(p) if self.types.is_type_param_in_scope(p) => {
+                let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+                self.current_type_param_bounds.get(p).is_some_and(|bounds| {
+                    bounds.iter().any(|b| {
+                        checker.interface_methods_written(b).iter().any(|m| {
+                            // The renderer's call is `x.to_string()` read
+                            // through `self`, and its result is spliced in as
+                            // text: a static, a consuming one, or one that
+                            // returns anything but `string` doesn't render.
+                            (m.name == "to_string" || m.name == "message")
+                                && m.params.is_empty()
+                                && m.self_param == SelfParam::Value
+                                && m.ret == Type::String
+                        })
+                    })
+                })
+            }
             _ => true,
         }
     }
@@ -1362,6 +1385,7 @@ impl TypeChecker {
                     is_wrapper: matches!(ty, Type::Result { .. }) || ty.is_option(),
                     interpolated: method == "__fmt",
                     fallible_text: self.fallible_text_method(&ty),
+                    type_param: matches!(&ty, Type::UnresolvedNamed(p) if self.types.is_type_param_in_scope(p)),
                     span,
                 });
             }

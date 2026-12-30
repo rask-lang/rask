@@ -901,7 +901,7 @@ impl ToDiagnostic for crate::TypeError {
                      surfacing later as a missing function during codegen"
                 )
             }
-            NotDisplayable { ty, debug_only, is_wrapper, interpolated, fallible_text, span } => {
+            NotDisplayable { ty, debug_only, is_wrapper, interpolated, fallible_text, type_param, span } => {
                 let site = if *interpolated { "this placeholder" } else { "this call" };
                 let mut diag = Diagnostic::error(format!(
                     "`{}` does not implement `Displayable`",
@@ -935,6 +935,13 @@ impl ToDiagnostic for crate::TypeError {
                             "supply the missing case — `{value ?? \"none\"}` — or narrow \
                              first with `if value? as v { … }`",
                         );
+                } else if *type_param {
+                    diag = diag
+                        .with_note(format!(
+                            "a generic body is checked with `{ty}`'s bounds, and none of them \
+                             renders it, so some `{ty}` this is called with may not [std.fmt/D4]"
+                        ))
+                        .with_fix(format!("bound it: `<{ty}: Displayable>`, or show it with `{{value:debug}}`"));
                 } else if let Some(m) = fallible_text {
                     diag = diag
                         .with_note(format!(
