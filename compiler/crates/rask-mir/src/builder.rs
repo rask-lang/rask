@@ -390,10 +390,16 @@ impl BlockBuilder {
                 {
                     return Some(None);
                 }
+                // A borrowed name (a parameter, a loop item, a `with` alias)
+                // is no new value: this join only ever borrows, which the
+                // move check judges by the name.
+                crate::MirRValue::Use(crate::MirOperand::Local(v)) if self.lent(*v) => return None,
                 crate::MirRValue::Use(crate::MirOperand::Local(v)) => {
                     self.view(*v).filter(|w| w.held_where_read()).or_else(|| self.held_join_view(*v, &live))
                 }
-                _ => None,
+                // A read through a place (a `with` alias) is no value of
+                // this frame's own either.
+                _ => return None,
             };
             match view {
                 Some(v) => held = held.or(Some(v.clone())),

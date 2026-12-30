@@ -2076,18 +2076,35 @@ fn owned_field_drops(func: &MirFunction) -> Vec<Finding> {
     // field projection was on the way. A name bound to a field (`let x =
     // p.a`) is that field still in `p`, so `drop(x)` is `drop(p.a)`: the
     // walk reports the field it names.
+    // A join of fields (`if k == 1 { p.a } else { p.b }`) is a field on
+    // every path; the first arm's is the one named.
+    fn field_view<'f>(func: &'f MirFunction, l: LocalId, seen: &mut Vec<LocalId>) -> Option<&'f crate::View> {
+        if let Some(v) = func.views.get(&l).filter(|v| v.kind == crate::ViewKind::Field) {
+            return Some(v);
+        }
+        if !func.held_joins.contains(&l) || seen.contains(&l) {
+            return None;
+        }
+        seen.push(l);
+        func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } if *dst == l => {
+                field_view(func, *v, seen)
+            }
+            _ => None,
+        })
+    }
     let source = |mut l: LocalId| -> Option<(String, bool, Option<String>)> {
         let mut projected = false;
         loop {
+            if let Some(v) = field_view(func, l, &mut Vec::new()) {
+                return Some((v.root.clone(), true, Some(v.path.clone())));
+            }
             if let Some(n) = named(l) {
                 // Bound in place (a taken-over temporary) or copied from one.
-                let viewed = match def(l) {
-                    Some(MirRValue::Use(MirOperand::Local(t))) => *t,
-                    _ => l,
-                };
-                let field = func.views.get(&viewed).filter(|v| v.kind == crate::ViewKind::Field);
-                if let Some(v) = field {
-                    return Some((v.root.clone(), true, Some(v.path.clone())));
+                if let Some(MirRValue::Use(MirOperand::Local(t))) = def(l) {
+                    if let Some(v) = field_view(func, *t, &mut Vec::new()) {
+                        return Some((v.root.clone(), true, Some(v.path.clone())));
+                    }
                 }
                 return Some((n, projected, None));
             }

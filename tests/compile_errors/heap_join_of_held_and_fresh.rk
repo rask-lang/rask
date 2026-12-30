@@ -2,7 +2,8 @@
 // A join that gives a part something else still holds on one path and a fresh
 // box on another. The name would own the box on one path and only borrow it
 // on the other, and nothing at run time records which path ran, so either the
-// fresh box leaks or the held one is freed twice (#2736).
+// fresh box leaks or the held one is freed twice (#2736). A field, or a join
+// of fields, is its struct's to free, so `drop` of one is refused too.
 import memory.Heap
 
 struct Item { tag: string, n: i64 }
@@ -45,6 +46,19 @@ func drop_named_field() {
     let x = p.a
     // ERROR: `p.a` belongs to `p` — dropping it here frees it twice [E0880]
     drop(x)
+}
+
+func drop_joined_field(k: i64) {
+    let p = Pair(a: mk(1), b: mk(2))
+    let x = match k { 1 => p.a, _ => p.b }
+    // ERROR: `p.a` belongs to `p` — dropping it here frees it twice [E0880]
+    drop(x)
+}
+
+func drop_field_join(k: i64) {
+    let p = Pair(a: mk(1), b: mk(2))
+    // ERROR: `p.a` belongs to `p` — dropping it here frees it twice [E0880]
+    drop(if k == 1 { p.a } else { p.b })
 }
 
 func give_away_vec_join(k: i64) {
