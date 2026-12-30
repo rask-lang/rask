@@ -5102,6 +5102,12 @@ impl TypeTable {
         self.type_param_scope.iter().any(|p| p.bound.is_none() && p.name == name)
     }
 
+    /// Does an enclosing scope already give this name a meaning: a
+    /// parameter, or one bound to a type (`bind_type_params`)?
+    pub fn names_type_param(&self, name: &str) -> bool {
+        self.type_param_scope.iter().any(|p| p.name == name)
+    }
+
     /// Is this name a parameter something encloses by writing it out: the
     /// owner's, or one in the function's `<…>` list? Implied letters don't
     /// count.

@@ -1154,11 +1154,16 @@ impl<'a> MirContext<'a> {
     /// parameter order and as this instance reads them: `reflect.fields<T>()`
     /// in an instance at `T = Point` gives `[Point]`.
     pub fn call_types(&self, call: NodeId) -> Vec<Type> {
+        self.call_bindings(call).into_iter().map(|b| b.ty).collect()
+    }
+
+    /// The same, each with the callee's parameter it binds.
+    pub fn call_bindings(&self, call: NodeId) -> Vec<rask_types::TypeBinding> {
         let bindings = match &self.node_types.instance {
             Some((inst, _)) => inst.call_type_args(call),
             None => self.typed.and_then(|t| t.call_type_args.get(&call).cloned()),
         };
-        bindings.unwrap_or_default().into_iter().map(|b| b.ty).collect()
+        bindings.unwrap_or_default()
     }
 
     /// What a call written as `f(…)` runs, at this instance: a function by

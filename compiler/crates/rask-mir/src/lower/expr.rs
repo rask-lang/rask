@@ -1559,12 +1559,28 @@ impl<'a> MirLowerer<'a> {
         if func.name().is_some() && !self.holds_a_value(func) {
             return None;
         }
-        self.fn_type_sig(func.id)
+        self.fn_type_sig(func.id, None)
     }
 
     /// The signature the checker's function type at `node` spells out.
-    fn fn_type_sig(&self, node: rask_ast::NodeId) -> Option<super::FuncSig> {
-        let rask_types::Type::Fn { params, ret } = &*self.ctx.lookup_raw_type(node)? else {
+    ///
+    /// For a generic function named at a call, that type is the declaration's,
+    /// in the callee's own parameters; `call` puts in what the call binds them
+    /// to. Read as written, `inner<comptime M>` called from `fwd<comptime N>`
+    /// left `[i64; M]` with no length, and lowering panicked (#3026).
+    fn fn_type_sig(&self, node: rask_ast::NodeId, call: Option<rask_ast::NodeId>) -> Option<super::FuncSig> {
+        let found = self.ctx.lookup_raw_type(node)?;
+        let applied;
+        let ty = match call.map(|c| self.ctx.call_bindings(c)).filter(|b| !b.is_empty()) {
+            Some(bindings) => {
+                let map: std::collections::HashMap<String, rask_types::Type> =
+                    bindings.into_iter().map(|b| (b.param, b.ty)).collect();
+                applied = rask_check::substitute_type(&found, &map);
+                &applied
+            }
+            None => &*found,
+        };
+        let rask_types::Type::Fn { params, ret } = ty else {
             return None;
         };
         let mut scalar_mutate_params = Vec::with_capacity(params.len());
@@ -3640,7 +3656,7 @@ impl<'a> MirLowerer<'a> {
             let stand_in_sig: Option<super::FuncSig> = (self.ctx.stand_in
                 && func.name().is_some() && !self.holds_a_value(func)
                 && self.callee_sig(expr.id).is_none())
-            .then(|| self.fn_type_sig(func.id))
+            .then(|| self.fn_type_sig(func.id, Some(expr.id)))
             .flatten();
             // The builtin `drop` has no call target and no checked type, but
             // it is declared `drop(take ptr: Heap)`: `drop(*hh)` moves the

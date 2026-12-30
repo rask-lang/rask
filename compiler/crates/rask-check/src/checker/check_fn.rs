@@ -105,9 +105,13 @@ impl TypeChecker {
     /// of whatever encloses it.
     pub(super) fn with_fn_type_params<R>(&mut self, f: &FnDecl, body: impl FnOnce(&mut Self) -> R) -> R {
         let declared: Vec<String> = f.type_params.iter().map(|tp| tp.name.clone()).collect();
+        // A letter the enclosing type already names is the type's: `x: T`
+        // in a method of `Holder<T>`. Implied afresh, it hid the type's `T`,
+        // and in a copy checked at `Holder<string>` hid the `string` it was
+        // bound to, so `return x` handed the caller a bare `T` (#3024).
         let implied: Vec<String> = rask_ast::type_params::signature_type_param_names(f)
             .into_iter()
-            .filter(|n| !declared.contains(n))
+            .filter(|n| !declared.contains(n) && !self.types.names_type_param(n))
             .collect();
         let outer = self.types.push_type_params(declared);
         let _ = self.types.push_implied_type_params(implied);
@@ -224,21 +228,10 @@ impl TypeChecker {
             super::declarations::allowed_from(&f.attrs),
         );
 
-        // ER20: Save outer accumulation state and detect if we should accumulate
-        let old_accumulate = self.accumulate_errors;
-        let old_inferred_errors = std::mem::take(&mut self.inferred_errors);
-        let old_whole_error_returns = std::mem::take(&mut self.whole_error_returns);
+        // ER20 and GC7: with the return open, errors are collected and
+        // returns held back until the body is checked.
         let resolved_for_accum = self.ctx.apply(self.current_return_type.as_ref().unwrap());
-        // The success side is already fixed (`-> T or _`, or a body that only
-        // propagates): the error union can't take a `none` (ER47, below).
-        let success_pinned = matches!(&resolved_for_accum, Type::Result { ok, .. } if !matches!(self.ctx.apply(ok), Type::Var(_)));
-        self.accumulate_errors = match &resolved_for_accum {
-            Type::Var(_) => true,
-            Type::Result { err, .. } => matches!(self.ctx.apply(err), Type::Var(_)),
-            _ => false,
-        };
-        let old_held_returns =
-            std::mem::replace(&mut self.held_returns, matches!(resolved_for_accum, Type::Var(_)).then(Vec::new));
+        let (open_return, success_pinned) = self.open_return(&resolved_for_accum);
 
         // UF1: unsafe func body is implicitly unsafe
         let was_unsafe = self.in_unsafe;
@@ -393,178 +386,8 @@ impl TypeChecker {
             }
         }
 
-        // GC7: with the whole return open, the returns were held back. An
-        // error-typed one (`return Bad(n: n)`) beside a success makes the
-        // function `T or E`: the success side from the other returns, the
-        // error side collected like a `try`'s. Then each return is coerced
-        // as it would have been, in order (#2912).
-        //
-        // A success is a return of anything else, a bare `return`, or the
-        // end of the body (`void or E`). `none` is neither: it makes a `T?`
-        // below. A recursive `return f(n - 1)` is the function's own open
-        // type and says nothing. With no success at all the function returns
-        // the error type bare: every enum has `message()` (ER6), so
-        // `return Color.Red` is error-typed, and `func not_found(k) { return
-        // NotFound(key: k) }` builds an error for its callers to use. Made a
-        // union, their success side was never filled and every caller broke.
-        let mut error_return_spans = Vec::new();
-        if let Some(held) = self.held_returns.take() {
-            let ret = self.current_return_type.clone().expect("set above");
-            let own = self.ctx.apply(&ret);
-            let mut returns_an_error = false;
-            let mut returns_a_success = false;
-            for (ty, _, span) in &held {
-                let ty = self.ctx.apply(ty);
-                if ty == own || ty == Type::None {
-                    continue;
-                }
-                if self.is_error_typed(&self.resolve_named(&ty)) {
-                    returns_an_error = true;
-                    error_return_spans.push(*span);
-                } else {
-                    returns_a_success = true;
-                }
-            }
-            let falls_off = !self.has_explicit_return(&f.body);
-            if returns_an_error && (returns_a_success || falls_off) && matches!(own, Type::Var(_)) {
-                let ok = if returns_a_success { self.ctx.fresh_var() } else { Type::Unit };
-                let shape = Type::Result { ok: Box::new(ok), err: Box::new(self.ctx.fresh_var()) };
-                let _ = self.unify(&shape, &ret, f.span);
-            }
-            for (ty, node, span) in held {
-                self.coerce_into(rask_ast::coercion::CoercionSite::Return, ty, ret.clone(), node, span);
-            }
-            self.solve_constraints();
-        }
-
-        // ER20: Finalize error union from accumulated error types
-        if self.accumulate_errors && !self.inferred_errors.is_empty() {
-            let ret = self.current_return_type.as_ref().unwrap().clone();
-            let resolved_ret = self.ctx.apply(&ret);
-            // ER47: once the success side is pinned (`-> T or _`, or a body
-            // that only propagates, which is `void or _`), the return is an
-            // error union, and a `try` on an optional has no error to add:
-            // it leaves with a `none`. Collected anyway, a `-> void or _`
-            // whose body tried a `v.get(0)` came out `void?`, a type nobody
-            // can write, and both backends ran it wrong. With the whole
-            // return open, `none` alone makes it a `T?` (`return x` after
-            // `try v.get(0)`).
-            //
-            // A recursive call propagates the function's own error, still
-            // open: it adds nothing. Left in, the union held the variable it
-            // was being unified with, the unify failed without a word, and the
-            // error side came out `<error>`, which E0419 then let callers drop.
-            let own_err = match &resolved_ret {
-                Type::Result { err, .. } => match self.ctx.apply(err) {
-                    v @ Type::Var(_) => Some(v),
-                    _ => None,
-                },
-                _ => None,
-            };
-            let mut errors = Vec::new();
-            let mut absence_refused = false;
-            for (ty, span) in std::mem::take(&mut self.inferred_errors) {
-                if own_err.as_ref().is_some_and(|v| self.ctx.apply(&ty) == *v) {
-                    continue;
-                }
-                if success_pinned && self.ctx.apply(&ty) == Type::None {
-                    absence_refused = true;
-                    self.errors.push(TypeError::TryAbsenceIntoResult {
-                        return_ty: resolved_ret.clone(),
-                        span,
-                    });
-                } else {
-                    errors.push((ty, span));
-                }
-            }
-            let whole_returns = std::mem::take(&mut self.whole_error_returns);
-            let whole_return_at = |span: rask_ast::Span| whole_returns.iter().any(|(_, s)| *s == span);
-            // With the whole return open, a `none` makes it a `T?`, and a
-            // `T?` has no error side (ER47). A `try` on a `T or E` beside it,
-            // or a returned `T or E`, is refused as it is under a written
-            // `-> T?`. Collected into one union instead, the `none` swallowed
-            // the error: lint said `i64?` and a failing `try` came back as
-            // `none` without a word.
-            if !success_pinned && errors.iter().any(|(t, _)| self.ctx.apply(t) == Type::None) {
-                let failures: Vec<_> =
-                    errors.iter().filter(|(t, _)| self.ctx.apply(t) != Type::None).cloned().collect();
-                if !failures.is_empty() {
-                    absence_refused = true;
-                    errors.retain(|(t, _)| self.ctx.apply(t) == Type::None);
-                    let ok = match &resolved_ret {
-                        Type::Result { ok, .. } => self.ctx.apply(ok),
-                        _ => Type::Error,
-                    };
-                    let return_ty = Type::option(ok.clone());
-                    for (ty, span) in failures {
-                        // `return Bad(n: n)` beside a `none`: no `try` to
-                        // blame, just a value the `T?` can't hold.
-                        if error_return_spans.contains(&span) {
-                            self.errors.push(TypeError::Mismatch {
-                                expected: return_ty.clone(),
-                                found: self.ctx.apply(&ty),
-                                span,
-                                convert: Default::default(),
-                            });
-                        } else if whole_return_at(span) {
-                            self.errors.push(TypeError::Mismatch {
-                                expected: return_ty.clone(),
-                                found: Type::Result { ok: Box::new(ok.clone()), err: Box::new(self.ctx.apply(&ty)) },
-                                span,
-                                convert: Default::default(),
-                            });
-                        } else {
-                            self.errors.push(TypeError::TryErrorIntoOptional { return_ty: return_ty.clone(), span });
-                        }
-                    }
-                }
-            }
-            let errors: Vec<Type> = errors.into_iter().map(|(t, _)| t).collect();
-            // Only recursive calls propagated: no error of its own to name,
-            // so the error side is left for whatever else pins it.
-            let error_union = if errors.is_empty() && own_err.is_some() && !absence_refused {
-                own_err.clone().expect("checked")
-            } else if errors.is_empty() {
-                Type::Error
-            } else {
-                Type::union_named(errors, |id| Some(self.types.type_name(id)))
-            };
-            match &resolved_ret {
-                Type::Result { err, .. } => {
-                    let resolved_err = self.ctx.apply(err);
-                    if matches!(resolved_err, Type::Var(_)) {
-                        let _ = self.unify(&error_union, &resolved_err, f.span);
-                    }
-                }
-                Type::Var(_) => {
-                    let ret_ok = self.ctx.fresh_var();
-                    let ret_result = Type::Result {
-                        ok: Box::new(ret_ok),
-                        err: Box::new(error_union),
-                    };
-                    let _ = self.unify(&resolved_ret, &ret_result, f.span);
-                }
-                _ => {}
-            }
-            // A returned `T or E` has to carry the function's whole error
-            // side, as under a written signature: `return positive(n)` is a
-            // `Bad`, and a function that can also fail with `Other` wants
-            // `return try positive(n)`.
-            if let Type::Result { err, .. } = self.ctx.apply(&ret) {
-                let final_err = self.resolve_named(&self.ctx.apply(&err));
-                for (ty, span) in whole_returns {
-                    let ty = self.resolve_named(&self.ctx.apply(&ty));
-                    if ty != Type::None && ty != final_err && !matches!(final_err, Type::None | Type::Error | Type::Var(_)) {
-                        self.errors.push(TypeError::Mismatch {
-                            expected: final_err.clone(),
-                            found: ty,
-                            span,
-                            convert: Default::default(),
-                        });
-                    }
-                }
-            }
-        }
+        let falls_off = !self.has_explicit_return(&f.body);
+        self.settle_open_return(success_pinned, falls_off, f.span);
 
         let ret_ty = self.current_return_type.clone().unwrap();
         let resolved_ret_ty = self.ctx.apply(&ret_ty);
@@ -631,11 +454,7 @@ impl TypeChecker {
         self.current_comptime_params = saved_comptime_params;
         self.in_unsafe = was_unsafe;
 
-        // ER20: Restore outer accumulation state
-        self.accumulate_errors = old_accumulate;
-        self.inferred_errors = old_inferred_errors;
-        self.whole_error_returns = old_whole_error_returns;
-        self.held_returns = old_held_returns;
+        self.close_return(open_return);
 
         // @no_alloc enforcement: scan body for heap allocations
         if f.attrs.iter().any(|a| a.is("no_alloc")) {
@@ -1454,6 +1273,219 @@ impl TypeChecker {
             _ => false,
         }
     }
+
+    /// Start checking a body whose return type is `ret`, as far as solved.
+    /// With the whole return open (no `->` written), the body's returns are
+    /// held back (GC7) and its errors collected rather than unified (ER20);
+    /// with only the error side open (`-> T or _`), errors are collected.
+    /// Gives back the enclosing body's state, for [`close_return`], and
+    /// whether the success side is already fixed.
+    pub(super) fn open_return(&mut self, ret: &Type) -> (OpenReturn, bool) {
+        let saved = OpenReturn {
+            accumulate: self.accumulate_errors,
+            inferred_errors: std::mem::take(&mut self.inferred_errors),
+            whole_error_returns: std::mem::take(&mut self.whole_error_returns),
+            held_returns: self.held_returns.take(),
+        };
+        // The success side is already fixed (`-> T or _`, or a body that only
+        // propagates): the error union can't take a `none` (ER47, in
+        // `settle_open_return`).
+        let success_pinned = matches!(ret, Type::Result { ok, .. } if !matches!(self.ctx.apply(ok), Type::Var(_)));
+        self.accumulate_errors = match ret {
+            Type::Var(_) => true,
+            Type::Result { err, .. } => matches!(self.ctx.apply(err), Type::Var(_)),
+            _ => false,
+        };
+        self.held_returns = matches!(ret, Type::Var(_)).then(Vec::new);
+        (saved, success_pinned)
+    }
+
+    /// Put back the enclosing body's state that [`open_return`] saved.
+    pub(super) fn close_return(&mut self, saved: OpenReturn) {
+        self.accumulate_errors = saved.accumulate;
+        self.inferred_errors = saved.inferred_errors;
+        self.whole_error_returns = saved.whole_error_returns;
+        self.held_returns = saved.held_returns;
+    }
+
+    /// Settle a body's open return once the body is checked: the shape the
+    /// held returns make, then the error union the body collected.
+    /// `falls_off` says the end of the body is reachable, a success of
+    /// `void`. `span` is the function's or closure's, for errors.
+    pub(super) fn settle_open_return(&mut self, success_pinned: bool, falls_off: bool, span: Span) {
+        // GC7: with the whole return open, the returns were held back. An
+        // error-typed one (`return Bad(n: n)`) beside a success makes the
+        // function `T or E`: the success side from the other returns, the
+        // error side collected like a `try`'s. Then each return is coerced
+        // as it would have been, in order (#2912).
+        //
+        // A success is a return of anything else, a bare `return`, or the
+        // end of the body (`void or E`). `none` is neither: it makes a `T?`
+        // below. A recursive `return f(n - 1)` is the function's own open
+        // type and says nothing. With no success at all the function returns
+        // the error type bare: every enum has `message()` (ER6), so
+        // `return Color.Red` is error-typed, and `func not_found(k) { return
+        // NotFound(key: k) }` builds an error for its callers to use. Made a
+        // union, their success side was never filled and every caller broke.
+        let mut error_return_spans = Vec::new();
+        if let Some(held) = self.held_returns.take() {
+            let ret = self.current_return_type.clone().expect("set above");
+            let own = self.ctx.apply(&ret);
+            let mut returns_an_error = false;
+            let mut returns_a_success = false;
+            for (ty, _, span) in &held {
+                let ty = self.ctx.apply(ty);
+                if ty == own || ty == Type::None {
+                    continue;
+                }
+                if self.is_error_typed(&self.resolve_named(&ty)) {
+                    returns_an_error = true;
+                    error_return_spans.push(*span);
+                } else {
+                    returns_a_success = true;
+                }
+            }
+                        if returns_an_error && (returns_a_success || falls_off) && matches!(own, Type::Var(_)) {
+                let ok = if returns_a_success { self.ctx.fresh_var() } else { Type::Unit };
+                let shape = Type::Result { ok: Box::new(ok), err: Box::new(self.ctx.fresh_var()) };
+                let _ = self.unify(&shape, &ret, span);
+            }
+            for (ty, node, span) in held {
+                self.coerce_into(rask_ast::coercion::CoercionSite::Return, ty, ret.clone(), node, span);
+            }
+            self.solve_constraints();
+        }
+
+        // ER20: Finalize error union from accumulated error types
+        if self.accumulate_errors && !self.inferred_errors.is_empty() {
+            let ret = self.current_return_type.as_ref().unwrap().clone();
+            let resolved_ret = self.ctx.apply(&ret);
+            // ER47: once the success side is pinned (`-> T or _`, or a body
+            // that only propagates, which is `void or _`), the return is an
+            // error union, and a `try` on an optional has no error to add:
+            // it leaves with a `none`. Collected anyway, a `-> void or _`
+            // whose body tried a `v.get(0)` came out `void?`, a type nobody
+            // can write, and both backends ran it wrong. With the whole
+            // return open, `none` alone makes it a `T?` (`return x` after
+            // `try v.get(0)`).
+            //
+            // A recursive call propagates the function's own error, still
+            // open: it adds nothing. Left in, the union held the variable it
+            // was being unified with, the unify failed without a word, and the
+            // error side came out `<error>`, which E0419 then let callers drop.
+            let own_err = match &resolved_ret {
+                Type::Result { err, .. } => match self.ctx.apply(err) {
+                    v @ Type::Var(_) => Some(v),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let mut errors = Vec::new();
+            let mut absence_refused = false;
+            for (ty, span) in std::mem::take(&mut self.inferred_errors) {
+                if own_err.as_ref().is_some_and(|v| self.ctx.apply(&ty) == *v) {
+                    continue;
+                }
+                if success_pinned && self.ctx.apply(&ty) == Type::None {
+                    absence_refused = true;
+                    self.errors.push(TypeError::TryAbsenceIntoResult {
+                        return_ty: resolved_ret.clone(),
+                        span,
+                    });
+                } else {
+                    errors.push((ty, span));
+                }
+            }
+            let whole_returns = std::mem::take(&mut self.whole_error_returns);
+            let whole_return_at = |span: rask_ast::Span| whole_returns.iter().any(|(_, s)| *s == span);
+            // With the whole return open, a `none` makes it a `T?`, and a
+            // `T?` has no error side (ER47). A `try` on a `T or E` beside it,
+            // or a returned `T or E`, is refused as it is under a written
+            // `-> T?`. Collected into one union instead, the `none` swallowed
+            // the error: lint said `i64?` and a failing `try` came back as
+            // `none` without a word.
+            if !success_pinned && errors.iter().any(|(t, _)| self.ctx.apply(t) == Type::None) {
+                let failures: Vec<_> =
+                    errors.iter().filter(|(t, _)| self.ctx.apply(t) != Type::None).cloned().collect();
+                if !failures.is_empty() {
+                    absence_refused = true;
+                    errors.retain(|(t, _)| self.ctx.apply(t) == Type::None);
+                    let ok = match &resolved_ret {
+                        Type::Result { ok, .. } => self.ctx.apply(ok),
+                        _ => Type::Error,
+                    };
+                    let return_ty = Type::option(ok.clone());
+                    for (ty, span) in failures {
+                        // `return Bad(n: n)` beside a `none`: no `try` to
+                        // blame, just a value the `T?` can't hold.
+                        if error_return_spans.contains(&span) {
+                            self.errors.push(TypeError::Mismatch {
+                                expected: return_ty.clone(),
+                                found: self.ctx.apply(&ty),
+                                span,
+                                convert: Default::default(),
+                            });
+                        } else if whole_return_at(span) {
+                            self.errors.push(TypeError::Mismatch {
+                                expected: return_ty.clone(),
+                                found: Type::Result { ok: Box::new(ok.clone()), err: Box::new(self.ctx.apply(&ty)) },
+                                span,
+                                convert: Default::default(),
+                            });
+                        } else {
+                            self.errors.push(TypeError::TryErrorIntoOptional { return_ty: return_ty.clone(), span });
+                        }
+                    }
+                }
+            }
+            let errors: Vec<Type> = errors.into_iter().map(|(t, _)| t).collect();
+            // Only recursive calls propagated: no error of its own to name,
+            // so the error side is left for whatever else pins it.
+            let error_union = if errors.is_empty() && own_err.is_some() && !absence_refused {
+                own_err.clone().expect("checked")
+            } else if errors.is_empty() {
+                Type::Error
+            } else {
+                Type::union_named(errors, |id| Some(self.types.type_name(id)))
+            };
+            match &resolved_ret {
+                Type::Result { err, .. } => {
+                    let resolved_err = self.ctx.apply(err);
+                    if matches!(resolved_err, Type::Var(_)) {
+                        let _ = self.unify(&error_union, &resolved_err, span);
+                    }
+                }
+                Type::Var(_) => {
+                    let ret_ok = self.ctx.fresh_var();
+                    let ret_result = Type::Result {
+                        ok: Box::new(ret_ok),
+                        err: Box::new(error_union),
+                    };
+                    let _ = self.unify(&resolved_ret, &ret_result, span);
+                }
+                _ => {}
+            }
+            // A returned `T or E` has to carry the function's whole error
+            // side, as under a written signature: `return positive(n)` is a
+            // `Bad`, and a function that can also fail with `Other` wants
+            // `return try positive(n)`.
+            if let Type::Result { err, .. } = self.ctx.apply(&ret) {
+                let final_err = self.resolve_named(&self.ctx.apply(&err));
+                for (ty, span) in whole_returns {
+                    let ty = self.resolve_named(&self.ctx.apply(&ty));
+                    if ty != Type::None && ty != final_err && !matches!(final_err, Type::None | Type::Error | Type::Var(_)) {
+                        self.errors.push(TypeError::Mismatch {
+                            expected: final_err.clone(),
+                            found: ty,
+                            span,
+                            convert: Default::default(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
 }
 
 fn is_runtime_context(ty: &str) -> bool {
@@ -1475,4 +1507,12 @@ fn edit_distance(a: &str, b: &str) -> usize {
         std::mem::swap(&mut prev, &mut curr);
     }
     prev[b.len()]
+}
+
+/// What [`TypeChecker::open_return`] saved of the enclosing body.
+pub(super) struct OpenReturn {
+    accumulate: bool,
+    inferred_errors: Vec<(Type, Span)>,
+    whole_error_returns: Vec<(Type, Span)>,
+    held_returns: Option<Vec<(Type, Option<rask_ast::NodeId>, Span)>>,
 }

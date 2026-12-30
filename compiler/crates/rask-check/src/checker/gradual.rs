@@ -214,11 +214,31 @@ fn place_copies(decls: &mut Vec<Decl>, replaced: &HashSet<NodeId>, copies: Vec<D
 
 /// Whether a function or method is checked per call: a parameter other
 /// than `self` has no written type, and nothing else fixes its signature.
-fn checked_per_call(f: &FnDecl) -> bool {
+///
+/// A method is also checked per call when only its return is left out
+/// (GC2). Its type may be generic, and the return can then name the type's
+/// parameters (`func first(self) { return self.items[0] }` on `Bag<T>`):
+/// one shared variable would hand every caller the bare `T`. A copy per
+/// call is checked against the receiver's type like any other. Left on the
+/// written signature, the method returned `void` (#3027).
+///
+/// `owner_params` are the type parameters of a method's type. A method
+/// that writes them (`xs: Vec<T>` on `Holder<T>`) is not generic of its
+/// own. Counted as its own, it got no copies, its call read the written
+/// `void`, and native printed garbage (#3024).
+fn checked_per_call(f: &FnDecl, is_method: bool, owner_params: &[String]) -> bool {
     let untyped = f.params.iter().any(|p| p.name != "self" && p.ty.is_none());
-    let generic =
-        !f.type_params.is_empty() || !rask_ast::type_params::signature_type_param_names(f).is_empty();
-    untyped && !generic && !f.is_pub && !f.is_comptime && f.abi.is_none() && !f.body_lives_elsewhere()
+    let return_left_out = is_method
+        && f.ret_ty.is_none()
+        && (TypeChecker::body_returns_a_value(&f.body) || TypeChecker::body_propagates(&f.body));
+    let generic = !f.type_params.is_empty()
+        || rask_ast::type_params::signature_type_param_names(f).iter().any(|n| !owner_params.contains(n));
+    (untyped || return_left_out)
+        && !generic
+        && !f.is_pub
+        && !f.is_comptime
+        && f.abi.is_none()
+        && !f.body_lives_elsewhere()
 }
 
 /// Every expression's node in a declaration.
@@ -313,7 +333,7 @@ impl TypeChecker {
                 self.collect_gradual_methods(decl);
                 continue;
             };
-            if !checked_per_call(f) || f.params.iter().any(|p| p.name == "self") {
+            if !checked_per_call(f, false, &[]) || f.params.iter().any(|p| p.name == "self") {
                 continue;
             }
             let Some(&sym) = self.resolved.decl_symbols.get(&decl.id) else { continue };
@@ -355,7 +375,7 @@ impl TypeChecker {
         let Some(self_ty) = self_ty else { return };
         let typed = std::mem::take(&mut self.gradual.typed_by_conformance);
         let per_call: Vec<&FnDecl> =
-            methods.iter().filter(|m| checked_per_call(m) && !typed.contains(&m.id)).collect();
+            methods.iter().filter(|m| checked_per_call(m, true, &type_params) && !typed.contains(&m.id)).collect();
         self.gradual.typed_by_conformance = typed;
         for m in per_call {
             if !self.inferred_fn_types.contains_key(&m.id) {
