@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::{Frame, Program, Region, Through, Wrote};
+use super::{Frame, Program, Reach, Region, Through, Wrote};
 use crate::analysis::uses;
 use crate::check::{keeps_arg, Finding, Loaner, Modes};
 use crate::{BlockId, Callee, FuncId, LocalId, MirFunction, MirTerminatorKind, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType};
@@ -27,7 +27,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let mut reported: BTreeSet<LocalId> = BTreeSet::new();
         for stmt in beside(frame, task.handle) {
             let mut writes: Vec<Region> = frame
-                .refills(stmt, &program.replaces)
+                .refills(stmt, &program.replaces, Reach::May)
                 .into_iter()
                 .chain(frame.element_writes(stmt, &program.replaces))
                 .chain(frame.resizes(stmt, &program.replaces).into_iter().map(|(r, ..)| r))

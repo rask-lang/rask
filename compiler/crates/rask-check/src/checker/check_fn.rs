@@ -105,11 +105,14 @@ impl TypeChecker {
     /// of whatever encloses it.
     pub(super) fn with_fn_type_params<R>(&mut self, f: &FnDecl, body: impl FnOnce(&mut Self) -> R) -> R {
         let declared: Vec<String> = f.type_params.iter().map(|tp| tp.name.clone()).collect();
-        // A name already bound is a per-call copy's: `T` there is the call's
-        // type, not a parameter (type.gradual/GC18).
+        // A name the block already has is the block's: a copy checked at its
+        // receiver's types has it bound, and pushing it again as a parameter
+        // of its own hid the binding, so `v: T` stayed `T` while `self.items`
+        // was `Vec<i64>` (#2970).
+        let owner = self.types.type_params_in_scope();
         let implied: Vec<String> = rask_ast::type_params::signature_type_param_names(f)
             .into_iter()
-            .filter(|n| !declared.contains(n) && self.types.bound_type_param(n).is_none())
+            .filter(|n| !declared.contains(n) && !owner.contains(n) && self.types.bound_type_param(n).is_none())
             .collect();
         let outer = self.types.push_type_params(declared);
         let _ = self.types.push_implied_type_params(implied);

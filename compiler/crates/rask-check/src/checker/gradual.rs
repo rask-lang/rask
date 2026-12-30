@@ -158,7 +158,13 @@ struct Waiting {
 /// copy is generic over it, with the caller's bounds.
 #[derive(Clone, PartialEq)]
 struct CopyParam {
+    /// The copy's name for it: the caller's, unless a method's block uses
+    /// that name. Then the caller's `T` is the copy's `T1`, because inside
+    /// the copy `T` is the block's, bound to the receiver's argument.
     name: String,
+    /// The caller's name for it. The copy's `params`, `ret` and `receiver`
+    /// stay in the caller's names: calls are matched to copies in them.
+    caller: String,
     bounds: Vec<TypeExpr>,
     /// A `comptime` length, like the `N` of `[i64; N]`, rather than a type.
     length: bool,
@@ -190,6 +196,19 @@ struct Copy {
     /// GC23: the caller's type parameters the copy's types name. The body
     /// may use what their bounds give and nothing else.
     generics: Vec<CopyParam>,
+}
+
+/// A type the caller wrote in its names, in the copy's.
+fn in_copy_names(ty: &Type, generics: &[CopyParam]) -> Type {
+    if generics.iter().all(|g| g.name == g.caller) {
+        return ty.clone();
+    }
+    let subst: HashMap<&str, Type> = generics
+        .iter()
+        .filter(|g| g.name != g.caller)
+        .map(|g| (g.caller.as_str(), Type::UnresolvedNamed(g.name.clone())))
+        .collect();
+    TypeChecker::substitute_type_params(ty, &subst)
 }
 
 /// What `TypedProgram` carries out: the copies to compile, and the functions
@@ -244,11 +263,13 @@ fn checked_per_call(f: &FnDecl) -> bool {
 }
 
 /// A function's own type parameters: written, or single letters in its
-/// signature (PC1).
-fn own_type_params(f: &FnDecl) -> Vec<String> {
+/// signature (PC1). A method's `block_params`, the `T` of `extend Box<T>`,
+/// are its receiver's, fixed by the receiver and part of a copy's key: a
+/// method using only those is checked per call (#2970).
+fn own_type_params(f: &FnDecl, block_params: &[String]) -> Vec<String> {
     let mut names: Vec<String> = f.type_params.iter().map(|p| p.name.clone()).collect();
     for n in rask_ast::type_params::signature_type_param_names(f) {
-        if !names.contains(&n) {
+        if !names.contains(&n) && !block_params.contains(&n) {
             names.push(n);
         }
     }
@@ -305,7 +326,7 @@ impl TypeChecker {
         let Some(self_ty) = self_ty else { return };
         let typed = std::mem::take(&mut self.gradual.typed_by_conformance);
         let per_call: Vec<&FnDecl> =
-            methods.iter().filter(|m| checked_per_call(m) && own_type_params(m).is_empty() && !typed.contains(&m.id)).collect();
+            methods.iter().filter(|m| checked_per_call(m) && own_type_params(m, &type_params).is_empty() && !typed.contains(&m.id)).collect();
         self.gradual.typed_by_conformance = typed;
         for m in per_call {
             if !self.inferred_fn_types.contains_key(&m.id) {
@@ -508,8 +529,10 @@ impl TypeChecker {
             self.current_self_type = outer;
             return;
         };
-        let bound: Vec<(String, Type)> = r.args.iter().map(|(n, t)| (n.clone(), self.ctx.apply(t))).collect();
-        let outer = self.current_self_type.replace(self.ctx.apply(&r.self_ty));
+        let generics = copy.map(|i| self.gradual.copies[i].generics.clone()).unwrap_or_default();
+        let bound: Vec<(String, Type)> =
+            r.args.iter().map(|(n, t)| (n.clone(), in_copy_names(&self.ctx.apply(t), &generics))).collect();
+        let outer = self.current_self_type.replace(in_copy_names(&self.ctx.apply(&r.self_ty), &generics));
         let mark = self.types.bind_type_params(bound);
         self.in_code_at(decl.span, |this| this.check_fn(f));
         self.types.pop_type_params(mark);
@@ -536,7 +559,7 @@ impl TypeChecker {
         // any generic call; the copy is made at what they settle to.
         // A method's block parameters come with its receiver instead.
         let names = match &self.gradual.fns[&sym].kind {
-            DeclKind::Fn(f) if !self.gradual.homes.contains_key(&sym) => own_type_params(f),
+            DeclKind::Fn(f) if !self.gradual.homes.contains_key(&sym) => own_type_params(f, &[]),
             _ => Vec::new(),
         };
         if !names.is_empty() {
@@ -626,7 +649,7 @@ impl TypeChecker {
         // call, a function value's at its name; lowering and mono read them
         // there.
         let passed: Vec<(String, Type)> =
-            copy.generics.iter().map(|g| (g.name.clone(), Type::UnresolvedNamed(g.name.clone()))).collect();
+            copy.generics.iter().map(|g| (g.name.clone(), Type::UnresolvedNamed(g.caller.clone()))).collect();
         if !passed.is_empty() {
             self.pending_call_type_args.push((call.unwrap_or(ident), passed));
         }
@@ -675,12 +698,24 @@ impl TypeChecker {
         }
         named.sort();
         named.dedup();
+        let block: Vec<&str> = receiver.iter().flat_map(|r| r.args.iter().map(|(n, _)| n.as_str())).collect();
+        let mut taken: HashSet<String> = block.iter().map(|n| n.to_string()).chain(named.iter().cloned()).collect();
         let generics: Vec<CopyParam> = named
-            .into_iter()
-            .map(|name| CopyParam {
-                bounds: caller_bounds.get(&name).cloned().unwrap_or_default(),
-                length: caller_lengths.contains(&name),
-                name,
+            .iter()
+            .map(|caller| {
+                let name = if block.contains(&caller.as_str()) {
+                    let fresh = (1..).map(|k| format!("{caller}{k}")).find(|n| !taken.contains(n)).expect("a free name");
+                    taken.insert(fresh.clone());
+                    fresh
+                } else {
+                    caller.clone()
+                };
+                CopyParam {
+                    bounds: caller_bounds.get(caller).cloned().unwrap_or_default(),
+                    length: caller_lengths.contains(caller),
+                    name,
+                    caller: caller.clone(),
+                }
             })
             .collect();
 
@@ -896,23 +931,27 @@ impl TypeChecker {
         }
         let sym = self.resolved.symbols.insert(original.name.clone(), kind, original.ty.clone(), original.span, false);
         self.resolved.decl_symbols.insert(decl.id, sym);
+        // The copy's own view of its types, in its names; vars still open
+        // stay shared with the caller.
+        let own_params: Vec<Type> = params.iter().map(|t| in_copy_names(&self.ctx.apply(t), &generics)).collect();
+        let own_ret = in_copy_names(&self.ctx.apply(&ret), &generics);
         let instance = Type::Fn {
             params: match self.symbol_types.get(&of) {
                 Some(Type::Fn { params: written, .. }) => written
                     .iter()
-                    .zip(&params)
+                    .zip(&own_params)
                     .map(|(w, t)| rask_types::FnParam { mode: w.mode, ty: t.clone() })
                     .collect(),
                 _ => Vec::new(),
             },
-            ret: Box::new(ret.clone()),
+            ret: Box::new(own_ret.clone()),
         };
         self.symbol_types.insert(sym, instance);
         if let Some(d) = self.fn_defaults.get(&of).cloned() {
             self.fn_defaults.insert(sym, d);
         }
         let names = f.params.iter().filter(|p| p.name != "self").map(|p| p.name.clone());
-        self.inferred_fn_types.insert(f.id, (names.zip(params.iter().cloned()).collect(), ret.clone()));
+        self.inferred_fn_types.insert(f.id, (names.zip(own_params).collect(), own_ret));
 
         self.gradual.copies.push(Copy {
             of,
@@ -1083,7 +1122,7 @@ impl TypeChecker {
         let DeclKind::Fn(f) = &self.gradual.fns[&of].kind else { unreachable!("functions only") };
         let untyped: Vec<bool> = f.params.iter().filter(|p| p.name != "self").map(|p| p.ty.is_none()).collect();
         let ret_written = f.ret_ty.is_some();
-        let generic = !own_type_params(f).is_empty() && !self.gradual.homes.contains_key(&of);
+        let generic = !own_type_params(f, &[]).is_empty() && !self.gradual.homes.contains_key(&of);
         let (params, ret) = match self.symbol_types.get(&of) {
             Some(Type::Fn { params, ret }) => (
                 params
@@ -1352,8 +1391,9 @@ impl TypeChecker {
     /// (`dbl$copy2`), and its calls pointed at it.
     fn file_method_copy(&mut self, i: usize, number: Option<usize>) {
         let c = &self.gradual.copies[i];
-        let (of, params, ret) = (c.of, self.applied(&c.params), self.ctx.apply(&c.ret));
         let generics = c.generics.clone();
+        let params: Vec<Type> = self.applied(&c.params).iter().map(|t| in_copy_names(t, &generics)).collect();
+        let (of, ret) = (c.of, in_copy_names(&self.ctx.apply(&c.ret), &generics));
         let original = self.gradual.fns[&of].id;
         let type_id = self.gradual.homes[&of].type_id;
         let DeclKind::Fn(f) = &mut self.gradual.copies[i].decl.kind else { unreachable!("methods are functions") };
