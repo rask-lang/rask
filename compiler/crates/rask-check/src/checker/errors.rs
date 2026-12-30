@@ -1366,6 +1366,14 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// type.interfaces/TR20: a `@resource` interface with no `take self`
+    /// method, so nothing could ever consume its box.
+    #[error("`@resource interface {name}` has no `take self` method")]
+    ResourceInterfaceWithoutTake {
+        name: String,
+        span: Span,
+    },
+
     /// type.aliases/T9: nominal type used where underlying expected, or vice versa
     #[error("nominal type mismatch: expected `{expected}`, found `{found}`")]
     NominalMismatch {
@@ -2920,6 +2928,7 @@ impl TypeError {
             | EncodeSkipsDecode { .. }
             | StringAddForbidden { .. }
             | PublicDuckInterface { .. }
+            | ResourceInterfaceWithoutTake { .. }
             | PublicInferredError { .. }
             | NonExhaustiveMatch { .. }
             | LetPatternCanFail { .. }

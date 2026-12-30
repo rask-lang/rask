@@ -384,6 +384,9 @@ pub enum OwnershipErrorKind {
         interface: String,
         /// The value's type as written.
         ty: String,
+        /// A `take self` method of the interface: declared `@resource`, the
+        /// box would be consumed by it (TR20).
+        consumer: Option<String>,
     },
 
     /// conc.async/B4: two arguments a callee may use at the same time conflict.

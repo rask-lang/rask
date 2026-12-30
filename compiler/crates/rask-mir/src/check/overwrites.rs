@@ -321,7 +321,15 @@ pub(super) fn written_over(
                 fill(empty, (v, 0, WHOLE));
                 empty.insert((v, 0, WHOLE));
             }
-            for v in frame.handed_on(&stmt.kind).into_iter().filter_map(uses::operand_local) {
+            // A consuming method called through a box in a field
+            // (`self.inner.close()`) empties the field, as handing it to a
+            // `take` parameter does.
+            let receiver = match &stmt.kind {
+                MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => Some(*interface_object),
+                _ => None,
+            };
+            let given = frame.handed_on(&stmt.kind).into_iter().filter_map(uses::operand_local);
+            for v in given.chain(receiver) {
                 if let Some(part) = field_moved(v) {
                     fill(empty, part);
                     empty.insert(part);
