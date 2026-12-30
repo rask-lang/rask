@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: `try` on an optional in a function whose return is an inferred
+// error union (type.errors/ER47, #2728).
+//
+// A body with no `->` that only propagates is `void or E`. A `try v.get(0)`
+// there leaves with a `none`, which is no error. It used to be collected
+// into the union anyway, and `show_first` came out `void?`, a type nobody
+// can write, which crashed natively. The same held for a written
+// `-> void or _`. With a returned value the whole return is open and `none`
+// makes it a `T?` (`first`), which is fine.
+
+func show_first(v: Vec<i64>) {
+    // ERROR: `try` here would propagate `none` [E0399]
+    let x = try v.get(0)
+    println(x)
+}
+
+func show_last(v: Vec<i64>) -> void or _ {
+    // ERROR: `try` here would propagate `none` [E0399]
+    let x = try v.get(v.len() - 1)
+    println(x)
+}
+
+func first(v: Vec<i64>) {
+    let x = try v.get(0)
+    return x
+}
+
+func main() {
+    show_first(Vec.from([1]))
+    show_last(Vec.from([1]))
+    println(first(Vec.from([1])) ?? 0)
+}

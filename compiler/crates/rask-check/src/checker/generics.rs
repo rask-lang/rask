@@ -411,6 +411,7 @@ impl TypeChecker {
                 param_bounds: self.scope_param_bounds(),
                 in_type_decl: false,
                 within: None,
+                inherited_by: None,
             });
         }
     }

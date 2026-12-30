@@ -1226,6 +1226,9 @@ fn a_comptime_value_reading_a_runtime_variable_names_it() {
     assert!(out.contains("`base` only has a value at run time"), "{out}");
     assert!(out.contains("`base` is declared here"), "{out}");
     assert!(!out.contains("`y`"), "a `let` inside the block is known while compiling: {out}");
+    // #2693: a local named like a module const is the local, not the const.
+    assert_eq!(out.matches("`DEBUG` only has a value at run time").count(), 3, "{out}");
+    assert!(out.contains("`N` only has a value at run time"), "{out}");
 }
 
 /// #1552: a compile-time value is computed while compiling or the program
@@ -10013,7 +10016,7 @@ fn a_macro_call_c_would_reject_is_refused_first() {
     let (text, ok) = check_in_fixtures("c_macro_refused.rk");
     assert!(!ok, "{text}");
     assert!(text.contains("`Mine` is declared in Rask, so C has no name for it"), "{text}");
-    assert!(text.contains("a call to `twice` handing its argument 1 a `c.Surf *` where it takes a `int`"), "{text}");
+    assert!(text.contains("a call to `twice` handing its argument 1 a `Surf *` where it takes a `int`"), "{text}");
 }
 
 /// A macro that reads memory is refused outside `unsafe`.

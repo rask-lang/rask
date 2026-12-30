@@ -313,7 +313,7 @@ impl<'a> MirLowerer<'a> {
             return None;
         }
 
-        if let Some(elem) = self.collection_arg(ty, "Vec", 0) {
+        if let Some(elem) = self.collection_arg(ty, rask_types::LangItem::Vec, 0) {
             let elem_shape = self.emit_shape_for(&elem, purpose)?;
             let slot = self.slot_size_for_type(&elem)?;
             let owned = crate::elem_strs::elem(self.ctx.type_to_mir(&elem));
@@ -324,13 +324,13 @@ impl<'a> MirLowerer<'a> {
             ]));
         }
 
-        if let Some(key) = self.collection_arg(ty, "Map", 0) {
+        if let Some(key) = self.collection_arg(ty, rask_types::LangItem::Map, 0) {
             // JSON object keys are strings, so that's the only Map a decode can
             // fill (std.encoding/E15 says the same).
             if !matches!(key, Type::String) && !matches!(&key, Type::UnresolvedNamed(n) if n == "string") {
                 return None;
             }
-            let val = self.collection_arg(ty, "Map", 1)?;
+            let val = self.collection_arg(ty, rask_types::LangItem::Map, 1)?;
             let val_shape = self.emit_shape_for(&val, purpose)?;
             let slot = self.slot_size_for_type(&val)?;
             let owned = crate::elem_strs::elem(self.ctx.type_to_mir(&val));
@@ -536,10 +536,10 @@ impl<'a> MirLowerer<'a> {
         // A map keyed by a primitive. JSON keys are strings; a claim's map
         // can have any key a map compares by its bytes. A key with its own
         // `eq` and `hash` (a struct, an enum) isn't built yet.
-        if let Some(key) = self.collection_arg(ty, "Map", 0) {
+        if let Some(key) = self.collection_arg(ty, rask_types::LangItem::Map, 0) {
             if compared_by_bytes(&key, self.ctx.type_defs.target()) {
                 let key_shape = self.emit_shape_for(&key, ShapeFor::Claims)?;
-                let val = self.collection_arg(ty, "Map", 1)?;
+                let val = self.collection_arg(ty, rask_types::LangItem::Map, 1)?;
                 let val_shape = self.emit_shape_for(&val, ShapeFor::Claims)?;
                 let slot = self.slot_size_for_type(&val)?;
                 let owned = crate::elem_strs::elem(self.ctx.type_to_mir(&val));
@@ -867,17 +867,8 @@ impl<'a> MirLowerer<'a> {
 
     /// The Nth generic argument of `Vec<…>` / `Map<…>`, whichever spelling the
     /// checker left behind.
-    pub(super) fn collection_arg(&self, ty: &Type, wanted: &str, index: usize) -> Option<Type> {
-        let args = match ty {
-            Type::UnresolvedGeneric { name, args } if name == wanted => args,
-            Type::Generic { base, args }
-                if self.ctx.type_names.get(base).map(|n| n == wanted).unwrap_or(false) =>
-            {
-                args
-            }
-            _ => return None,
-        };
-        match args.get(index)? {
+    pub(super) fn collection_arg(&self, ty: &Type, wanted: rask_types::LangItem, index: usize) -> Option<Type> {
+        match self.ctx.lang_args(ty, wanted)?.get(index)? {
             GenericArg::Type(t) => Some(t.as_ref().clone()),
         }
     }
@@ -917,13 +908,7 @@ impl<'a> MirLowerer<'a> {
     }
 
     pub(super) fn is_map_type(&self, ty: &Type) -> bool {
-        match ty {
-            Type::UnresolvedGeneric { name, .. } => name == "Map",
-            Type::Generic { base, .. } => {
-                self.ctx.type_names.get(base).map(|n| n == "Map").unwrap_or(false)
-            }
-            _ => false,
-        }
+        self.ctx.type_defs.is_lang(ty, rask_types::LangItem::Map)
     }
 
     /// What T is in `json.decode<T>(…)`.

@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A type-pattern arm against a generic call's `T or E` result. The call's
+// type is `Vec<?T> or Bad` while the arm is checked, and `Vec<string> as v`
+// was compared against that as it stood: E0398 "`Vec<string>` is not a
+// branch of `Vec<string> or Bad`" (#2719). A branch only partly settled now
+// waits, or the arm settles it when it's the only branch that could match.
+
+struct Bad {
+    m: string
+}
+
+extend Bad {
+    func message(self) -> string {
+        return self.m
+    }
+}
+
+func mk(ok: bool) -> Vec<string> or Bad {
+    if ok {
+        return Vec.from(["first-long-enough-to-be-on-the-heap"])
+    }
+    return Bad(m: "bad")
+}
+
+func id<T>(take x: Vec<T> or Bad) -> Vec<T> or Bad {
+    return x
+}
+
+struct Holder<T> {
+    item: T
+}
+
+func hold<T>(take item: T) -> Holder<T> or Bad {
+    return Holder(item: item)
+}
+
+func describe(ok: bool) -> string {
+    match id(mk(ok)) {
+        Vec<string> as v => return v[0]
+        Bad as s => return s.m
+    }
+}
+
+test "a match on a generic call's result takes the arm it names" {
+    assert describe(true) == "first-long-enough-to-be-on-the-heap"
+    assert describe(false) == "bad"
+}
+
+test "an is test on a generic call's result" {
+    assert id(mk(true)) is Vec<string>
+    assert !(id(mk(false)) is Vec<string>)
+}
+
+test "a generic struct branch settles from the arm" {
+    match hold("two") {
+        Holder<string> as h => assert h.item == "two"
+        Bad as _ => assert false
+    }
+}

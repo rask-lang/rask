@@ -31,7 +31,7 @@ pub use scope::{Scope, ScopeId, ScopeKind};
 pub use symbol::{Symbol, SymbolId, SymbolKind, SymbolTable, BuiltinFunctionKind, BuiltinTypeKind};
 pub use symbol::{is_builtin_type, is_reserved_builtin_fn, is_always_in_scope, module_builtin_type};
 pub use resolver::{import_for, Resolver};
-pub use package::{ImportIndex, Package, PackageId, PackageRegistry, PackageError, SourceFile};
+pub use package::{CHeaderKey, ImportIndex, Package, PackageId, PackageRegistry, PackageError, SourceFile};
 #[cfg(not(target_arch = "wasm32"))]
 pub use lockfile::LockFile;
 
@@ -54,9 +54,10 @@ pub use rask_ast::package::PackageImports;
 pub struct ResolvedProgram {
     /// All symbols declared in the program.
     pub symbols: SymbolTable,
-    /// Mapping from AST nodes (identifier usages) to their resolved symbols.
+    /// Mapping from AST nodes (identifier usages, and an import of another
+    /// package's member) to their resolved symbols.
     pub resolutions: HashMap<NodeId, SymbolId>,
-    /// The symbol each top-level function declaration got, by the
+    /// The symbol each top-level declaration (function, type, alias, const, extern) got, by the
     /// declaration's id. Names aren't unique — the stdlib's stubs and bodies
     /// both declare `Wrapping` — so this is the only reliable way back.
     pub decl_symbols: HashMap<NodeId, SymbolId>,
@@ -100,7 +101,7 @@ pub struct ResolvedProgram {
     /// using its own `Labeled` for `Doc` even when the program linking it also
     /// pulls in `libb`'s. Empty outside a package build.
     pub package_deps: HashMap<String, HashSet<String>>,
-    /// The symbol each dependency function and const links under, by its
+    /// The symbol each dependency function, const and C macro links under, by its
     /// `Decl` id: `libpkg.helper` (see the resolver's `dependency_symbol`).
     /// Each package keeps its own spellings, so the name alone doesn't say
     /// which declaration it is.
