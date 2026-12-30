@@ -117,6 +117,31 @@ func block_one_path(n: i64, b: bool) -> i64 {
     return 0   // ERROR: still owed [E0805]
 }
 
+// Emptying the variable after the cancel doesn't uncancel the `ensure`: a
+// value stored after `o = none` is owed too.
+func emptied_then_refilled(n: i64) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    give(o)
+    o = none
+    o = mk(n + 1)
+    return 0   // ERROR: still owed [E0805]
+}
+
+func emptied_on_both_paths(n: i64, b: bool) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    if b {
+        give(o)
+        o = none
+    } else {
+        give(o)
+        o = none
+    }
+    o = mk(n + 1)
+    return 0   // ERROR: still owed [E0805]
+}
+
 func main() {
     println("{early(1)}")
     at_end(2)
@@ -127,4 +152,6 @@ func main() {
     println("{field_one_path(7, true)}")
     println("{whole(8)}")
     println("{block_one_path(9, true)}")
+    println("{emptied_then_refilled(10)}")
+    println("{emptied_on_both_paths(11, true)}")
 }

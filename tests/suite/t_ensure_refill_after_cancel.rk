@@ -123,6 +123,26 @@ func emptied_or_given(n: i64, b: bool) -> i64 {
     return 0
 }
 
+// `o = none` leaves the `ensure` as it was: after a cancel, a value stored
+// later is consumed on its own; with no cancel, the cleanup closes it.
+func emptied_uncancelled_refilled(n: i64) -> i64 {
+    mut o = mk(n)
+    ensure if o? as h { h.close() }
+    give(o)
+    o = none
+    o = mk(n * 10)
+    give(o)
+    return 0
+}
+
+func emptied_never_given_refilled(n: i64) -> i64 {
+    mut o: Conn? = none
+    ensure if o? as h { h.close() }
+    o = none
+    o = mk(n)
+    return 0
+}
+
 struct Holder {
     c: Conn,
 }
@@ -195,4 +215,11 @@ test "an optional emptied on one path is closed once on each" {
     assert emptied_or_given(32, true) == 0
     assert emptied_or_given(64, false) == 0
     assert CLOSED.load() == 127
+}
+
+test "a value stored after `o = none` is closed once" {
+    CLOSED.store(0)
+    assert emptied_uncancelled_refilled(1) == 0
+    assert emptied_never_given_refilled(100) == 0
+    assert CLOSED.load() == 111
 }

@@ -787,10 +787,10 @@ enum Gone {
     Settled,
     /// Settled along some paths here, holding its value along the rest.
     MaybeSettled,
-    /// Holds nothing: `o = none` stored by address, or the flag of an
-    /// `ensure` on such an `o`. It owes nothing, and whatever another path
-    /// says of it holds here too, so where paths meet it takes the other
-    /// path's state: an `ensure` on it runs or stands down to the same
+    /// Holds nothing: `o = none` stored by address. It owes nothing, and
+    /// whatever another path says of it holds here too, so where paths meet
+    /// it takes the other path's state, and so do the flags of the
+    /// `ensure`s on it (`Frame::join`): one runs or stands down to the same
     /// effect (ctrl.ensure/C7).
     Empty,
 }
@@ -875,23 +875,6 @@ fn meet(a: Option<Gone>, b: Option<Gone>) -> Option<Gone> {
     Gone::from_parts(moved, owes)
 }
 
-fn join(into: &mut State, from: &State) -> bool {
-    let keys: std::collections::BTreeSet<LocalId> = into.keys().chain(from.keys()).copied().collect();
-    let mut changed = false;
-    for l in keys {
-        let was = into.get(&l).copied();
-        let now = meet(was, from.get(&l).copied());
-        if now != was {
-            changed = true;
-            match now {
-                Some(g) => into.insert(l, g),
-                None => into.remove(&l),
-            };
-        }
-    }
-    changed
-}
-
 struct Frame<'a> {
     func: &'a MirFunction,
     modes: &'a Modes,
@@ -935,9 +918,43 @@ struct Frame<'a> {
     body_gives: HashMap<LocalId, (Exits<LocalId>, Option<LocalId>)>,
     /// The variables a closure names out of its environment.
     captures: std::collections::HashSet<LocalId>,
+    /// An `ensure` flag on a variable reached by address, mapped to that
+    /// variable (`join`).
+    flag_of: HashMap<LocalId, LocalId>,
 }
 
 impl Frame<'_> {
+    /// Meet the state of another path into `into`. An `ensure` flag on a
+    /// variable that holds nothing (`o = none`) along one path takes the
+    /// other path's flag, as the variable takes the other path's state:
+    /// whether the cleanup runs there is moot. Along every path it keeps
+    /// its own meet, so a refill after `give(o); o = none` still finds the
+    /// `ensure` cancelled (ctrl.ensure/C7).
+    fn join(&self, into: &mut State, from: &State) -> bool {
+        let keys: std::collections::BTreeSet<LocalId> = into.keys().chain(from.keys()).copied().collect();
+        let empty = |st: &State, l: LocalId| {
+            self.flag_of.get(&l).is_some_and(|v| st.get(v) == Some(&Gone::Empty))
+        };
+        let mut changed = false;
+        for l in keys {
+            let was = into.get(&l).copied();
+            let other = from.get(&l).copied();
+            let now = match (empty(into, l), empty(from, l)) {
+                (true, false) => other,
+                (false, true) => was,
+                _ => meet(was, other),
+            };
+            if now != was {
+                changed = true;
+                match now {
+                    Some(g) => into.insert(l, g),
+                    None => into.remove(&l),
+                };
+            }
+        }
+        changed
+    }
+
     /// Who owns `l` when this frame only reads it: a parameter without
     /// `take` (behind `mutate`, only a linear one can't be handed on, and
     /// `handing_on` says which use this is), or a closure's capture.
@@ -1291,20 +1308,6 @@ impl Frame<'_> {
         let ty = |l: LocalId| self.func.locals.get(l).map(|x| &x.ty);
         let whole = ty(*t).is_some() && ty(*t) == ty(v);
         (whole && self.func.empty_values.contains(t) && self.func.linear_locals.contains_key(&v)).then_some(v)
-    }
-
-    /// The consumed-flags registered for the `ensure`s on variable `v`.
-    fn flags_of(&self, v: LocalId) -> Vec<LocalId> {
-        self.func
-            .blocks
-            .iter()
-            .flat_map(|b| &b.statements)
-            .filter_map(|s| match &s.kind {
-                MirStmtKind::ResourceRegister { dst, slot: Some(l), .. }
-                    if *l == v || self.variable(*l) == Some(v) => Some(*dst),
-                _ => None,
-            })
-            .collect()
     }
 
     fn variable(&self, l: LocalId) -> Option<LocalId> {
@@ -1668,7 +1671,7 @@ impl Frame<'_> {
                 if next.is_empty() {
                     match &mut end {
                         Some(e) => {
-                            join(e, &st);
+                            self.join(e, &st);
                         }
                         None => end = Some(st.clone()),
                     }
@@ -1682,7 +1685,7 @@ impl Frame<'_> {
                         self.settle(v, &mut out);
                     }
                     let changed = match entry.get_mut(&n) {
-                        Some(e) => join(e, &out),
+                        Some(e) => self.join(e, &out),
                         None => {
                             entry.insert(n, out);
                             true
@@ -2482,6 +2485,7 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
                 _ => None,
             })
             .collect(),
+        flag_of: HashMap::new(),
     };
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         let MirStmtKind::ClosureCreate { dst, func: body, captures, .. } = &stmt.kind else { continue };
@@ -2721,7 +2725,18 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             break;
         }
     }
-
+    frame.flag_of = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::ResourceRegister { dst, slot: Some(l), .. } => {
+                let v = frame.variable(*l).unwrap_or(*l);
+                Some((*dst, v))
+            }
+            _ => None,
+        })
+        .collect();
     frame
 }
 
@@ -3155,7 +3170,7 @@ fn settle_entries(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Option<
         };
         let mut again = start.clone();
         again.extend(next.iter().filter(|(l, _)| frame.captures.contains(l)).map(|(l, g)| (*l, *g)));
-        if !join(entry[ei].get_or_insert_with(State::new), &again) {
+        if !frame.join(entry[ei].get_or_insert_with(State::new), &again) {
             break;
         }
         work = vec![func.entry_block];
@@ -3182,7 +3197,7 @@ fn flow(frame: &Frame, index: &HashMap<BlockId, usize>, entry: &mut [Option<Stat
             }
             frame.left_by(bi, s, &mut out);
             let changed = match &mut entry[si] {
-                Some(e) => join(e, &out),
+                Some(e) => frame.join(e, &out),
                 slot @ None => {
                     *slot = Some(out);
                     true
@@ -3617,12 +3632,10 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
         // finds nothing to do whether it runs or stands down. Where it meets
         // a path that never gave `o` away, `o` counts as held and cleaned
         // up; where it meets one that did, as given away and cancelled:
-        // `if b { give(o); o = none }` (ctrl.ensure/C7).
+        // `if b { give(o); o = none }` (ctrl.ensure/C7). The flags keep
+        // their state, so a value stored after this is owed as usual.
         if let Some(v) = frame.stores_empty(stmt) {
             state.insert(v, Gone::Empty);
-            for flag in frame.flags_of(v) {
-                state.insert(flag, Gone::Empty);
-            }
         }
         if let Some(d) = uses::stmt_def(stmt) {
             if frame.func.linear_locals.contains_key(&d) {
