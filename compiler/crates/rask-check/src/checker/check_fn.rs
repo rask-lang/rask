@@ -96,9 +96,11 @@ impl TypeChecker {
         // The type parameters of the type a method is for, already in scope.
         let owner = self.types.type_params_in_scope();
         let declared: Vec<String> = f.type_params.iter().map(|tp| tp.name.clone()).collect();
+        // A name already bound is a per-call copy's: `T` there is the call's
+        // type, not a parameter (type.gradual/GC18).
         let implied: Vec<String> = rask_ast::type_params::signature_type_param_names(f)
             .into_iter()
-            .filter(|n| !declared.contains(n))
+            .filter(|n| !declared.contains(n) && self.types.bound_type_param(n).is_none())
             .collect();
         let outer = self.types.push_type_params(declared);
         let _ = self.types.push_implied_type_params(implied);
