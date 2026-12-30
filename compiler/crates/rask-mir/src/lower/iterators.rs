@@ -176,39 +176,24 @@ impl<'a> MirLowerer<'a> {
         mutable
     }
 
+    /// Whether the checker typed `expr` as a rack.
+    pub(super) fn is_rack(&self, expr: &Expr) -> bool {
+        self.ctx.lookup_raw_type(expr.id).is_some_and(|t| self.ctx.lang_of(&t) == Some(rask_types::LangItem::Rack))
+    }
+
     /// Whether an expression can be iterated directly — a Vec or an array.
     ///
     /// Deliberately narrow: `setup_iter_chain_loop` indexes the source with
     /// `Vec_len` plus element loads, so anything that isn't laid out that way
     /// must keep falling through to normal method dispatch.
     fn is_iterable_source(&self, expr: &Expr) -> bool {
-        match self.ctx.lookup_raw_type(expr.id).as_deref() {
-            Some(Type::Array { .. }) => return true,
-            Some(Type::UnresolvedGeneric { name, .. }) if name == "Vec" => return true,
-            Some(Type::UnresolvedNamed(name)) if name == "Vec" => return true,
-            // A field access (`t.deps`, `pool[h].field`) resolves through the
-            // checker's `HasField` constraint to the *registered* form, not the
-            // unresolved one above — without this, `.filter()`/`.map()` on any
-            // Vec-typed field fell through to the raw `Vec_filter`/`Vec_map`
-            // builtins, which don't pass the closure's env pointer and crash.
-            // `type_names` stores the declaration name with its parameter list
-            // attached ("Vec<T>"), same as `collection_elem_type` in the checker.
-            Some(Type::Generic { base, .. })
-                if self
-                    .ctx
-                    .type_names
-                    .get(base)
-                    .is_some_and(|n| n == "Vec") =>
-            {
-                return true;
-            }
-            _ => {}
+        let laid_out = |t: &Type| matches!(t, Type::Array { .. }) || self.ctx.lang_of(t) == Some(rask_types::LangItem::Vec);
+        if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| laid_out(&t)) {
+            return true;
         }
         // A name lowering made up (a lock guard) has no node the checker
         // typed; it answers with the type recorded when it was bound.
-        if self.checked_type_of(expr)
-            .is_some_and(|t| self.generic_head(&t).is_some_and(|(name, _)| name == "Vec"))
-        {
+        if self.checked_type_of(expr).is_some_and(|t| laid_out(&t)) {
             return true;
         }
         if let ExprKind::Ident(name) = &expr.kind {
@@ -368,7 +353,7 @@ impl<'a> MirLowerer<'a> {
                 // for `m.modify(key, f)` ran `Vec_len`/`Vec_get` over a Map — no
                 // crash, just `none` for a key that was there. The checker's
                 // recorded receiver is the one thing that tells them apart.
-                let on_vec = Self::prefix_is(&self.ctx.recorded_prefix(_full_expr.id), "Vec");
+                let on_vec = self.ctx.receiver_lang(_full_expr.id) == Some(rask_types::LangItem::Vec);
                 if on_vec && matches!(&args[1].expr.kind, ExprKind::Closure { .. }) {
                     if let Some(result) =
                         self.lower_vec_element_closure(method, object, args)?
@@ -376,7 +361,7 @@ impl<'a> MirLowerer<'a> {
                         return Ok(Some(result));
                     }
                 }
-                let on_map = Self::prefix_is(&self.ctx.recorded_prefix(_full_expr.id), "Map");
+                let on_map = self.ctx.receiver_lang(_full_expr.id) == Some(rask_types::LangItem::Map);
                 if on_map && matches!(&args[1].expr.kind, ExprKind::Closure { .. }) {
                     if let Some(result) =
                         self.lower_map_value_closure(method, object, args)?
@@ -389,7 +374,7 @@ impl<'a> MirLowerer<'a> {
             // modify whatever is there. Answers `R`, not `R?` — after the
             // insert there is always a value.
             "modify_with_default" if args.len() == 3 => {
-                let on_map = Self::prefix_is(&self.ctx.recorded_prefix(_full_expr.id), "Map");
+                let on_map = self.ctx.receiver_lang(_full_expr.id) == Some(rask_types::LangItem::Map);
                 let both_closures = matches!(&args[1].expr.kind, ExprKind::Closure { .. })
                     && matches!(&args[2].expr.kind, ExprKind::Closure { .. });
                 if on_map && both_closures {
@@ -436,12 +421,6 @@ impl<'a> MirLowerer<'a> {
 
     /// The base name of a recorded receiver prefix, which can carry its generic
     /// arguments — `Vec<i64>` is still a Vec.
-    fn prefix_is(prefix: &Option<String>, want: &str) -> bool {
-        prefix
-            .as_deref()
-            .is_some_and(|p| p.trim() == want)
-    }
-
     /// `m.modify_with_default(k, || default, f)`: insert the default when `k`
     /// is missing, then hand the value to `f` and keep what it leaves.
     ///
@@ -1003,6 +982,22 @@ impl<'a> MirLowerer<'a> {
         terminal_fns: &[&Expr],
     ) -> Result<IterLoopSetup, LoweringError> {
         let (source_op, source_ty) = self.lower_expr(chain.source)?;
+        // A rack is walked over a snapshot of its links, the vector
+        // `rack.nodes()` hands back.
+        let rack = self.is_rack(chain.source);
+        let (source_op, source_ty) = if rack {
+            let links = self.builder.alloc_temp(MirType::Container(crate::types::ContainerKind::Vec));
+            let mut func = FunctionRef::native("Rack_nodes".to_string());
+            func.shape = rask_stdlib::mir_metadata::declared_shape("Rack_nodes").or(func.shape);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(links),
+                func,
+                args: vec![source_op],
+            }));
+            (MirOperand::Local(links), MirType::Container(crate::types::ContainerKind::Vec))
+        } else {
+            (source_op, source_ty)
+        };
         let (array_len, array_elem_size) = match &source_ty {
             MirType::Array { elem, len } => (Some(*len), Some(rask_layout::size_of(elem.as_ref(), self.ctx.target()))),
             _ => (None, None),
@@ -1162,7 +1157,11 @@ impl<'a> MirLowerer<'a> {
             end_op = MirOperand::Local(end_local);
         }
 
-        let elem_ty = self.extract_iterator_elem_type(chain.source)
+        let rack_link = || match self.ctx.lookup_raw_type(chain.source.id).map(|t| self.ctx.type_to_mir(&t)) {
+            Some(MirType::Container(crate::types::ContainerKind::Rack(Some(node)))) => Some(MirType::Link(node)),
+            _ => None,
+        };
+        let elem_ty = if rack { rack_link() } else { self.extract_iterator_elem_type(chain.source) }
             .or_else(|| self.collection_elem_of_expr(chain.source))
             .unwrap_or_else(|| crate::fallback::unknown_type("lower/iterators:chain_elem"));
 
@@ -1185,7 +1184,7 @@ impl<'a> MirLowerer<'a> {
                 // its entry naming a freed node. A field was registered where
                 // it was stored; anything else is registered here, which for a
                 // vector already registered costs a probe per entry.
-                if !matches!(chain.source.kind, ExprKind::Field { .. }) {
+                if rack || !matches!(chain.source.kind, ExprKind::Field { .. }) {
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                         dst: None,
                         func: FunctionRef::runtime("rask_link_register_vec".to_string()),
@@ -1194,7 +1193,7 @@ impl<'a> MirLowerer<'a> {
                 }
                 // A temporary is nobody's once the loop is done, though its
                 // free may come later; its records go with the loop.
-                let temporary = !matches!(chain.source.kind, ExprKind::Field { .. } | ExprKind::Ident(_));
+                let temporary = rack || !matches!(chain.source.kind, ExprKind::Field { .. } | ExprKind::Ident(_));
                 let depth = self.ensure_stack.len();
                 let cursor = self.builder.alloc_temp(MirType::Tuple(vec![
                     MirType::I64, MirType::I64, MirType::I64, MirType::Ptr,
@@ -2305,7 +2304,7 @@ impl<'a> MirLowerer<'a> {
         let made = match &chain.source.kind {
             ExprKind::Array(_) => true,
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } => self.checked_type_of(chain.source).is_some_and(|t| {
-                matches!(t, Type::Array { .. }) || self.generic_head(&t).is_some_and(|(name, _)| name == "Vec")
+                matches!(t, Type::Array { .. }) || self.ctx.lang_of(&t) == Some(rask_types::LangItem::Vec)
             }),
             _ => false,
         };
@@ -2424,7 +2423,7 @@ impl<'a> MirLowerer<'a> {
         let takes = self.chain_owns_items(chain);
         let held = matches!(chain.source.kind, ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. });
         let on_vec = self.checked_type_of(chain.source).is_some_and(|t| {
-            matches!(t, Type::Array { .. }) || self.generic_head(&t).is_some_and(|(name, _)| name == "Vec")
+            matches!(t, Type::Array { .. }) || self.ctx.lang_of(&t) == Some(rask_types::LangItem::Vec)
         });
         if !on_vec || !(held || takes) {
             return Ok(None);

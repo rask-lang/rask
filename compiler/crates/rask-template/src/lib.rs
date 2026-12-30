@@ -731,7 +731,7 @@ fn name_expr(t: &TypeExpr) -> ExprKind {
     if t.args().is_empty() {
         ExprKind::Ident(name)
     } else {
-        ExprKind::GenericName { name, type_args: t.args().to_vec() }
+        ExprKind::GenericName { name, type_args: t.args().to_vec(), name_span: rask_ast::Span::new(0, 0) }
     }
 }
 
@@ -838,7 +838,7 @@ impl Rewrite for Unroll<'_, '_> {
             let mut value = Expr { id: NodeId(0), kind: ExprKind::Comptime { body: vec![block] }, span };
             let mut fresh = FreshIds { next: &mut *self.ex.next_id, copied_from: &mut self.ex.copied_from };
             rewrite::rewrite_expr(&mut value, &mut fresh);
-            fields.push(rask_ast::expr::FieldInit { name: f.name.clone(), value });
+            fields.push(rask_ast::expr::FieldInit { name: f.name.clone(), value, name_span: rask_ast::Span::new(0, 0) });
             reflected.push(f.name.clone());
         }
     }
@@ -855,7 +855,7 @@ impl Unroll<'_, '_> {
         for stmt in stmts {
             match stmt.kind {
                 StmtKind::NamedArg { name: Expr { kind: ExprKind::String(name), .. }, value } => {
-                    out.push(rask_ast::expr::FieldInit { name, value });
+                    out.push(rask_ast::expr::FieldInit { name, value, name_span: rask_ast::Span::new(0, 0) });
                 }
                 StmtKind::NamedArg { name, .. } => self.ex.errors.push(ExpandError {
                     message: "a field's name in a `comptime for` has to be known while compiling: \
@@ -1136,8 +1136,8 @@ impl Rewrite for PayloadLoops<'_, '_, '_> {
 fn wire_kind_expr(kind: rask_check::reflect::WireKind, at: &Expr) -> ExprKind {
     let node = |kind: ExprKind| Box::new(Expr { id: at.id, kind, span: at.span });
     let module = node(ExprKind::Ident("reflect".to_string()));
-    let ty = node(ExprKind::Field { object: module, field: "WireKind".to_string(), reflected: false, type_args: Vec::new() });
-    ExprKind::Field { object: ty, field: kind.variant().to_string(), reflected: false, type_args: Vec::new() }
+    let ty = node(ExprKind::Field { object: module, field: "WireKind".to_string(), reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0) });
+    ExprKind::Field { object: ty, field: kind.variant().to_string(), reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0) }
 }
 
 /// A payload field as a field of the variant: it has no visibility or wire
@@ -1315,7 +1315,7 @@ impl Rewrite for ItemFacts<'_> {
             // `v.(f.name)` is `v.p`.
             ExprKind::DynamicField { object, field_expr } => match (&field_expr.kind, self.it) {
                 (ExprKind::Field { object: item, field, .. }, Item::Field(fact, _)) if self.is_item(item) && field == "name" => {
-                    Some(ExprKind::Field { object: object.clone(), field: fact.name.clone(), reflected: true, type_args: Vec::new() })
+                    Some(ExprKind::Field { object: object.clone(), field: fact.name.clone(), reflected: true, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0) })
                 }
                 _ => None,
             },

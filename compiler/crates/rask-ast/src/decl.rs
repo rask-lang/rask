@@ -99,6 +99,7 @@ pub struct AnnotationDecl {
 #[derive(Debug, Clone)]
 pub struct TypeAliasDecl {
     pub name: String,
+    pub name_span: Span,
     pub type_params: Vec<TypeParam>,
     pub target: crate::ty::TypeExpr,
     pub is_pub: bool,
@@ -112,6 +113,7 @@ pub struct TypeAliasDecl {
 #[derive(Debug, Clone)]
 pub struct ConstDecl {
     pub name: String,
+    pub name_span: Span,
     pub ty: Option<crate::ty::TypeExpr>,
     pub init: crate::expr::Expr,
     pub is_pub: bool,
@@ -578,6 +580,7 @@ pub struct AssocTypeBinding {
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub name: String,
+    pub name_span: Span,
     pub type_params: Vec<TypeParam>,
     pub fields: Vec<Field>,
     pub methods: Vec<FnDecl>,
@@ -708,6 +711,7 @@ pub mod field_attrs {
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
     pub name: String,
+    pub name_span: Span,
     pub type_params: Vec<TypeParam>,
     pub variants: Vec<Variant>,
     pub methods: Vec<FnDecl>,
@@ -763,6 +767,7 @@ pub struct Discriminant {
 #[derive(Debug, Clone)]
 pub struct UnionDecl {
     pub name: String,
+    pub name_span: Span,
     pub fields: Vec<Field>,
     pub is_pub: bool,
     pub attrs: Vec<crate::attr::Attr>,
@@ -774,6 +779,7 @@ pub struct UnionDecl {
 #[derive(Debug, Clone)]
 pub struct InterfaceDecl {
     pub name: String,
+    pub name_span: Span,
     /// GT1: `interface Scale<Rhs>` — bound by the conformance header, substituted
     /// through every required signature before it's checked.
     pub type_params: Vec<TypeParam>,
@@ -857,6 +863,9 @@ pub struct ImportDecl {
     /// Where this member is written when the import is one of a group,
     /// `import pkg.{A, B as C}`: the group's lines share the decl's span.
     pub member_span: Option<Span>,
+    /// Where the imported name, the path's last segment, is written. None
+    /// for an import the compiler wrote.
+    pub name_span: Option<Span>,
 }
 
 /// A C header import declaration.
@@ -969,19 +978,16 @@ pub struct FeatureOption {
     pub deps: Vec<DepDecl>,
 }
 
-/// A build profile from the manifest's `[profiles]`.
-///
-/// ```rask
-/// profile "embedded" {
-///     inherits: "release"
-///     opt_level: "z"
-///     panic: "abort"
-/// }
-/// ```
-#[derive(Debug, Clone)]
+/// A build profile from the manifest's `[profiles]`, as written: an absent
+/// key comes from the parent (`struct.build/PR2`).
+#[derive(Debug, Clone, Default)]
 pub struct ProfileDecl {
     pub name: String,
-    pub settings: Vec<(String, String)>,
+    pub inherits: Option<String>,
+    pub opt_level: Option<crate::profile::OptLevel>,
+    pub debug_info: Option<bool>,
+    pub checks: Option<bool>,
+    pub strip: Option<bool>,
 }
 
 /// A dependency from one of the manifest's dependency tables.

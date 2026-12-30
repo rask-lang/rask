@@ -235,7 +235,7 @@ fn bind_type_params(
     use rask_ast::ty::TypeExpr;
     use rask_types::{GenericArg, Type};
     match (decl, actual) {
-        (TypeExpr::Named { path, args }, _) if path.len() == 1 && args.is_empty() => {
+        (TypeExpr::Named { path, args, .. }, _) if path.len() == 1 && args.is_empty() => {
             if let Some(i) = params.iter().position(|p| *p == path[0]) {
                 if out[i].as_ref().map_or(true, |t| matches!(t, Type::Var(_))) {
                     out[i] = Some(actual.clone());
