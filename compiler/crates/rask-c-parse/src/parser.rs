@@ -63,6 +63,9 @@ pub struct CParser {
     file: String,
     /// Types declared inside another's body, waiting to be emitted ahead of it.
     nested: Vec<CItem>,
+    /// How many of `nested` the current declaration's base type defined,
+    /// once that type parsed whole.
+    kept: usize,
     /// Tags of the structs whose bodies are being parsed, innermost last.
     outer: Vec<Option<String>>,
     anon: usize,
@@ -84,6 +87,7 @@ impl CParser {
             consts: Constants::default(),
             file: String::new(),
             nested: Vec::new(),
+            kept: 0,
             outer: Vec::new(),
             anon: 0,
         }
@@ -140,9 +144,19 @@ impl CParser {
                                 self.push(&mut decls, d, line);
                             }
                         }
-                        Ok(None) => self.nested.clear(),
+                        // A type the declaration defined outlives it: `static
+                        // struct cfg { … } defaults;` drops the variable,
+                        // not `struct cfg`. Bodies inside a type that failed
+                        // to parse go with it.
+                        Ok(None) => {
+                            self.nested.truncate(self.kept);
+                            let kept: Vec<CItem> = self.nested.drain(..).collect();
+                            decls.extend(kept);
+                        }
                         Err(e) => {
-                            self.nested.clear();
+                            self.nested.truncate(self.kept);
+                            let kept: Vec<CItem> = self.nested.drain(..).collect();
+                            decls.extend(kept);
                             self.warnings.push(CWarning {
                                 message: format!("skipping declaration: {} (at {:?})", e.message, self.peek()),
                                 line: e.line,
@@ -267,7 +281,7 @@ impl CParser {
                 _ => {}
             }
         }
-        matches!(rest.next(), Some(CTokenKind::Semi) | None)
+        matches!(rest.next(), Some(CTokenKind::Semi | CTokenKind::Eof) | None)
     }
 
     fn skip_newlines(&mut self) {
@@ -384,7 +398,7 @@ impl CParser {
 
     /// Try to parse a top-level declaration. Returns None if skipped.
     fn try_parse_declaration(&mut self) -> Result<Option<Vec<CDecl>>, ParseError> {
-        let _start_pos = self.pos;
+        self.kept = 0;
 
         // Collect storage/qualifier prefixes
         let mut is_typedef = false;
@@ -458,6 +472,7 @@ impl CParser {
 
         // Parse base type
         let base_ty = self.parse_type_specifier()?;
+        self.kept = self.nested.len();
 
         // If we just got a semi (e.g. bare `int;`), skip
         if self.peek() == CTokenKind::Semi {
@@ -998,7 +1013,8 @@ impl CParser {
 
     /// `enum tag`, or an enum defined where a type is expected (`enum color
     /// { R, G } pick(void);`). Like `struct_specifier`, the body becomes a
-    /// declaration of its own; an anonymous one is named after its container.
+    /// declaration of its own. One without a tag has no type name in C, so
+    /// only its constants come out, and what it declares is an `int`.
     fn enum_specifier(&mut self) -> Result<CType, ParseError> {
         let tag = if let CTokenKind::Ident(_) = self.peek() {
             Some(self.expect_ident()?)
@@ -1011,19 +1027,14 @@ impl CParser {
                 None => Err(ParseError::new("enum without a tag or a body".into(), self.line())),
             };
         }
-        let tag = tag.unwrap_or_else(|| {
-            let outer = self.outer.iter().rev().flatten().next().cloned().unwrap_or_else(|| "anon".into());
-            self.anon += 1;
-            format!("{}_anon{}", outer, self.anon - 1)
-        });
         let line = self.line();
         let variants = self.enum_body()?;
         self.nested.push(CItem {
-            decl: CDecl::Enum(CEnumDecl { tag: Some(tag.clone()), variants, is_forward: false }),
+            decl: CDecl::Enum(CEnumDecl { tag: tag.clone(), variants, is_forward: false }),
             file: self.file.clone(),
             line,
         });
-        Ok(CType::EnumTag(tag))
+        Ok(tag.map_or(CType::Int, CType::EnumTag))
     }
 
     fn parse_struct_fields(&mut self) -> Result<Vec<CField>, ParseError> {
