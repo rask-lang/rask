@@ -1576,6 +1576,11 @@ impl<'a> MirLowerer<'a> {
                 self.lower_moved_value(arg, None)?
             }
             None => {
+                // `eat(if k { *h1 } else { mk() })` gives the payload away on
+                // the path that reads it, as a bare `*h1` does (#2783).
+                if sig.is_some() && !borrowed && smut.is_none() && !agg_mut {
+                    self.mark_box_tails(arg, &TailRead::Move(None));
+                }
                 let outer = std::mem::replace(&mut self.borrowed_arg, borrowed.then_some(arg.id));
                 let r = self.lower_call_arg(arg, smut.as_ref(), agg_mut);
                 self.borrowed_arg = outer;
@@ -3431,10 +3436,19 @@ impl<'a> MirLowerer<'a> {
                 && self.callee_sig(expr.id).is_none())
             .then(|| self.fn_type_sig(func.id))
             .flatten();
+            // The builtin `drop` has no call target and no checked type, but
+            // it is declared `drop(take ptr: Heap)`: `drop(*hh)` moves the
+            // payload out like any `take` argument, leaving `hh` to free an
+            // empty box. Read in place, the payload was freed here and again
+            // with `hh` (#2781).
+            let builtin_drop = func.name() == Some("drop")
+                && self.local_at(func).is_none()
+                && self.ctx.call_target(expr.id).is_none();
             let callee_sig: Option<super::FuncSig> = self
                 .value_call_sig(func)
                 .or_else(|| self.callee_sig(expr.id).cloned())
-                .or_else(|| stand_in_sig.clone());
+                .or_else(|| stand_in_sig.clone())
+                .or_else(|| builtin_drop.then(|| super::FuncSig { takes: vec![0], ..super::FuncSig::returning(MirType::Void) }));
             let callee_params: Vec<Option<Type>> = callee_sig
                 .as_ref()
                 .map(|s| s.param_tys.clone())
