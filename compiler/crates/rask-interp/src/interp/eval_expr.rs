@@ -1014,12 +1014,13 @@ impl Interpreter {
     /// answered for `Outer` over `Inner` over `i64` becomes `Outer(Inner(n))`.
     fn wrap_as_newtype(&self, ty: &rask_types::Type, val: Value) -> Value {
         let rask_types::Type::Named(id) = ty else { return val };
-        let Some(rask_types::TypeDef::NominalAlias { name, underlying, .. }) = self.types.get(*id) else { return val };
-        if matches!(&val, Value::Nominal { type_name, .. } if type_name == name) {
+        let Some(rask_types::TypeDef::NominalAlias { underlying, .. }) = self.types.get(*id) else { return val };
+        let name = self.types.type_name(*id);
+        if matches!(&val, Value::Nominal { type_name, .. } if *type_name == name) {
             return val;
         }
         let inner = self.wrap_as_newtype(underlying, val);
-        Value::Nominal { type_name: name.clone(), inner: Box::new(inner) }
+        Value::Nominal { type_name: name, inner: Box::new(inner) }
     }
 
     /// ER16/ER16a: hand back the payload, or leave through the other branch.
@@ -3089,7 +3090,7 @@ impl Interpreter {
     fn build_from_literal(&mut self, expr: &Expr) -> Result<Value, RuntimeDiagnostic> {
         use crate::value::{FloatKind, IntKind};
         let conv = self.literal_conversions[&expr.id].clone();
-        let owner = self.types.get(conv.ty).map(|d| d.name().to_string()).unwrap_or_default();
+        let owner = self.types.get(conv.ty).map(|_| self.types.type_name(conv.ty)).unwrap_or_default();
         let method = conv.method.as_str();
         let arg = match conv.value {
             rask_check::LiteralValue::Int(n) => Value::Int(n, IntKind::I64),

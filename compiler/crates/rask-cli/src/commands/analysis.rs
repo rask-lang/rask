@@ -95,6 +95,21 @@ pub fn cmd_typecheck(path: &str, format: Format, verbose: bool) -> rask_compiler
     result
 }
 
+/// The category as a word in a sentence, for `rask annotate --diff`.
+pub(crate) fn category_word(cat: UnsafeCategory) -> &'static str {
+    match cat {
+        UnsafeCategory::PointerDeref => "pointer dereference",
+        UnsafeCategory::PointerDerefWrite => "pointer write",
+        UnsafeCategory::PointerArithmetic => "pointer arithmetic",
+        UnsafeCategory::PointerMethod => "pointer method",
+        UnsafeCategory::ExternCall => "extern call",
+        UnsafeCategory::UnsafeFuncCall => "unsafe function call",
+        UnsafeCategory::Transmute => "transmute",
+        UnsafeCategory::UnionFieldAccess => "union field access",
+        UnsafeCategory::UncheckedArith => "unchecked arithmetic",
+    }
+}
+
 fn category_label(cat: UnsafeCategory) -> &'static str {
     match cat {
         UnsafeCategory::PointerDeref => "Pointer Dereference",

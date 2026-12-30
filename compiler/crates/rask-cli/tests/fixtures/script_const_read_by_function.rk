@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A script's const that a function reads stays a module const, and so does
+// a const it reads in turn (#2820). One nobody else reads still runs in
+// source order, so it can read the `let` before it.
+const BASE: i64 = 2
+const LIMIT: i64 = BASE + 1
+const N: usize = 3
+
+func lim() -> i64 { return LIMIT }
+func third(a: [i64; N]) -> i64 { return a[2] }
+
+let word = "first"
+const COUNT: usize = word.len()
+println("{lim()} {third([4, 5, 6])} {COUNT}")

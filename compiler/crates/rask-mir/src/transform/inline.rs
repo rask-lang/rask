@@ -43,6 +43,12 @@ pub struct InlineRegion {
     pub callee_body_span: Span,
 }
 
+/// For each block inlining copied into a caller, the calls it was copied for,
+/// innermost first. A statement whose span names no source file (a stdlib
+/// body written in Rask) is reported at the first of these that does: a
+/// panic in an inlined `Vec.to_vec` names the user's line that called it.
+pub type InlineSites = HashMap<FuncId, HashMap<BlockId, Vec<Span>>>;
+
 /// Maximum MIR statement count for size-based inlining (IN2).
 const MAX_INLINE_STMTS: usize = 20;
 
@@ -54,8 +60,12 @@ const MAX_INLINE_DEPTH: usize = 8;
 ///
 /// Returns DI5 inline region metadata as a side-channel (caller name → regions).
 /// This keeps debug concerns out of MirFunction.
-pub fn inline_functions(fns: &mut Vec<MirFunction>, target: rask_ast::Target) -> HashMap<FuncId, Vec<InlineRegion>> {
+pub fn inline_functions(
+    fns: &mut Vec<MirFunction>,
+    target: rask_ast::Target,
+) -> (HashMap<FuncId, Vec<InlineRegion>>, InlineSites) {
     let mut inline_metadata: HashMap<FuncId, Vec<InlineRegion>> = HashMap::new();
+    let mut sites: InlineSites = HashMap::new();
 
     // Build call graph for heuristics
     let cg = CallGraph::build(fns);
@@ -78,15 +88,19 @@ pub fn inline_functions(fns: &mut Vec<MirFunction>, target: rask_ast::Target) ->
         .collect();
 
     if callee_bodies.is_empty() {
-        return inline_metadata;
+        return (inline_metadata, sites);
     }
 
     // Inline into each function
     for func in fns.iter_mut() {
-        inline_into_function(func, &callee_bodies, &cg, 0, &mut inline_metadata, target);
+        let mut own = HashMap::new();
+        inline_into_function(func, &callee_bodies, &cg, 0, &mut inline_metadata, &mut own, target);
+        if !own.is_empty() {
+            sites.insert(func.id, own);
+        }
     }
 
-    inline_metadata
+    (inline_metadata, sites)
 }
 
 /// True if the function builds a closure that borrows what it captures.
@@ -448,6 +462,7 @@ fn inline_into_function(
     cg: &CallGraph,
     depth: usize,
     inline_metadata: &mut HashMap<FuncId, Vec<InlineRegion>>,
+    sites: &mut HashMap<BlockId, Vec<Span>>,
     target: rask_ast::Target,
 ) {
     if depth >= MAX_INLINE_DEPTH {
@@ -479,7 +494,7 @@ fn inline_into_function(
             };
 
             if should {
-                let did_inline = try_inline_call(func, block_idx, stmt_idx, callee_bodies, cg, depth, inline_metadata, target);
+                let did_inline = try_inline_call(func, block_idx, stmt_idx, callee_bodies, cg, depth, inline_metadata, sites, target);
                 if did_inline {
                     // After inlining, the block was split. The current block_idx
                     // now ends with a Goto into the inlined code. Don't advance
@@ -504,6 +519,7 @@ fn try_inline_call(
     _cg: &CallGraph,
     _depth: usize,
     inline_metadata: &mut HashMap<FuncId, Vec<InlineRegion>>,
+    sites: &mut HashMap<BlockId, Vec<Span>>,
     target: rask_ast::Target,
 ) -> bool {
     // Extract call info
@@ -735,6 +751,21 @@ fn try_inline_call(
 
     // --- Create merge block ---
     let caller_block_id = caller.blocks[block_idx].id;
+
+    // The callee's blocks run for this call, and for whatever call the split
+    // block itself was copied for; the merge block continues the split one.
+    // Callee bodies are snapshots taken before any inlining, so they carry no
+    // sites of their own.
+    let outer = sites.get(&caller_block_id).cloned().unwrap_or_default();
+    let mut chain = Vec::with_capacity(outer.len() + 1);
+    chain.push(call_span);
+    chain.extend(outer.iter().copied());
+    for new_id in block_map.values() {
+        sites.insert(*new_id, chain.clone());
+    }
+    if !outer.is_empty() {
+        sites.insert(merge_block_id, outer);
+    }
     caller.blocks.push(MirBlock {
         id: merge_block_id,
         statements: post_stmts,
@@ -1067,6 +1098,7 @@ fn remap_stmt(
             args,
             takes_receiver,
             mutated,
+            taken,
         } => MirStmtKind::InterfaceCall {
             dst: dst.map(|d| local_map.get(&d).copied().unwrap_or(d)),
             interface_object: local_map.get(interface_object).copied().unwrap_or(*interface_object),
@@ -1075,6 +1107,7 @@ fn remap_stmt(
             args: args.iter().map(|a| remap_operand(a, local_map)).collect(),
             takes_receiver: *takes_receiver,
             mutated: mutated.clone(),
+            taken: taken.clone(),
         },
         MirStmtKind::InterfaceDrop { interface_object, release } => MirStmtKind::InterfaceDrop {
             interface_object: local_map.get(interface_object).copied().unwrap_or(*interface_object),
@@ -1413,6 +1446,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1498,6 +1532,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1627,6 +1662,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1695,6 +1731,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1812,6 +1849,7 @@ mod tests {
                 cleanup_copies: Default::default(),
                 linear_locals: Default::default(),
                 empty_values: Default::default(),
+                part_variants: Default::default(),
                 views: Default::default(),
                 with_values: Default::default(),
                 holds: Default::default(),
@@ -1902,6 +1940,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
@@ -1990,6 +2029,7 @@ mod tests {
             args: vec![MirOperand::Local(LocalId(0))],
             takes_receiver: false,
             mutated: vec![false],
+            taken: vec![false],
         });
         let written = params_written_through(&[f]);
         assert!(written[&crate::fid("write")].contains(&0));
@@ -2008,6 +2048,7 @@ mod tests {
             cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            part_variants: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),

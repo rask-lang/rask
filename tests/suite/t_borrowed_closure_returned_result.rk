@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure handed to a borrowed parameter keeps its captures borrowed when
+// the call answers a copyable value that reaches a `return` (#2744). The
+// value can't hold the closure, so nothing escapes and `b` stays usable.
+
+struct Bag {
+    n: i64
+    v: Vec<i64>
+}
+
+func apply(f: |i64| -> i64, x: i64) -> i64 {
+    return f(x)
+}
+
+func size(b: Bag) -> i64 {
+    return b.n
+}
+
+func via_let() -> i64 {
+    let b = Bag(n: 5, v: Vec.from([0]))
+    let r = apply(|x| x + size(b), b.n)
+    return r + b.v[0]
+}
+
+func direct() -> i64 {
+    let b = Bag(n: 7, v: Vec.from([1]))
+    return apply(|x| x * b.n, b.v[0])
+}
+
+test "copyable result keeps captures borrowed" {
+    assert via_let() == 10
+    assert direct() == 7
+}

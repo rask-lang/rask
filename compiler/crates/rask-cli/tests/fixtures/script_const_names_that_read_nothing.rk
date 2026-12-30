@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A parameter, a local, a field label and a method named like a script's
+// const read no const, so the const still runs in source order and can read
+// the `let` before it. A name inside "{…}" does read one (#2820).
+struct Point {
+    x: i64
+    y: i64
+}
+
+func noisy() -> i64 {
+    println("init")
+    return 1
+}
+func twice(X: i64) -> i64 { return X * 2 }
+func local() -> i64 {
+    let TOTAL = 9
+    return TOTAL
+}
+func count(s: string) -> usize { return s.len() }
+
+const ORIGIN = Point(x: 0, y: 0)
+func origin_x() -> i64 { return ORIGIN.x }
+const LIMIT = 3
+func show() { println("limit {LIMIT}") }
+
+println("first")
+const X = noisy()
+let n = 4
+const TOTAL = n + 1
+let items = [1, 2, 3]
+const len = items.len()
+let x = 5
+println("{X} {twice(3)} {TOTAL} {local()} {len} {count("ab")} {origin_x()} {x}")
+show()
