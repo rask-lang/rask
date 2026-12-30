@@ -521,6 +521,9 @@ pub struct FieldTypes {
     /// `struct_links`: a `Vec<Rack<T>>` field and a `Vec<i64>` field are the
     /// same `MirType::Container`.
     pub struct_racks: Vec<Vec<(u32, u32)>>,
+    /// The byte offset of each field of each struct layout, alongside
+    /// `structs`.
+    pub struct_offsets: Vec<Vec<u32>>,
 }
 
 /// One place a value holds an edge the rack must know about: a link, or a
@@ -724,6 +727,26 @@ impl FieldTypes {
     /// doesn't cover it.
     pub fn struct_fields(&self, id: u32) -> &[MirType] {
         self.structs.get(id as usize).map_or(&[], Vec::as_slice)
+    }
+
+    /// The field starting exactly `off` bytes into a value of type `ty`,
+    /// through inline structs: `p.racks` is the `Vec` at offset 8 of `p`.
+    /// `ty` itself at offset 0 when nothing narrower starts there.
+    pub fn type_at<'a>(&'a self, ty: &'a MirType, off: u32) -> Option<&'a MirType> {
+        let mut ty = ty;
+        let mut off = off;
+        for _ in 0..16 {
+            let MirType::Struct(id) = ty else { break };
+            let offsets = self.struct_offsets.get(id.id as usize).map_or(&[][..], Vec::as_slice);
+            let Some(i) = offsets.iter().rposition(|&o| o <= off) else { break };
+            let Some(field) = self.struct_fields(id.id).get(i) else { break };
+            if offsets[i] == off && !matches!(field, MirType::Struct(_)) {
+                return Some(field);
+            }
+            off -= offsets[i];
+            ty = field;
+        }
+        (off == 0).then_some(ty)
     }
 
     /// Where struct layout `id` holds edges (`link_slots`). Empty when the

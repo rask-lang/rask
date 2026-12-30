@@ -1461,6 +1461,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::TaskBoundBoxed { interface, ty: var.ty, why }, at)
                 }
+                Finding::LinearBoxed { interface, ty, at } => (K::LinearBoxed { interface, ty }, at),
                 Finding::NodeWriteNeedsWritableRack { link, rack, lent_as, of_closure, at } => (K::NodeWriteNeedsWritableRack { link, rack, of_closure, lent_as }, at),
                 Finding::HeldNodeDeleted { collection, link, holder_span, in_loop, at } => {
                     (K::HeldNodeDeleted { collection, link, holder_span, in_loop }, at)
@@ -1472,7 +1473,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     use rask_mir::check::UnnamedDelete as D;
                     let operation = match how {
                         D::Delete => "`delete` here chooses which nodes die".to_string(),
-                        D::Clear => "`clear` here chooses which nodes die".to_string(),
+                        D::Dropped(call) => format!("`{call}` here chooses which nodes die"),
                         D::Consumed(link) => format!("handing `{link}` to something that consumes it chooses which nodes die"),
                         D::Forwarded(rack) => format!("handing `{rack}` to a `deleting` parameter chooses which nodes die"),
                         D::Replaced(param) => format!("overwriting racks held in `{param}` frees every node in them"),

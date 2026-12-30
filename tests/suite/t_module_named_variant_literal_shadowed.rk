@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A stdlib enum's named-field variant built through its module, beside a
+// program enum of the same name (#2758).
+//
+// `json.JsonError.Refused(path: …, reason: …)` is a struct literal to the
+// checker. It dropped the module and looked `JsonError` up as the program's
+// enum, which has no `Refused`, so lowering stopped with an internal error.
+// The positional form already found the module's enum.
+
+import json
+
+enum JsonError {
+    Local
+}
+
+func describe(e: json.JsonError) -> string {
+    return match e {
+        json.JsonError.Refused(path, reason) => "refused {path} {reason}",
+        _ => "other",
+    }
+}
+
+test "the module's variant is built, not the program's enum" {
+    let e = json.JsonError.Refused(path: "a", reason: "b")
+    assert describe(e) == "refused a b"
+    let mine = JsonError.Local
+    assert mine == JsonError.Local
+}

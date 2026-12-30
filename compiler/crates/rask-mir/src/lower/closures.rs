@@ -707,11 +707,12 @@ impl<'a> MirLowerer<'a> {
         let mut addressed_locals = std::collections::HashSet::new();
         for (i, FreeVar { name, outer: outer_id, ty, .. }) in free_vars.iter().enumerate() {
             let cap = &captures[i];
-            let local_id = closure_builder.alloc_local(name.clone(), ty.clone());
+            let access = if points_at_caller[i] { crate::CaptureAccess::Borrowed } else { capture_access };
+            let local_ty = self.capture_local_type(*outer_id, ty, access);
+            let local_id = closure_builder.alloc_local(name.clone(), local_ty);
             if self.meta(name).and_then(|m| m.checked_type.as_ref()).is_some_and(|t| self.ctx.type_defs.holds_local_box(t)) {
                 closure_builder.note_local_box(local_id);
             }
-            let access = if points_at_caller[i] { crate::CaptureAccess::Borrowed } else { capture_access };
             if access.is_addressed() {
                 addressed_locals.insert(local_id);
             }
@@ -1197,16 +1198,14 @@ impl<'a> MirLowerer<'a> {
         let mut body_ensure_flags = std::collections::HashMap::new();
         let mut owned_captures = Vec::new();
         for (i, FreeVar { name, outer: outer_id, ty, .. }) in free_vars.iter().enumerate() {
-            let dst = yb.alloc_local(name.clone(), ty.clone());
+            let out = Some(*outer_id) == ret_value;
+            let local_ty = if out { ty.clone() } else { self.capture_local_type(*outer_id, ty, crate::CaptureAccess::Borrowed) };
+            let dst = yb.alloc_local(name.clone(), local_ty);
             yb.push_stmt(MirStmt::dummy(MirStmtKind::LoadCapture {
                 dst,
                 env_ptr: env_param,
                 offset: captures[i].offset,
-                access: if Some(*outer_id) == ret_value {
-                    crate::CaptureAccess::Out
-                } else {
-                    crate::CaptureAccess::Borrowed
-                },
+                access: if out { crate::CaptureAccess::Out } else { crate::CaptureAccess::Borrowed },
             }));
             if let Some((ensure, _)) = ensure_flags.iter().find(|(_, f)| f == outer_id) {
                 // A cancel writes through the flag's value, so it reads the
@@ -1322,10 +1321,18 @@ impl<'a> MirLowerer<'a> {
                     break;
                 }
             }
+            // Fell off the end of the body: the pass's `ensure`s run, as at
+            // the end of any loop turn (EN7). The stack holds only this
+            // body's, since the enclosing frame's were set aside above.
+            // Without this, `ensure c.close()` on a resource made in the body
+            // never ran and the check reported `c` unconsumed (#2756).
+            if self.builder.current_block_unterminated() {
+                self.emit_scope_cleanup(0);
+            }
             if let Some(h) = hold {
                 self.builder.close_hold(h);
             }
-            // Fell off the end of the body: another item, please (SEQ3).
+            // Another item, please (SEQ3).
             if self.builder.current_block_unterminated() {
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: continue_block,

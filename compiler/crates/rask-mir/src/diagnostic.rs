@@ -730,6 +730,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     }
                     UseAfterMove { name, .. }
                     | UseAfterMaybeMove { name, .. } => format!("uses `{}` after giving it away", name),
+                    LinearBoxed { interface, .. } => format!("boxes it as `any {}`", interface),
                     _ => "does something to it a linear value can't take".to_string(),
                 };
                 let inner_message =
@@ -746,10 +747,15 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_code("E0904")
                 .with_primary(self.span, format!("this call makes it {}{}", type_args, via))
                 .with_secondary(*inner_span, format!("here, in `{}`: {}", func, inner_message))
-                .with_fix(format!(
-                    "consume it in `{}` on every path (pass it to a `take` parameter, call its consuming method, or return it), or don't pass a linear value here",
-                    func
-                ))
+                .with_fix(match inner.as_ref() {
+                    LinearBoxed { interface, .. } => format!(
+                        "keep the type in `{func}`: return or store the type parameter rather than an `any {interface}`, \
+                         or don't pass a linear value here"
+                    ),
+                    _ => format!(
+                        "consume it in `{func}` on every path (pass it to a `take` parameter, call its consuming method, or return it), or don't pass a linear value here"
+                    ),
+                })
                 .with_why("a generic body is checked again for each type it's called with, and a linear value must be consumed exactly once. Fine for an ordinary `T`, this body isn't for that one [mem.linear/L1, L2, type.generics/G6]")
             }
 
@@ -1285,6 +1291,18 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                          happens here, where the type is still known [type.interfaces/TR17]",
                     )
             }
+            LinearBoxed { interface, ty } => Diagnostic::error(format!("a `{ty}` can't become an `any {interface}`"))
+                .with_code("E1020")
+                .with_primary(self.span, format!("a `{ty}` has to be consumed, and an `any` drops what it holds"))
+                .with_fix(format!(
+                    "take a type parameter instead (`<T: {interface}>`): it keeps the `{ty}` one the \
+                     caller has to consume"
+                ))
+                .with_why(
+                    "an `any` releases what it holds when it goes out of scope, without calling \
+                     anything on it. So whatever closes the value would never run, and nothing \
+                     would say so [type.interfaces/TR19]",
+                ),
             ParallelArgsConflict { what, other_span } => {
                 let d = Diagnostic::error("these arguments may run at the same time, and they race".to_string())
                     .with_code("E0964")

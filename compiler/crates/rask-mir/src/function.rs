@@ -391,14 +391,23 @@ pub struct TaskBoundVar {
     pub marked: Option<String>,
 }
 
-/// A task-bound value converted to a plain `any I`, which may cross tasks
-/// (type.interfaces/TR17).
+/// A conversion to `any I` the value's type rules out, found where the
+/// concrete type is known: in a generic body, once per instance.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TaskBoundBox {
+pub struct RefusedBox {
     pub at: rask_ast::Span,
     /// The interface, as the program names it.
     pub interface: String,
-    pub var: TaskBoundVar,
+    pub why: BoxRefused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum BoxRefused {
+    /// It can't cross tasks, and a plain `any I` may (type.interfaces/TR17).
+    TaskBound(TaskBoundVar),
+    /// It has to be consumed, and the box's release would drop it
+    /// unconsumed (type.interfaces/TR19). The type as written.
+    Linear(String),
 }
 
 /// A task spawned with copies of its captures: its block outlives the
@@ -651,8 +660,8 @@ pub struct MirFunction {
     /// conc.sync/SH7). MIR types erase what a `Vec` holds, so lowering
     /// asks the checker's type.
     pub task_bound: std::collections::BTreeMap<LocalId, TaskBoundVar>,
-    /// Task-bound values converted to an `any I` that may cross tasks.
-    pub task_bound_boxes: Vec<TaskBoundBox>,
+    /// Conversions to `any I` the value's type rules out.
+    pub refused_boxes: Vec<RefusedBox>,
     /// The name the program declared: `close` for `Conn_close`. None for
     /// a function lowering made itself. Messages name a callee by it.
     pub source_name: Option<String>,

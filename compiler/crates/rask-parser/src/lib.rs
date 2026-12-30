@@ -825,6 +825,42 @@ mod tests {
     }
 
     #[test]
+    fn comparison_is_not_read_as_generic_call() {
+        // `name < ... > (` looked like a generic call to the lookahead, which
+        // accepted any token between the angle brackets.
+        for src in [
+            "let c = p.f < (1 >> (2))",
+            "let c = lo < hi && v > (lo + hi) / 2",
+            "let c = a < (b + c) && d > (e)",
+            "let c = i < n && xs[i] > (0)",
+            "let c = a < b || c > (d)",
+        ] {
+            let stmts = parse_body(src);
+            match &stmts[0].kind {
+                StmtKind::Let { init, .. } => assert!(
+                    matches!(init.kind, ExprKind::Binary { op: BinOp::Lt | BinOp::And | BinOp::Or, .. }),
+                    "{src}: {:?}", init.kind
+                ),
+                _ => panic!("expected let: {src}"),
+            }
+        }
+        // `a < b >> (1)` is `a < (b >> 1)`, not `a<b>(1)` with a stray `>`.
+        let stmts = parse_body("let c = a < b >> (1)");
+        match &stmts[0].kind {
+            StmtKind::Let { init, .. } => match &init.kind {
+                ExprKind::Binary { op: BinOp::Lt, right, .. } => {
+                    assert!(matches!(right.kind, ExprKind::Binary { op: BinOp::Shr, .. }))
+                }
+                other => panic!("expected comparison, got {other:?}"),
+            },
+            _ => panic!("expected let"),
+        }
+        parse_body("let v = Vec<(Vec<i64>, i64)>.new()");
+        parse_body("let m = Map<(i64, [i64; 2]), Vec<Vec<i64>>>.new()");
+        parse_body("let f = apply<func(i64) -> i64?, i64 or string>(g)");
+    }
+
+    #[test]
     fn plain_comparison_lt() {
         let stmts = parse_body("a < b");
         assert_eq!(stmts.len(), 1);

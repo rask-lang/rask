@@ -29,7 +29,7 @@ pub fn set_color(on: bool) {
 // ============================================================================
 
 /// A compiler diagnostic with rich context for display.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Diagnostic {
     pub severity: Severity,
     pub code: Option<ErrorCode>,
@@ -120,7 +120,7 @@ pub fn mark_stage(diags: &mut [Diagnostic], stage: Stage) {
 }
 
 /// A labeled source span within a diagnostic.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Label {
     pub span: Span,
     pub style: LabelStyle,
@@ -146,19 +146,19 @@ pub enum Severity {
 }
 
 /// An error code like E0308.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct ErrorCode(pub String);
 
 /// Actionable help attached to a diagnostic.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Help {
     pub message: String,
     pub suggestion: Option<CodeSuggestion>,
 }
 
 /// A concrete code change suggestion.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CodeSuggestion {
     pub span: Span,
     pub replacement: String,
