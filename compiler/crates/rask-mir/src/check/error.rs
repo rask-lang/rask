@@ -145,6 +145,9 @@ pub enum OwnershipErrorKind {
         /// Why `root` can't lose the field, when it is a value a part
         /// could otherwise move out of.
         kept: Option<KeptWhole>,
+        /// The view reads a `Heap` whose payload has to be consumed: the
+        /// payload's type. Neither a copy nor a move-out is a way out.
+        owed: Option<String>,
     },
 
     /// mem.borrowing/S3: a borrowed parameter, or a view into one, returned.
@@ -1033,6 +1036,9 @@ pub enum KeptWhole {
     Resource { ty: String },
     /// What a `Heap` holds.
     Heap,
+    /// What a `Heap` holds, a value that has to be consumed: `ty` names it.
+    /// Nothing takes it back out of the box (mem.heap), so it can't be used up.
+    HeapResource { ty: String },
     /// Anything else this frame doesn't own outright.
     Other,
 }
