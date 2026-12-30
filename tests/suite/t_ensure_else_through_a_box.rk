@@ -93,3 +93,13 @@ test "a cleanup that ends in an assignment reaches the handler" {
     assigns_in_cleanup()
     assert SEEN.load() == 103
 }
+
+func calls_in_cleanup() {
+    ensure fails(104) else |e| { SEEN.store(e.code) }
+}
+
+test "a failing direct call reaches the handler" {
+    SEEN.store(0)
+    calls_in_cleanup()
+    assert SEEN.load() == 104
+}

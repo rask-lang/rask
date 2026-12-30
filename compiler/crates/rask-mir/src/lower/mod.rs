@@ -9041,21 +9041,6 @@ mod tests {
     }
 
     #[test]
-    fn lower_ensure_with_handler() {
-        let decl = make_fn("f", vec![], None, vec![
-            ensure_stmt(
-                vec![expr_stmt(call_expr("work", vec![]))],
-                Some(("err", vec![expr_stmt(call_expr("cleanup", vec![ident_expr("err")]))])),
-            ),
-            return_stmt(None),
-        ]);
-        let f = lower_one(&decl);
-        assert!(find_ensure_push(&f));
-        assert!(find_cleanup_return(&f));
-        assert!(f.locals.iter().any(|l| l.name.as_deref() == Some("err")));
-    }
-
-    #[test]
     fn lower_unwrap_panics_on_err() {
         let decl = make_fn("f", vec![("x", "i32")], Some("i32"), vec![
             return_stmt(Some(Expr {
