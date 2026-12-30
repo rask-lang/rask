@@ -777,6 +777,14 @@ impl TypeChecker {
         if let Some(link) = self.resolved.link_symbols.get(&original_id).cloned() {
             self.resolved.link_symbols.insert(decl.id, link);
         }
+        // GC9: a method inferred to take its receiver takes it in every copy.
+        // check_fn and lowering look the mode up by the function's id, and
+        // the copy's is new (#2950).
+        if let (DeclKind::Fn(copy), DeclKind::Fn(original)) = (&decl.kind, &self.gradual.fns[&of].kind) {
+            if self.take_self_fns.contains(&original.id) {
+                self.take_self_fns.insert(copy.id);
+            }
+        }
 
         // GC23: a copy made at a caller's `T` is generic over that `T`, with
         // the caller's bounds. Its body is checked like the generic's own,

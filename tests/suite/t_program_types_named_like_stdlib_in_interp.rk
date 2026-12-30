@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Program types named like stdlib ones (`Duration`, `Args`) stay the
+// program's own in the interpreter's tables (#2631). The playground's
+// interpreter looked them up by written name and found the stdlib's:
+// `let d: Duration = 5` said "no method from_literal on type Duration", and
+// `json.decode<Args>` panicked.
+import json
+
+struct Duration {
+    raw: i64
+}
+
+Duration implements FromLiteral<i64> {
+    comptime func from_literal(value: i64) -> Duration {
+        return Duration(raw: value * 10)
+    }
+}
+
+struct Args {
+    a: i64
+}
+
+test "a literal builds the program's type through its own from_literal" {
+    let d: Duration = 5
+    assert d.raw == 50
+}
+
+test "json.decode builds the program's type" {
+    let a = json.decode<Args>("\{\"a\":5\}") catch e => {
+        assert false
+        return
+    }
+    assert a.a == 5
+}

@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A refused hand-on of a borrowed part is one error (#2542). `x` was handed
+// on, wrongly, so it isn't also "never dropped" or "no cleanup committed":
+// those would ask for the very drop that was just refused.
+import memory.Heap
+
+struct Item {
+    tag: string
+    n: i64
+}
+
+func give(o: Heap<Item>?) {
+    let x = o!
+    // ERROR: `x` is part of `o`, which the caller lent [E0899]
+    drop(x)
+}
+
+func in_closure(o: Heap<Item>?) {
+    let c = || {
+        let x = o!
+        // ERROR: `o` is the caller's, lent to the closure [E0835]
+        drop(x)
+    }
+    c()
+}
+
+func main() {
+    let c: [Heap<Item>; 2] = [Heap(Item(tag: "one", n: 1)), Heap(Item(tag: "two", n: 2))]
+    give(c[0])
+    in_closure(c[1])
+}

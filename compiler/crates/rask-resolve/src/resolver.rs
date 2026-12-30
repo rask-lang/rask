@@ -8,7 +8,7 @@ use rask_ast::stmt::{ForBinding, Stmt, StmtKind};
 use rask_ast::expr::{BinOp, Expr, ExprKind, Pattern, PatternKind, UnaryOp};
 use rask_ast::{NodeId, Span};
 
-use crate::error::{ImportOffer, ResolveError, ResolveErrorKind};
+use crate::error::{ImportOffer, ResolveError, ResolveErrorKind, UnsafeTest};
 use crate::scope::{ScopeId, ScopeTree, ScopeKind};
 use crate::symbol::{BuiltinModuleKind, SymbolTable, SymbolId, SymbolKind};
 use crate::package::PackageId;
@@ -73,6 +73,16 @@ enum ImportItem {
     /// A stdlib module, bound whole.
     StdlibModule(String),
 }
+
+/// Why a name that reads as bound isn't visible where it's read.
+#[derive(Debug, Clone, Copy)]
+enum Hidden {
+    /// Bound by the condition of the `if` whose `else` this is.
+    ReadInElse,
+    /// Bound inside an expression-form `unsafe` in the condition.
+    InsideUnsafe { unsafe_span: Span, test: UnsafeTest },
+}
+
 
 /// What an imported name binds to in one package.
 #[derive(Debug, Clone)]
@@ -193,6 +203,10 @@ pub struct Resolver {
     stdlib_private: HashSet<SymbolId>,
     /// Symbols defined during stdlib_mode — imports may override these.
     stdlib_symbols: HashSet<SymbolId>,
+    /// What a program's `import <stdlib module>.<Type>` bound. Such a symbol
+    /// is a struct or enum like the program's own, so its kind can't say whose
+    /// type the name is (`import thread.Thread`).
+    stdlib_imports: HashSet<SymbolId>,
     /// The stdlib's own structs and enums by name, so `io.IoError` names the
     /// stdlib's even when the program declares an `IoError` of its own.
     stdlib_types: HashMap<String, SymbolId>,
@@ -235,10 +249,13 @@ pub struct Resolver {
     /// reaches in the resolver: a warning that says "remove this" must never
     /// be wrong about the build still compiling afterwards.
     used_names: HashSet<(Option<crate::PackageId>, String)>,
-    /// Names each enclosing `if` condition bound, while its `else` branch is
-    /// resolved. Reading one there gets "only bound where the test held"
-    /// rather than "undefined symbol".
-    else_hidden_names: Vec<Vec<String>>,
+    /// Names that read as bound but aren't visible, one frame per enclosing
+    /// branch, innermost last. A frame holds the names an enclosing `if`
+    /// condition bound while its `else` branch is resolved, or the names a
+    /// condition bound inside an expression-form `unsafe` while the branch
+    /// it guards is resolved. Reading one gets an error that says why
+    /// rather than "undefined symbol"; the innermost frame naming it wins.
+    hidden_names: Vec<Vec<(String, Hidden)>>,
 }
 
 impl Resolver {
@@ -286,6 +303,7 @@ impl Resolver {
             stdlib_mode: false,
             stdlib_private: HashSet::new(),
             stdlib_symbols: HashSet::new(),
+            stdlib_imports: HashSet::new(),
             stdlib_types: HashMap::new(),
             stdlib_module_symbols: HashMap::new(),
             module_builtin_types: HashMap::new(),
@@ -298,7 +316,7 @@ impl Resolver {
             program_imports: Vec::new(),
             glob_imports: Vec::new(),
             used_names: HashSet::new(),
-            else_hidden_names: Vec::new(),
+            hidden_names: Vec::new(),
         };
 
         resolver.register_builtins();
@@ -463,6 +481,18 @@ impl Resolver {
             self.stdlib_symbols.insert(sym_id);
         }
 
+    }
+
+    /// `name` is a struct or enum the program declares, not the stdlib's
+    /// type of that name. A program's own `Thread<T>` with a static `spawn`
+    /// was told "`Thread.spawn` takes a block" (#2936). `import thread.Thread`
+    /// binds a struct symbol too, so the stdlib's imports are ruled out by id.
+    fn names_program_type(&self, name: &str) -> bool {
+        self.scopes
+            .lookup(name)
+            .filter(|id| !self.stdlib_symbols.contains(id) && !self.stdlib_imports.contains(id))
+            .and_then(|id| self.symbols.get(id))
+            .is_some_and(|sym| matches!(sym.kind, SymbolKind::Struct { .. } | SymbolKind::Enum { .. }))
     }
 
     /// The name `spawn_with(name, …)` handed its task, for E0915's fix.
@@ -2263,6 +2293,8 @@ impl Resolver {
                         // program — the same leak as #780, one layer down.
                         if self.stdlib_mode {
                             self.stdlib_symbols.insert(sym_id);
+                        } else {
+                            self.stdlib_imports.insert(sym_id);
                         }
                         if let Err(e) = self.scopes.define(binding_name.clone(), sym_id, span) {
                             self.errors.push(e);
@@ -3020,11 +3052,13 @@ impl Resolver {
                 // the loop; each iteration binds them afresh.
                 self.scopes.push(ScopeKind::Block);
                 self.resolve_cond(cond, true);
+                self.hidden_names.push(self.names_bound_inside_unsafe(cond));
                 self.scopes.push(ScopeKind::Loop { label: label.clone() });
                 for s in body {
                     self.resolve_stmt(s);
                 }
                 self.scopes.pop();
+                self.hidden_names.pop();
                 self.scopes.pop();
             }
             StmtKind::WhileLet { label, pattern, expr, body } => {
@@ -3435,11 +3469,15 @@ impl Resolver {
         if self.report_missing_import(name, expr.span) {
             return;
         }
-        if self.else_hidden_names.iter().any(|names| names.iter().any(|n| n == name)) {
-            self.errors.push(ResolveError {
-                kind: ResolveErrorKind::ReadInElse { name: name.to_string() },
-                span: expr.span,
-            });
+        let hidden = self.hidden_names.iter().rev().flatten().find(|(n, _)| n == name);
+        if let Some((_, why)) = hidden {
+            let kind = match *why {
+                Hidden::ReadInElse => ResolveErrorKind::ReadInElse { name: name.to_string() },
+                Hidden::InsideUnsafe { unsafe_span, test } => {
+                    ResolveErrorKind::BoundInsideUnsafe { name: name.to_string(), unsafe_span, test }
+                }
+            };
+            self.errors.push(ResolveError { kind, span: expr.span });
             return;
         }
         let similar = rask_diagnostics::suggestions::closest(name, self.scopes.visible_names());
@@ -3499,7 +3537,8 @@ impl Resolver {
             }
             ExprKind::MethodCall { object, method, args, .. }
                 if (method == "spawn" || method == "spawn_with")
-                    && matches!(&object.kind, ExprKind::Ident(n) if n == "Thread" || n == "ThreadPool") =>
+                    && matches!(&object.kind, ExprKind::Ident(n)
+                        if (n == "Thread" || n == "ThreadPool") && !self.names_program_type(n)) =>
             {
                 let receiver = object.name().map(str::to_string);
                 self.errors.push(ResolveError {
@@ -3652,12 +3691,20 @@ impl Resolver {
                 // else runs when a test failed, so they have no value there.
                 self.scopes.push(ScopeKind::Block);
                 self.resolve_cond(cond, true);
+                self.hidden_names.push(self.names_bound_inside_unsafe(cond));
                 self.resolve_expr(then_branch);
+                self.hidden_names.pop();
                 self.scopes.pop();
                 if let Some(else_br) = else_branch {
-                    self.else_hidden_names.push(self.cond_binding_names(cond));
+                    // Names bound inside an `unsafe` aren't visible in the
+                    // then-branch either, but in the else the plain reason
+                    // is the one that holds: the test failed.
+                    let mut hidden: Vec<(String, Hidden)> =
+                        self.cond_binding_names(cond).into_iter().map(|n| (n, Hidden::ReadInElse)).collect();
+                    hidden.extend(self.names_bound_inside_unsafe(cond).into_iter().map(|(n, _)| (n, Hidden::ReadInElse)));
+                    self.hidden_names.push(hidden);
                     self.resolve_expr(else_br);
-                    self.else_hidden_names.pop();
+                    self.hidden_names.pop();
                 }
             }
             ExprKind::IfLet { expr, pattern, then_branch, else_branch, else_binding } => {
@@ -3670,8 +3717,9 @@ impl Resolver {
                     let hidden = rask_ast::stmt::pattern_binding_names(pattern)
                         .into_iter()
                         .filter(|n| !self.pattern_name_is_not_a_binding(n))
+                        .map(|n| (n, Hidden::ReadInElse))
                         .collect();
-                    self.else_hidden_names.push(hidden);
+                    self.hidden_names.push(hidden);
                     // ER22: `else as e` scopes its binding to the else branch.
                     self.scopes.push(ScopeKind::Block);
                     if let Some(name) = else_binding {
@@ -3679,7 +3727,7 @@ impl Resolver {
                     }
                     self.resolve_expr(else_br);
                     self.scopes.pop();
-                    self.else_hidden_names.pop();
+                    self.hidden_names.pop();
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
@@ -3687,10 +3735,14 @@ impl Resolver {
                 for arm in arms {
                     self.scopes.push(ScopeKind::Block);
                     self.resolve_pattern(&arm.pattern, false);
+                    let mut hidden = Vec::new();
                     if let Some(guard) = &arm.guard {
                         self.resolve_cond(guard, true);
+                        hidden = self.names_bound_inside_unsafe(guard);
                     }
+                    self.hidden_names.push(hidden);
                     self.resolve_expr(&arm.body);
+                    self.hidden_names.pop();
                     self.scopes.pop();
                 }
             }
@@ -4029,6 +4081,53 @@ impl Resolver {
                 .collect(),
             ExprKind::IsPresent { binding: Some(name), .. } => vec![name.clone()],
             _ => Vec::new(),
+        }
+    }
+
+    /// The names bound by tests that `cond`'s `&&` chain wraps whole in
+    /// `unsafe`, each with that `unsafe`'s span. `unsafe e` means
+    /// `unsafe { e }` (mem.unsafe, expression form), so in
+    /// `if unsafe p.q? as q` the `unsafe` takes the whole `p.q? as q` and
+    /// `q` ends with it. The `unsafe` takes the rest of the chain too, so
+    /// `unsafe a? as x && unsafe b? as y` nests the second inside the first.
+    fn names_bound_inside_unsafe(&self, cond: &Expr) -> Vec<(String, Hidden)> {
+        match &cond.kind {
+            ExprKind::Binary { op: BinOp::And, left, right } => {
+                let mut names = self.names_bound_inside_unsafe(left);
+                names.extend(self.names_bound_inside_unsafe(right));
+                names
+            }
+            ExprKind::Unsafe { body } => {
+                let mut names = Vec::new();
+                for s in body {
+                    let rask_ast::stmt::StmtKind::Expr(e) = &s.kind else { continue };
+                    self.collect_tests(e, cond.span, &mut names);
+                    names.extend(self.names_bound_inside_unsafe(e));
+                }
+                names
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The bindings of the tests along `cond`'s `&&` chain, each marked as
+    /// swallowed by the `unsafe` at `unsafe_span`.
+    fn collect_tests(&self, cond: &Expr, unsafe_span: Span, out: &mut Vec<(String, Hidden)>) {
+        match &cond.kind {
+            ExprKind::Binary { op: BinOp::And, left, right } => {
+                self.collect_tests(left, unsafe_span, out);
+                self.collect_tests(right, unsafe_span, out);
+            }
+            ExprKind::IsPattern { .. } => out.extend(
+                self.cond_binding_names(cond)
+                    .into_iter()
+                    .map(|n| (n, Hidden::InsideUnsafe { unsafe_span, test: UnsafeTest::Pattern })),
+            ),
+            ExprKind::IsPresent { binding: Some(name), .. } => out.push((
+                name.clone(),
+                Hidden::InsideUnsafe { unsafe_span, test: UnsafeTest::Present },
+            )),
+            _ => {}
         }
     }
 

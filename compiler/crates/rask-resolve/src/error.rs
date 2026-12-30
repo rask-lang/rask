@@ -235,6 +235,13 @@ pub enum ResolveErrorKind {
     #[error("`{name}` is only bound where the test held")]
     ReadInElse { name: String },
 
+    /// A branch reads a name its condition bound inside an expression-form
+    /// `unsafe`: `if unsafe p.q? as q { use(q) }`. `unsafe e` means
+    /// `unsafe { e }`, so the `unsafe` takes the whole test and the name ends
+    /// with it.
+    #[error("`{name}` is bound inside the `unsafe`, so it ends there")]
+    BoundInsideUnsafe { name: String, unsafe_span: Span, test: UnsafeTest },
+
     /// Two tests (or two benchmarks) in one file with one name. The name is
     /// how a test is picked: `-f`, the runner's report, sim's replay line.
     #[error("two {kind}s named \"{name}\"")]
@@ -328,4 +335,14 @@ pub enum ResolveErrorKind {
         member: String,
         skipped: Option<String>,
     },
+}
+
+/// The kind of test whose binding an expression-form `unsafe` swallowed,
+/// which decides the fix: `(unsafe …)? as x` or `(unsafe …) is P(x)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsafeTest {
+    /// `e? as x`
+    Present,
+    /// `e is P(x)`
+    Pattern,
 }
