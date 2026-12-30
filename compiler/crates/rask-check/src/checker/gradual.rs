@@ -210,10 +210,14 @@ fn place_copies(decls: &mut Vec<Decl>, replaced: &HashSet<NodeId>, copies: Vec<D
 
 /// Whether a function or method is checked per call: a parameter other
 /// than `self` has no written type, and nothing else fixes its signature.
-fn checked_per_call(f: &FnDecl) -> bool {
+/// `block_params` are the type parameters of a method's block: a `T` of
+/// `extend Box<T>` is fixed by the receiver, which is part of a copy's key,
+/// so `func show(self, v: T, x)` is checked per call like `func show(self, x)`.
+/// It was checked once, and every call ran the first call's body (#2970).
+fn checked_per_call(f: &FnDecl, block_params: &[String]) -> bool {
     let untyped = f.params.iter().any(|p| p.name != "self" && p.ty.is_none());
-    let generic =
-        !f.type_params.is_empty() || !rask_ast::type_params::signature_type_param_names(f).is_empty();
+    let generic = !f.type_params.is_empty()
+        || rask_ast::type_params::signature_type_param_names(f).iter().any(|n| !block_params.contains(n));
     untyped && !generic && !f.is_pub && !f.is_comptime && f.abi.is_none() && !f.body_lives_elsewhere()
 }
 
@@ -225,7 +229,7 @@ impl TypeChecker {
                 self.collect_gradual_methods(decl);
                 continue;
             };
-            if !checked_per_call(f) || f.params.iter().any(|p| p.name == "self") {
+            if !checked_per_call(f, &[]) || f.params.iter().any(|p| p.name == "self") {
                 continue;
             }
             let Some(&sym) = self.resolved.decl_symbols.get(&decl.id) else { continue };
@@ -267,7 +271,7 @@ impl TypeChecker {
         let Some(self_ty) = self_ty else { return };
         let typed = std::mem::take(&mut self.gradual.typed_by_conformance);
         let per_call: Vec<&FnDecl> =
-            methods.iter().filter(|m| checked_per_call(m) && !typed.contains(&m.id)).collect();
+            methods.iter().filter(|m| checked_per_call(m, &type_params) && !typed.contains(&m.id)).collect();
         self.gradual.typed_by_conformance = typed;
         for m in per_call {
             if !self.inferred_fn_types.contains_key(&m.id) {

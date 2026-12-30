@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Untyped parameters on methods of a generic struct. Each call gets its own
+// copy of the method, checked at the receiver's type arguments. A method
+// that also wrote the block's `T` in its signature was taken for a generic
+// function, checked once, so the first call's type for `x` stuck to every
+// later call (#2970); and inside a copy, `T` stayed a parameter of its own
+// rather than the receiver's argument, so `-> T` and `v: T` didn't meet the
+// concrete type (#2778).
+
+struct Box2<T> {
+    items: Vec<T>
+}
+
+extend Box2<T> {
+    func show(self, v: T, x) -> string {
+        return "{v}:{x}"
+    }
+
+    func add(mutate self, v: T, x) {
+        self.items.push(v)
+        self.items.push(x)
+    }
+
+    func put(mutate self, x) {
+        self.items.push(x)
+    }
+
+    func first_or(self, d) -> T {
+        if self.items.len() > 0 {
+            return self.items[0]
+        }
+        return d
+    }
+
+    func swap_in(mutate self, i, take x) -> T {
+        return self.items.replace(i, x)
+    }
+}
+
+test "a method writing T gets a copy per call" {
+    let s: Box2<string> = Box2(items: Vec.new())
+    assert s.show("one", 1) == "one:1"
+    assert s.show("two", "x") == "two:x"
+    assert s.show("three", true) == "three:true"
+}
+
+test "an untyped parameter meets the receiver's T" {
+    mut s: Box2<i64> = Box2(items: Vec.new())
+    s.add(1, 2)
+    s.put(3)
+    assert s.items.len() == 3
+    assert s.first_or(9) == 1
+    assert s.swap_in(0, 5) == 1
+    assert s.items[0] == 5
+
+    let t: Box2<string> = Box2(items: Vec.new())
+    assert t.first_or("none") == "none"
+}
