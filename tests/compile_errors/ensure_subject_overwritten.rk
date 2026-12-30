@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: writing a new value over a resource variable whose `ensure`
+// still holds the old one.
+//
+// Spec: mem.linear (L1), ctrl.ensure
+//
+// `ensure c.close()` closes whatever `c` holds at scope exit, once. Writing
+// `c = Conn(2)` before then throws the first `Conn` away unclosed. The
+// variable is reached by address from the `ensure`, so the write happens
+// in place and the check used to treat it as a fresh `let` (#2560's review).
+//
+// One marker per rejection, on the line the compiler points at.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+func plain(n: i64) -> i64 {
+    mut c = Conn(id: n)
+    ensure c.close()
+    // ERROR: `c` still holds a value that has to be consumed [E0948]
+    c = Conn(id: n + 1)
+    return 0
+}
+
+func unwrapped_none(n: i64) -> i64 {
+    mut o: Conn? = Conn(id: n)
+    ensure {
+        if o? as h {
+            h.close()
+        }
+    }
+    // ERROR: `o` still holds a value that has to be consumed [E0948]
+    o = none
+    return 0
+}
+
+func unwrapped_other(n: i64) -> i64 {
+    mut o: Conn? = Conn(id: n)
+    ensure {
+        if o? as h {
+            h.close()
+        }
+    }
+    // ERROR: `o` still holds a value that has to be consumed [E0948]
+    o = Conn(id: n + 1)
+    return 0
+}
+
+func main() {
+    println("{plain(1)}")
+    println("{unwrapped_none(1)}")
+    println("{unwrapped_other(1)}")
+}

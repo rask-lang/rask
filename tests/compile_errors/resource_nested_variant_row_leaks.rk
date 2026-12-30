@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a nested variant row that leaves a resource unpaid
+// Rejects: a row that never closes its `a`, and a row whose `In.X` drops the
+// `Conn` it carries
+//
+// Rows like `Ev.P(a, In.X(c))` bind their names only after every tag has
+// matched, so the checker follows each row on its own (#2397). Each row still
+// has to pay for everything it takes out.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+enum In {
+    X(Conn)
+    Y
+}
+
+enum Ev {
+    P(Conn, In)
+    Q
+}
+
+struct Station {
+    e: Ev
+}
+
+func forgets_a(take st: Station) -> i64 {
+    match st.e {
+        Ev.P(a, In.X(c)) => { return a.close() + c.close() }
+        // ERROR: `a` is never consumed [E0805]
+        Ev.P(a, In.Y) => { return 0 }
+        Ev.Q => { return 0 }
+    }
+}
+
+func drops_payload(take st: Station) -> i64 {
+    match st.e {
+        // ERROR: `In.X` drops the Conn it carries, so `st.e` is left owed [E0805, E0816]
+        Ev.P(a, In.X) => { return a.close() }
+        Ev.P(a, In.Y) => { return a.close() }
+        Ev.Q => { return 0 }
+    }
+}
+
+func pays(take st: Station) -> i64 {
+    match st.e {
+        Ev.P(a, In.X(c)) => { return a.close() + c.close() }
+        Ev.P(a, In.Y) => { return a.close() }
+        Ev.Q => { return 0 }
+    }
+}
+
+func main() {
+    println("{forgets_a(Station(e: Ev.Q)) + drops_payload(Station(e: Ev.Q)) + pays(Station(e: Ev.Q))}")
+}

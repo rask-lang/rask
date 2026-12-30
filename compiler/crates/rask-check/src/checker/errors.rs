@@ -503,11 +503,15 @@ pub enum TypeError {
     },
     #[error("generic argument error: {0}")]
     GenericError(String, Span),
-    #[error("cannot mutate `{var}` while borrowed")]
+    #[error("closure touches `{var}` while `{method}` holds it")]
     AliasingViolation {
         var: String,
         borrow_span: Span,
         access_span: Span,
+        /// The closure changes `var`; otherwise it reads it while the call changes it.
+        access_changes: bool,
+        /// The method holding `var` while the closure runs.
+        method: String,
     },
     #[error("cannot mutate parameter `{name}`")]
     MutateReadOnlyParam {
@@ -730,6 +734,14 @@ pub enum TypeError {
     #[error("`staged()` has nothing to protect under `Local`")]
     StagedOnLocal {
         name: String,
+        span: Span,
+    },
+
+    /// conc.sync/ST1: `staged()` on a payload that can't be cloned.
+    #[error("`staged()` needs a payload it can copy")]
+    StagedNotCloneable {
+        name: String,
+        payload: String,
         span: Span,
     },
 
@@ -2870,6 +2882,7 @@ impl TypeError {
             | WithGuardEscapes { .. }
             | BareSharedWith { .. }
             | StagedOnLocal { .. }
+            | StagedNotCloneable { .. }
             | StagedOutsideWith { .. }
             | TornLockUpdate { .. }
             | UnreachableCode { .. }

@@ -22,7 +22,10 @@ test "get copies the whole value out" {
 test "a chained read takes one field" {
     let c = Shared.new(Config(timeout: 30, retries: 3))
     assert c.read().timeout == 30
-    assert c.read().timeout + c.read().retries == 33
+    // One lock per statement (conc.sync/DL4): two reads in one `assert`
+    // passed only because the check skipped `assert` (#2940).
+    let timeout = c.read().timeout
+    assert timeout + c.read().retries == 33
 }
 
 test "a chained write sets one field" {

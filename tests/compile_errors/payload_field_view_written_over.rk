@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A field read through an unwrapped or defaulted optional field is still
+// where it sits: `h.o!.tags` is `h`'s storage, and `(o.inner ?? mk()).o!.tags`
+// is `o`'s on the path where `o.inner` is there (#2692). Writing over the
+// optional, or giving its owner away, frees what the view reads. Natively
+// each of these read a freed vector or string.
+
+struct Circle {
+    r: f64
+    tags: Vec<string>
+}
+
+struct Holder {
+    name: string
+    o: Circle?
+}
+
+struct Outer {
+    inner: Holder?
+}
+
+func mkh() -> Holder {
+    return Holder(name: "h", o: Circle(r: 1.0, tags: ["a"]))
+}
+
+func eat(take o: Outer) {
+    println("{o.inner?.name ?? "none"}")
+}
+
+func forced() -> usize {
+    mut h = mkh()
+    let t = h.o!.tags
+    // ERROR: writing over `h.o` frees the tags `t` views [E0958]
+    h.o = none
+    return t.len()
+}
+
+func forced_twice() -> usize {
+    mut o = Outer(inner: mkh())
+    let t = o.inner!.o!.tags
+    // ERROR: writing over `o.inner` frees the tags `t` views [E0958]
+    o.inner = none
+    return t.len()
+}
+
+func coalesced() -> usize {
+    mut o = Outer(inner: mkh())
+    let t = (o.inner ?? mkh()).o!.tags
+    // ERROR: writing over `o.inner` frees the tags `t` may view [E0958]
+    o.inner = none
+    return t.len()
+}
+
+func coalesced_optional() -> usize {
+    mut o = Outer(inner: mkh())
+    let t = (o.inner ?? mkh()).o?.tags
+    // ERROR: writing over `o.inner` frees the tags `t` may view [E0958]
+    o.inner = none
+    return t!.len()
+}
+
+func coalesced_whole() -> string {
+    mut o = Outer(inner: mkh())
+    let h = o.inner ?? mkh()
+    // ERROR: writing over `o.inner` frees the holder `h` may view [E0958]
+    o.inner = none
+    return h.name
+}
+
+func coalesced_given_away() -> usize {
+    let o = Outer(inner: mkh())
+    let t = (o.inner ?? mkh()).o!.tags
+    // ERROR: giving `o` away frees the tags `t` may view [E0958]
+    eat(o)
+    return t.len()
+}
+
+// Fine: the view's last use comes before the write.
+func view_ended() -> usize {
+    mut o = Outer(inner: mkh())
+    let t = (o.inner ?? mkh()).o!.tags
+    let n = t.len()
+    o.inner = none
+    return n
+}
+
+func main() {
+    println("{view_ended()}")
+}

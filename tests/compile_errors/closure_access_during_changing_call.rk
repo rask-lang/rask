@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that a changing method runs while it still holds its receiver
+// can't touch that receiver. The error names what the closure does: a read
+// used to be reported as "cannot mutate" with the labels swapped (#2746).
+
+func reads() -> usize {
+    mut v: Vec<usize> = Vec.from([1, 2])
+    // ERROR: cannot read `v` while `remove_where` changes it [E0320]
+    return v.remove_where(|x| x == v.len())
+}
+
+func changes() -> usize {
+    mut v: Vec<usize> = Vec.from([1, 2])
+    return v.remove_where(|x| {
+        // ERROR: cannot change `v` while `remove_where` holds it [E0320]
+        v.push(2)
+        return x == 1
+    })
+}
+
+func main() {
+    println(reads() + changes())
+}

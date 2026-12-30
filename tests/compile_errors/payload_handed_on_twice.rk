@@ -52,6 +52,50 @@ func heap_payload_twice() {
     eat_item(o!)
 }
 
+// A field of `o ?? p!` is that field of `o` or of `p`, so handing it on
+// moves it out of whichever was read (#2691).
+struct Circle {
+    r: f64
+    tags: Vec<string>
+}
+
+func take_tags(take v: Vec<string>) -> usize {
+    return v.len()
+}
+
+func coalesced_field(take o: Circle?, take p: Circle?) -> usize {
+    let n = take_tags((o ?? p!).tags)
+    // ERROR: the field may have gone to `take_tags` [E0959]
+    return n + o!.tags.len()
+}
+
+// `if c? as j` binds the payload out of `c`: closing `j` consumes it, so
+// a second `if c? as k` would close the same `Conn` again (#2395).
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+func get() -> Conn? {
+    return Conn(id: 3)
+}
+
+func bound_then_bound_again() {
+    let c = get()
+    let r = if c? as j { j.close() } else { none }
+    println("{r ?? -1}")
+    // ERROR: the `Conn` may have been closed through `j` [E0959]
+    if c? as k {
+        k.close()
+    }
+}
+
 func coalesced_from_mutate(mutate o: Bag?) {
     // ERROR: the caller gets `o` back empty [E0899]
     eat(o ?? Bag(items: []))
@@ -68,6 +112,7 @@ func main() {
     through_if()
     fallback_forced()
     heap_payload_twice()
+    bound_then_bound_again()
     mut o: Bag? = Bag(items: [5])
     coalesced_from_mutate(mutate o)
     forced_from_mutate(mutate o)
