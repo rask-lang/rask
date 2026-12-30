@@ -4197,6 +4197,20 @@ fn check_output_with(source: &str, flags: &[&str]) -> String {
     format!("{}{}", stdout, stderr)
 }
 
+// A mistake elsewhere in the program used to stop the branch a `comptime
+// func` call drops from being dropped, so its errors were reported on top
+// of the real one (#2766). Now only the real one is.
+#[test]
+fn comptime_call_drops_branch_despite_other_error() {
+    let out = check_output(
+        "comptime func small() -> bool {\n    return true\n}\n\n\
+         func other() -> i64 {\n    return \"oops\"\n}\n\n\
+         func main() {\n    comptime if small() {\n        println(\"small\")\n    } else {\n        let s: string = 1\n    }\n}\n",
+    );
+    assert!(out.contains("Check FAILED: 1 error"), "{out}");
+    assert!(out.contains(":6:5"), "the error is the one in `other`: {out}");
+}
+
 // E1015 names where an instance was made (#2567). A function value makes
 // one with no call: the label goes on the name, not on whatever call came
 // before it. A call inside a generic body that renders the same type
