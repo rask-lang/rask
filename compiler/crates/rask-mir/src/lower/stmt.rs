@@ -1876,6 +1876,7 @@ impl<'a> MirLowerer<'a> {
                     exit_block,
                     result_local: None,
                     ensure_depth,
+                    scope_depth: self.builder.scope_depth(),
                 });
                 for s in body {
                     self.lower_stmt(s)?;
@@ -3593,6 +3594,7 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
 
         self.lower_body_scoped(body)?;
@@ -3910,6 +3912,7 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
 
         // A fixed array can't be resized, so a plain walk over a copy of one
@@ -4042,6 +4045,7 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
         if mutate {
             // Held like a vector walked with `for mutate`: the binding is lent
@@ -4291,6 +4295,7 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
 
         self.lower_body_scoped(body)?;
@@ -4553,6 +4558,7 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
         self.lower_body_scoped(body)?;
         self.close_loop_body(ensure_depth, inc_block);
@@ -4638,6 +4644,7 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
         self.lower_body_scoped(body)?;
         self.close_loop_body(ensure_depth, inc_block);
@@ -4776,6 +4783,7 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
         self.lower_body_scoped(body)?;
         self.close_loop_body(ensure_depth, inc_block);
@@ -4815,6 +4823,7 @@ impl<'a> MirLowerer<'a> {
             // treats it as a dropped statement value.
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
 
         self.lower_body_scoped(body)?;
@@ -4845,6 +4854,7 @@ impl<'a> MirLowerer<'a> {
         let exit_block = ctx.exit_block;
         let result_local = ctx.result_local;
         let ensure_depth = ctx.ensure_depth;
+        let scope_depth = ctx.scope_depth;
 
         if let Some(val_expr) = value {
             let (val_op, _) = self.lower_expr(val_expr)?;
@@ -4865,6 +4875,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.emit_scope_cleanup(ensure_depth);
+        self.builder.leave_scopes_above(scope_depth);
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
             target: exit_block,
         }));
@@ -4884,8 +4895,10 @@ impl<'a> MirLowerer<'a> {
         let ctx = self.find_loop(label)?;
         let continue_block = ctx.continue_block;
         let ensure_depth = ctx.ensure_depth;
+        let scope_depth = ctx.scope_depth;
 
         self.emit_scope_cleanup(ensure_depth);
+        self.builder.leave_scopes_above(scope_depth);
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
             target: continue_block,
         }));
@@ -4995,6 +5008,7 @@ impl<'a> MirLowerer<'a> {
             exit_block: setup.exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
 
         // A fixed array is held too: its items are read where they sit, so

@@ -3151,6 +3151,7 @@ impl<'a> MirLowerer<'a> {
                 exit_block,
                 result_local: Some(result_local),
                 ensure_depth,
+                scope_depth: self.builder.scope_depth(),
             });
 
             for stmt in body {

@@ -331,6 +331,10 @@ struct LoopContext {
     /// ensure_stack depth when loop started — loop-scoped ensures
     /// are stack[ensure_depth..] and must run on break/continue/iteration-end.
     ensure_depth: usize,
+    /// Open scopes when the loop started. The body's scopes are the ones past
+    /// it: `break` and `continue` leave them, so their variables end on that
+    /// path as they would at the closing brace.
+    scope_depth: usize,
 }
 
 /// One wrapper layer of a type, as seen by `coerce_into_wrapper`.

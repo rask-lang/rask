@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `break` and `continue` end the loop body's variables on their way out, the
+// way the closing brace does (#3056). What they own is freed once, there.
+
+struct Res { n: i64 }
+
+func total(v: Vec<Res>) -> i64 {
+    mut s = 0
+    for r in v {
+        s = s + r.n
+    }
+    return s
+}
+
+test "a vector declared in the body is freed on break" {
+    mut seen = 0
+    mut i = 0
+    while i < 5 {
+        let v: Vec<Res> = [Res(n: i), Res(n: 10)]
+        if i == 2 {
+            seen = total(v)
+            break
+        }
+        i = i + 1
+    }
+    assert seen == 12
+}
+
+test "a vector held past a break in the body is freed once" {
+    mut kept: Vec<string> = Vec.new()
+    mut i = 0
+    loop {
+        let s = "item {i}"
+        let w: Vec<string> = [s.clone(), "x"]
+        i = i + 1
+        if i == 3 {
+            kept.push(s)
+            break
+        }
+        if w.len() == 2 {
+            continue
+        }
+    }
+    assert kept.len() == 1
+    assert kept[0] == "item 2"
+}
+
+test "labelled break frees the bodies of both loops" {
+    mut found = 0
+    outer: for i in 0..4 {
+        let a: Vec<string> = ["a {i}"]
+        for j in 0..4 {
+            let b: Vec<string> = ["b {j}", a[0].clone()]
+            if i == 2 && j == 1 {
+                found = b.len()
+                break outer
+            }
+            if j == 2 {
+                continue outer
+            }
+        }
+    }
+    assert found == 2
+}

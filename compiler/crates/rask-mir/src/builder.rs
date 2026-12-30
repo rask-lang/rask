@@ -228,14 +228,34 @@ impl BlockBuilder {
             self.function.scopes[s as usize].end = Some((at, n));
             // What its variables still own goes here, not at the function's
             // end: a channel end let go of in a block closes at its brace.
-            let locals: Vec<LocalId> =
-                self.function.local_scopes.iter().filter(|(_, sc)| **sc == s).map(|(l, _)| *l).collect();
-            if !locals.is_empty() {
-                self.function.blocks[at.0 as usize]
-                    .statements
-                    .push(MirStmt::dummy(MirStmtKind::ScopeEnd { locals }));
-            }
+            self.push_scope_end(s);
             self.open_box_views.retain(|(_, of)| *of != s);
+        }
+    }
+
+    /// How many scopes are open; `leave_scopes_above` takes it back.
+    pub fn scope_depth(&self) -> usize {
+        self.scope_stack.len()
+    }
+
+    /// A jump out of the scopes opened past `depth` (`break`, `continue`):
+    /// their variables end on this path as they would at the braces, innermost
+    /// first. The scopes stay open for the code after the jump's own block.
+    pub fn leave_scopes_above(&mut self, depth: usize) {
+        let open: Vec<u32> = self.scope_stack.get(depth..).unwrap_or_default().to_vec();
+        for s in open.into_iter().rev() {
+            self.push_scope_end(s);
+        }
+    }
+
+    fn push_scope_end(&mut self, s: u32) {
+        let locals: Vec<LocalId> =
+            self.function.local_scopes.iter().filter(|(_, sc)| **sc == s).map(|(l, _)| *l).collect();
+        if !locals.is_empty() {
+            let at = self.current_block;
+            self.function.blocks[at.0 as usize]
+                .statements
+                .push(MirStmt::dummy(MirStmtKind::ScopeEnd { locals }));
         }
     }
 
