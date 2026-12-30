@@ -1380,11 +1380,18 @@ impl TypeChecker {
             // A `try` that can fail with an error counts as an error return
             // here: it only collected its error, and the shape is made once,
             // from everything (#3100). A `try` on an optional collects
-            // `none`, which makes a `T?` below instead.
+            // `none`: the return is a `T?`, shaped here too, before the
+            // returns are coerced. Left open, `return x * 2` after `try
+            // v.get(0)` made it a bare `i64`, the `none` was dropped, and
+            // the closure handed back garbage when `get` found nothing.
             let propagates = self.inferred_errors.iter().any(|(t, _)| self.ctx.apply(t) != Type::None);
+            let propagates_none = self.inferred_errors.iter().any(|(t, _)| self.ctx.apply(t) == Type::None);
             if (returns_an_error || propagates) && (returns_a_success || falls_off) && matches!(own, Type::Var(_)) {
                 let ok = if returns_a_success { self.ctx.fresh_var() } else { Type::Unit };
                 let shape = Type::Result { ok: Box::new(ok), err: Box::new(self.ctx.fresh_var()) };
+                let _ = self.unify(&shape, &ret, span);
+            } else if propagates_none && matches!(own, Type::Var(_)) {
+                let shape = Type::option(self.ctx.fresh_var());
                 let _ = self.unify(&shape, &ret, span);
             }
             for (ty, node, span) in held {

@@ -152,3 +152,21 @@ test "a closure with try and an error return that falls off the end" {
     }
     assert total == 11
 }
+
+test "a closure that tries an optional, then returns a value, is optional" {
+    let v = [1, 2].to_vec()
+    let b = |i: i64| {
+        let x = try v.get(i)
+        return x * 2
+    }
+    assert (b(1) ?? -1) == 4
+    assert (b(9) ?? -1) == -1
+    mut m = Map<string, i64>.new()
+    m.insert("a", 3)
+    let c = |k: string| {
+        let x = try m.get(k)
+        return x + 1
+    }
+    assert (c("a") ?? -1) == 4
+    assert (c("z") ?? -1) == -1
+}

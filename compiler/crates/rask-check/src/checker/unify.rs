@@ -585,8 +585,25 @@ impl TypeChecker {
                         continue;
                     }
                     let target = self.ctx.apply(&target);
-                    if let Some(inner) = target.as_option().cloned() {
-                        let _ = self.unify(&value, &inner, span);
+                    if let Some(mut inner) = target.as_option().cloned() {
+                        // A number literal is never itself optional, so into
+                        // `i64??` it is the innermost payload: `deep(7)` with
+                        // `deep(x: i64??)` (t_static_method_args).
+                        if let Type::Var(id) = self.ctx.apply(&value) {
+                            if self.ctx.literal_vars.contains_key(&id) {
+                                while let Some(next) = self.ctx.apply(&inner).as_option().cloned() {
+                                    inner = next;
+                                }
+                            }
+                        }
+                        // The last answer, so a refusal is the mismatch:
+                        // `return k` with `k` an unsuffixed number, into a
+                        // `string?` a caller's `?? "x"` asked for. Dropped,
+                        // the literal kept no type and both backends read the
+                        // number as a string (#3132).
+                        if let Err(e) = self.unify(&value, &inner, span) {
+                            self.errors.push(e);
+                        }
                     } else if let Type::InterfaceObject { interface_name, decl, args } = self.resolve_named(&target) {
                         // A bare literal is a number all the same: it takes
                         // its default type and is boxed as that, as `5 as
