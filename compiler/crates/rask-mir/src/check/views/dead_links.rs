@@ -658,25 +658,25 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // vectors though both read `v`. A call reads the variable at the call,
     // or, through a copy (`w`), where the copy was made. `Some(true)`:
     // surely a different vector; `Some(false)`: maybe.
-    let read_point = |at: (usize, usize)| -> Option<(LocalId, (usize, usize))> {
+    // Also whether the copies go further back than could be followed.
+    let read_point = |at: (usize, usize)| -> Option<(LocalId, (usize, usize), bool)> {
         let MirStmtKind::Call { args, .. } = &func.blocks[at.0].statements[at.1].kind else { return None };
         let recv = args.first().and_then(uses::operand_local)?;
         let p = frame.place(recv);
         let (mut l, mut point) = (if p.dynamic { recv } else { p.root }, at);
         for _ in 0..16 {
             let Some(&s) = frame.copied_from.get(&l) else { break };
-            let Some(&[d]) = defs_of.get(&l).map(Vec::as_slice) else { break };
+            let Some(&[d]) = defs_of.get(&l).map(Vec::as_slice) else { return Some((l, point, true)) };
             (l, point) = (s, d);
         }
-        Some((l, point))
+        Some((l, point, false))
     };
     let renewed_between = |a: (usize, usize), b: (usize, usize)| -> Option<bool> {
-        let ((ra, pa), (rb, pb)) = (read_point(a)?, read_point(b)?);
-        // Both are on one vector by its copies, but the copies were
-        // followed through a variable given more than one value (`t = w`,
-        // then `w = v`): which value each saw isn't known.
+        let ((ra, pa, stuck_a), (rb, pb, stuck_b)) = (read_point(a)?, read_point(b)?);
+        // The copies lead on through a variable given more than one value
+        // (`t = w`, then `w = v`): which value each call saw isn't known.
         if ra != rb {
-            return Some(false);
+            return (stuck_a || stuck_b).then_some(false);
         }
         let defs = defs_of.get(&ra).map(Vec::as_slice).unwrap_or(&[]);
         let (x, y) = if comes_before(pb, pa) { (pb, pa) } else { (pa, pb) };

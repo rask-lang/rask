@@ -92,3 +92,14 @@ test "popping a new vector given to the variable a copy was taken from" {
     assert a.fd == 6
     assert w.len() == 1
 }
+
+test "replacing another element's vector field" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut ps: Vec<Pool> = Vec.new()
+    ps.push(Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    ps.push(Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    ps[1].racks.push(r)
+    ps[0].racks = Vec.new()
+    assert a.fd == 7
+}
