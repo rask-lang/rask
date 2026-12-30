@@ -531,7 +531,7 @@ impl TypeChecker {
         if type_args.is_empty() {
             return None;
         }
-        let base = rask_stdlib::modules::strip_module_qualifier(name);
+        let base = self.types.strip_module(name);
         let type_id = self.types.get_type_id(base)?;
         if !matches!(self.types.get(type_id), Some(TypeDef::Enum { .. })) {
             return None;
@@ -1836,10 +1836,10 @@ impl TypeChecker {
             // unchecked and FD4's "every field must be given" never fired,
             // which left `headers` uninitialized in a literal the checker
             // had accepted (the same last-segment rule as #1097, #1108 and
-            // #1113). `strip_module_qualifier` only strips a head that
-            // really is a module, so an enum variant's `A4.N { v: 5 }` is
-            // untouched.
-            let base_name = rask_stdlib::modules::strip_module_qualifier(name);
+            // #1113). `strip_module` only strips a head that really is a
+            // module, so an enum variant's `A4.N { v: 5 }` and a package's
+            // `csv.Item(v: 3)` are untouched.
+            let base_name = self.types.strip_module(name);
             // Annotations are comptime data — attached with @name(...),
             // read through reflect, never constructed as runtime values.
             if self.types.annotation_named(name, expr.span).is_some() {

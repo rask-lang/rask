@@ -816,12 +816,27 @@ impl TypeTable {
     }
 
     /// The stdlib module a spelling names: the module's own name, or what an
-    /// `import m as alias` bound.
+    /// `import m as alias` bound. A package the code imports under the name
+    /// is that package, not the module: a dependency called `csv` hides the
+    /// stdlib's `csv` from the code that imports it (#2889).
     pub fn module_named<'a>(&'a self, spelled: &'a str) -> Option<&'a str> {
+        if self.names_package(spelled) {
+            return None;
+        }
         if rask_stdlib::modules::is_module(spelled) {
             return Some(spelled);
         }
         self.module_imports.get(spelled).map(String::as_str)
+    }
+
+    /// `name` without the stdlib module it is qualified by: `http.Response`
+    /// is `Response`. A head that isn't a module here (a package, an enum's
+    /// `Shape.Circle`) stays.
+    pub fn strip_module<'a>(&self, name: &'a str) -> &'a str {
+        match name.split_once('.') {
+            Some((head, tail)) if self.module_named(head).is_some() => tail,
+            _ => name,
+        }
     }
 
     /// The stdlib module the program imported under `bound`.
