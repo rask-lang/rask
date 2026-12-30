@@ -11,6 +11,7 @@ pub mod ptr_methods;
 pub mod registry;
 pub mod forwarders;
 pub mod stubs;
+pub mod reach;
 pub mod modules;
 pub mod mir_metadata;
 pub mod runtime_header;
@@ -25,6 +26,7 @@ pub use ordering::{
 };
 pub use builtins::{Builtin, BuiltinKind};
 pub use types::{MethodStub, any_builtin_method_mutates, has_method, lookup_method, methods_for};
+pub use reach::Reach;
 pub use stubs::{is_stdlib_span, CompilableStdlib, NativeDecl, NativeReturn, FactOf, RuntimeArg, StubParamMode, TypeFact, StubRegistry};
 pub use modules::ModuleExports;
 pub use registry::{

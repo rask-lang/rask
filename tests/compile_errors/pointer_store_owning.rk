@@ -26,6 +26,14 @@ func index_store(p: *Bag) {
     }
 }
 
+// `unsafe e` names the place `e` does, so `(unsafe *p) = v` is the same
+// plain store as `unsafe { *p = v }`.
+func unsafe_expr_store(p: *Bag) {
+    (unsafe *p) = Bag(a: 1, items: Vec.new())   // ERROR: plain store through unsafe e [E1012]
+    (unsafe *p).items = Vec.new()               // ERROR: plain store of a field through unsafe e [E1012]
+    (unsafe *p).a = 2
+}
+
 struct Names { names: Vec<string> }
 
 // `n.names[0] = s` is the Vec's own set, which drops the old element.

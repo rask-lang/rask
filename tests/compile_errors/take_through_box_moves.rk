@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: using a value after a call through an `any I` box took it
+//
+// Spec: type.interfaces, mem.linear (L5)
+//
+// A `take` parameter consumes its argument whether the call is direct or goes
+// through a box's vtable. Before #1628 the box call left `r` live, so reading
+// it afterwards read a resource the method had already closed.
+
+@resource
+struct Res {
+    n: i64
+}
+
+extend Res {
+    func close(take self) -> i64 {
+        return self.n
+    }
+}
+
+interface Eater {
+    func eat(self, take r: Res) -> i64
+}
+
+struct Pig {
+    k: i64
+}
+
+Pig implements Eater {
+    public func eat(self, take r: Res) -> i64 {
+        return r.close() + self.k
+    }
+}
+
+func main() {
+    let e = Pig(k: 1) as any Eater
+    let r = Res(n: 41)
+    println("{e.eat(r)}")
+    // ERROR: use of moved value: `r` [E0800]
+    println("{r.n}")
+}

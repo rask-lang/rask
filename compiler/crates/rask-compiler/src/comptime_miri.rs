@@ -231,7 +231,7 @@ fn program(decls: &[Decl], typed: &TypedProgram, jobs: &[Job]) -> Vec<Decl> {
             init,
             is_pub: false,
             attrs: Vec::new(),
-            doc: None, name_span: rask_ast::Span::new(0, 0)
+            doc: None, name_span: rask_ast::Span::new(0, 0), script: None,
         }),
     };
     let entry = || vec![crate::runners::entry_marker()];
@@ -509,7 +509,7 @@ pub(crate) fn allowed(symbol: &str) -> Allowed {
         "rask_heap", "rask_clone", "rask_ptr", "rask_field", "rask_release", "rask_resource",
         "rask_safe", "rask_leak", "rask_handle_release",
         // Panics, checks and unwinding.
-        "rask_panic", "rask_assert", "rask_check", "rask_set_panic_location", "rask_unwind",
+        "rask_panic", "rask_assert", "rask_check", "rask_set_panic_location", "rask_call_site", "rask_unwind",
         "rask_ensure", "rask_access", "rask_stack", "rask_preempt", "rask_result",
         // Math.
         "math_",
