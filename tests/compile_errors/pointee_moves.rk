@@ -2,7 +2,8 @@
 // Compile Error: moving a value out from behind a raw pointer
 // Rejects: `*p` of a type that moves pushed, returned, bound to `mut`, or
 // stored in a struct field; and a part of `*p` moved out: a field, an
-// element, a tuple field, a destructured or matched part, an unwrap (#2845)
+// element, a tuple field, a destructured or matched part, an unwrap or a
+// `try`, whether written `(unsafe *p).f` or `unsafe { (*p).f }` (#2845)
 //
 // The value stays where `p` points and is still freed there. Taking it as an
 // owned value would give it a second owner, and both would free it (#2805).
@@ -51,6 +52,25 @@ func parts(pn: *Named, pv: *Vec<Vec<i64>>, pt: *(Vec<i64>, i64), ps: *Shape, po:
         Shape.Circle(r) => println("{r}"),
         Shape.Poly(xs) => fs.push(xs), // [E1018]
     }
+}
+
+func in_block(pn: *Named, pv: *Vec<Vec<i64>>, pt: *(Vec<i64>, i64)) {
+    mut tags: Vec<Vec<string>> = Vec.new()
+    tags.push(unsafe { (*pn).tags })   // [E1018]
+    mut ints: Vec<Vec<i64>> = Vec.new()
+    ints.push(unsafe { (*pv)[0] })     // [E1018]
+    ints.push(unsafe { (*pt).0 })      // [E1018]
+}
+
+func block_returned(pn: *Named) -> Vec<string> {
+    unsafe {
+        let t = (*pn).tags
+        return t                       // [E1018]
+    }
+}
+
+func tried(po: *(Vec<i64>?)) -> Vec<i64>? {
+    return try (unsafe *po)            // [E1018]
 }
 
 func main() {

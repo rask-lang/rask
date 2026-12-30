@@ -2238,7 +2238,9 @@ impl<'a> MirLowerer<'a> {
             return self.lower_field_move_out(expr, true);
         }
         let read = if self.through_pointer(expr) {
-            self.read_pointer_place(expr)?
+            let read = self.read_pointer_place(expr)?;
+            self.note_pointer_place_view(expr, &read.0);
+            read
         } else {
             let ExprKind::Field { object, field, .. } = &expr.kind else { unreachable!("a field read") };
             self.lower_field(expr, object, field)?
@@ -2251,6 +2253,7 @@ impl<'a> MirLowerer<'a> {
     fn lower_index_read(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
         if self.through_pointer(expr) {
             let read = self.read_pointer_place(expr)?;
+            self.note_pointer_place_view(expr, &read.0);
             self.note_field_view(expr, &read.0);
             self.note_moving_part(expr, &read.0);
             return Ok(read);
@@ -4166,6 +4169,46 @@ impl<'a> MirLowerer<'a> {
         self.expr_views.insert(expr.id, dst);
     }
 
+    /// `(*p).tags`, `p.tags` or `p[i]` read straight through a raw pointer
+    /// lands in a temporary holding the part where it lies, which the
+    /// pointee still owns: a view of it, as `(unsafe *p).tags` is. Without
+    /// one, `unsafe { (*p).tags }` returned the vec and both owners freed
+    /// it (#2845).
+    fn note_pointer_place_view(&mut self, expr: &Expr, op: &MirOperand) {
+        let MirOperand::Local(dst) = op else { return };
+        if !self.builder.is_temp(*dst) || self.builder.view(*dst).is_some() {
+            return;
+        }
+        let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
+        if self.ctx.is_copy(&ty) || self.ctx.is_link_type(&ty) {
+            return;
+        }
+        let mut pointer = expr;
+        loop {
+            pointer = match &pointer.kind {
+                ExprKind::Unary { op: UnaryOp::Deref, operand } => operand,
+                ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => object,
+                _ => break,
+            };
+            if matches!(self.ctx.lookup_raw_type(pointer.id).as_deref(), Some(rask_types::Type::RawPtr(_))) {
+                break;
+            }
+        }
+        let view = crate::View {
+            path: Self::place_text(expr),
+            root: Self::place_text(pointer),
+            ty: self.ctx.type_defs.display_type_names(&ty).to_string(),
+            at: expr.span,
+            bound: None,
+            mutable: false,
+            kind: crate::ViewKind::Pointee,
+            bound_out_of: None,
+            by_instance: self.ctx.moves_by_instance(expr.id),
+        };
+        self.builder.note_view(*dst, view);
+        self.expr_views.insert(expr.id, *dst);
+    }
+
     /// `expr` is a field read that landed in temporary `op`: when the
     /// field isn't Copy, the temporary is a view of it (mem.borrowing/S1),
     /// which the ownership check follows.
@@ -4373,9 +4416,10 @@ impl<'a> MirLowerer<'a> {
             return;
         }
         let (object, call) = match &expr.kind {
-            ExprKind::Unwrap { expr: inner, .. } | ExprKind::NullCoalesce { value: inner, .. } => {
+            ExprKind::Unwrap { expr: inner, .. } | ExprKind::NullCoalesce { value: inner, .. } | ExprKind::Try { expr: inner } => {
                 // The payload is what's read: a `string` out of a `string?`
                 // field is Copy, a `Vec` out of a `Vec?` still views it.
+                // `try (unsafe *po)` hands on the payload `po` points at.
                 let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
                 // A box the container's release covers is lent like any
                 // element (see below): `c[0]!` of a `[Heap<T>?; N]`.

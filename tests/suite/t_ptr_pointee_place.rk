@@ -55,3 +55,17 @@ test "reading the parts of what a pointer points at leaves them in place" {
     let row = (unsafe *pr)[0].clone()
     assert row[2] == 3
 }
+
+test "reading parts inside an unsafe block leaves them in place" {
+    mut n = Named(id: 9, name: "another named string past inline size".to_uppercase())
+    let pn = &n
+    let len = unsafe { (*pn).name.len() }
+    assert len == 37
+    let copy = unsafe { (*pn).name.clone() }
+    assert copy == n.name
+    mut o: Vec<string>? = Vec.from(["kept string well past the inline size".to_uppercase()])
+    let po = &o
+    let first = unsafe { (*po)![0].len() }
+    assert first == 37
+    assert o!.len() == 1
+}
