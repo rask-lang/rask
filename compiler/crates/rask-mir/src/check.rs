@@ -478,6 +478,9 @@ pub enum Finding {
     /// A value that holds a link, a `Local` box or a `@local` value is
     /// converted to `any interface`, which may cross tasks.
     TaskBoundBoxed { interface: String, var: crate::TaskBoundVar, at: Span },
+    /// A value that has to be consumed converted to an `any I`, whose
+    /// release would drop it unconsumed.
+    LinearBoxed { interface: String, ty: String, at: Span },
 }
 
 /// How a body deletes rack nodes its caller never named.
@@ -2812,6 +2815,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
         | Finding::NodeWriteNeedsWritableRack { at, .. }
         | Finding::TaskBoundSent { at, .. }
         | Finding::TaskBoundBoxed { at, .. }
+        | Finding::LinearBoxed { at, .. }
         | Finding::PointedAtGiven { at, .. }
         | Finding::PointedAtChanged { at, .. }
         | Finding::OutlivesLimit { at, .. } => (at.start, 0),

@@ -1030,7 +1030,7 @@ impl<'a> MirLowerer<'a> {
             .and_then(|t| self.task_bound_var(t, concrete_mir_ty));
         if let Some(var) = refused {
             let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
-            self.builder.note_task_bound_box(interface, var);
+            self.builder.note_refused_box(interface, crate::BoxRefused::TaskBound(var));
         }
         Ok((vtable_name, concrete_type))
     }
@@ -1048,6 +1048,14 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<(MirOperand, MirType), LoweringError> {
         let (vtable_name, concrete_type) = self.interface_vtable(concrete_mir_ty, concrete, boxed)?;
         let interface_name = boxed.interface.as_str();
+        // The box releases what it holds without calling anything on it, so
+        // a value that has to be consumed can't go in (type.interfaces/TR19).
+        // A lent box releases nothing.
+        if let Some(t) = concrete.filter(|t| owns_value && self.ctx.type_defs.is_linear_value(t)) {
+            let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
+            let ty = self.ctx.type_defs.display_type_names(t).to_string();
+            self.builder.note_refused_box(interface, crate::BoxRefused::Linear(ty));
+        }
         let concrete_size = (rask_layout::size_of(concrete_mir_ty, self.ctx.target()) as i64) as u32;
         let concrete_align = rask_layout::align_of(concrete_mir_ty, self.ctx.target());
         let interface_obj_ty = MirType::InterfaceObject { interface_name: interface_name.to_string() };
