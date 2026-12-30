@@ -171,7 +171,7 @@ impl fmt::Display for MirRValue {
             MirRValue::EnumTag { value } => {
                 write!(f, "tag({})", value)
             }
-            MirRValue::ArrayIndex { base, index, elem_size } => {
+            MirRValue::ArrayIndex { base, index, elem_size, .. } => {
                 write!(f, "{}[{} * {}]", base, index, elem_size)
             }
         }

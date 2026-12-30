@@ -244,9 +244,9 @@ impl DefaultDesugarer<'_> {
                 self.desugar_expr(iter);
                 for s in body { self.desugar_stmt(s); }
             }
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 for s in body { self.desugar_stmt(s); }
-                if let Some((_, handler)) = else_handler {
+                if let Some((_, handler)) = catch_handler {
                     for s in handler { self.desugar_stmt(s); }
                 }
             }

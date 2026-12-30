@@ -105,6 +105,14 @@ mod tests {
         assert_eq!(format_source(input), input);
     }
 
+    /// An ensure body that is itself a `catch` keeps its braces: inline, its
+    /// `catch` would read back as the ensure's handler.
+    #[test]
+    fn keeps_the_block_on_an_ensure_body_that_catches() {
+        let input = "func f() {\n    ensure {\n        g() catch _ => 7\n    } catch e => log(e)\n    ensure h() catch e => log(e)\n}\n";
+        assert_eq!(format_source(input), input);
+    }
+
     #[test]
     fn keeps_a_newtype_parameters_bounds() {
         let input = "public type Wrapping<T: Integer> = T\n";

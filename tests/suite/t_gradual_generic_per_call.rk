@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.gradual GC18: a generic function with an untyped parameter is copied
+// per call, and the copy is checked with `T` meaning the call's type. When
+// it was checked once, `xs.push(a)` made `xs` a `Vec<T>` with `T` the
+// function's own parameter, and a caller's `Vec<i64>` couldn't meet it:
+// "expected `i64`, found `T`" (#2961).
+
+func put<T>(take a: T, mutate xs) {
+    xs.push(a)
+}
+
+// The reverse: the written `Vec<T>` settles `T`, and the closure's type
+// comes from the call.
+func each<T>(xs: Vec<T>, f) {
+    for x in xs {
+        f(x)
+    }
+}
+
+// A bound still holds in the copy.
+func biggest<T: Comparable>(a: T, b) -> T {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+// Called from a generic caller, the copy is generic over the caller's `U`.
+func relay<U>(take u: U, mutate ys: Vec<U>) {
+    put(u, mutate ys)
+}
+
+// A written type argument is the only source of `T` (#3039 review).
+func mk<T>(n) -> Vec<T> {
+    mut v: Vec<T> = Vec.new()
+    return v
+}
+
+test "the untyped parameter meets the call's T" {
+    mut v: Vec<i64> = Vec.new()
+    put(7, mutate v)
+    put(8, mutate v)
+    assert v[0] + v[1] == 15
+    mut s: Vec<string> = Vec.new()
+    put("x", mutate s)
+    put<string>("y", mutate s)
+    assert s.len() == 2
+    assert s[1] == "y"
+}
+
+test "a closure parameter next to a written Vec<T>" {
+    mut total = 0
+    each(Vec.from([1, 2, 3]), |n| total += n)
+    assert total == 6
+    mut joined = ""
+    each(Vec.from(["a", "b"]), |w| joined = "{joined}{w}")
+    assert joined == "ab"
+}
+
+test "bounds hold in each copy" {
+    assert biggest(3, 4) == 4
+    assert biggest("b", "a") == "b"
+}
+
+test "a generic caller passes its own type parameter" {
+    mut v: Vec<i64> = Vec.new()
+    relay(9, mutate v)
+    mut s: Vec<string> = Vec.new()
+    relay("z", mutate s)
+    assert v[0] == 9
+    assert s[0] == "z"
+}
+
+test "a written type argument reaches the copy" {
+    let v = mk<i64>(3)
+    assert v.len() == 0
+}

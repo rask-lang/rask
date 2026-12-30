@@ -94,10 +94,6 @@ pub struct LinkOptions {
     /// test` run it and delete it. Only the first kind is worth collecting
     /// debug symbols for — see the `dsymutil` call in `link_executable_with`.
     pub keeps_binary: bool,
-    /// Link the sim runtime (sim.md): `-DRASK_SIM`. green.c stays in: under
-    /// sim its workers are threads the seed schedules, so the run queues,
-    /// steals and preemption that ship are the ones a seed replays (#1381).
-    pub sim: bool,
 }
 
 /// Platform-specific linking configuration derived from a target triple.
@@ -275,6 +271,9 @@ fn feature_cflags(sim: bool) -> Vec<String> {
     if no_green() {
         flags.push("-DRASK_NO_GREEN".to_string());
     }
+    // The sim runtime (sim.md). green.c stays in: under sim its workers are
+    // threads the seed schedules, so the run queues, steals and preemption
+    // that ship are the ones a seed replays (#1381).
     if sim {
         flags.push("-DRASK_SIM".to_string());
     }
@@ -428,7 +427,7 @@ pub fn link_executable_with(
     target: Option<&str>,
 ) -> Result<(), String> {
     let runtime_dir = find_runtime_dir()?;
-    let config = TargetConfig::for_target(target, &runtime_dir, opts.sim)?;
+    let config = TargetConfig::for_target(target, &runtime_dir, profile.sim)?;
 
     for src in &config.sources {
         if !runtime_dir.join(src).exists() {

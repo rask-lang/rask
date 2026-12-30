@@ -421,6 +421,8 @@ RASK_PANICS void *rask_vec_get(const RaskVec *v, int64_t index);
 // A fixed-size array index past its length (native lowering checks before
 // the load or store, since an array has no header to check against).
 RASK_PANICS void rask_panic_index(int64_t index, int64_t len);
+RASK_PANICS void rask_panic_range(int64_t start, int64_t end, int64_t len);
+RASK_PANICS void rask_views_disjoint(const void *a, int64_t a_len, const void *b, int64_t b_len, int64_t size, int64_t in_with);
 // Element pointer lent straight out of the buffer, so a `mutate` callee writes
 // the real element instead of a copy. Between borrow and release, anything that
 // would move the buffer panics rather than leave the pointer dangling.
@@ -730,8 +732,8 @@ void        rask_compiler_fence(int64_t ordering);
 // Atomic<T>: the payload crosses as its bits in an int64_t, the order as its tag.
 RASK_PANICS int64_t rask_atomic_new(int64_t bits, int64_t size, int64_t kind);
 RASK_PANICS int64_t rask_atomic_default(int64_t size, int64_t kind);
-int64_t     rask_atomic_load(int64_t ptr, int64_t ordering);
-void        rask_atomic_store(int64_t ptr, int64_t bits, int64_t ordering);
+RASK_PANICS int64_t rask_atomic_load(int64_t ptr, int64_t ordering);
+RASK_PANICS void rask_atomic_store(int64_t ptr, int64_t bits, int64_t ordering);
 int64_t     rask_atomic_swap(int64_t ptr, int64_t bits, int64_t ordering);
 int64_t     rask_atomic_compare_exchange(int64_t ptr, int64_t expected, int64_t desired,
                                          int64_t ordering, int64_t *out_ok);
@@ -1089,14 +1091,16 @@ int64_t   rask_elem_strs_are_links(const RaskElemStrs *s);
 int64_t   rask_vec_holds_struct_links(RaskVec *v);
 const RaskElemStrs *rask_vec_elem_strs(const RaskVec *v);
 int64_t   rask_map_holds_struct_links(RaskMap *m);
-// Keys that are links (`Map<Link<T>, V>`, `Set<Link<T>>`), and values that hold
-// links, bare or inside a struct.
-int64_t   rask_map_keys_are_links(const RaskMap *m);
+// Keys that hold links (`Map<Link<T>, V>`, `Set<(Link<T>, Link<T>)>`), and
+// values that hold links, bare or inside a struct.
+int64_t   rask_map_keys_hold_links(const RaskMap *m);
+void      rask_map_key_links(const RaskMap *m, char *key, RaskLinkSlotFn fn, void *ctx);
+void      rask_map_each_key_link(RaskMap *m, RaskLinkSlotFn fn, void *ctx);
 int64_t   rask_map_values_are_links(RaskMap *m);
 const RaskElemStrs *rask_map_val_strs(const RaskMap *m);
 void      rask_map_each_value(RaskMap *m, void (*fn)(char *value, void *ctx), void *ctx);
 void      rask_map_each_key(RaskMap *m, void (*fn)(char *key, void *ctx), void *ctx);
-void      rask_map_rekey(RaskMap *m, void (*fn)(char *key, void *ctx), void *ctx);
+void      rask_map_rekey_links(RaskMap *m, RaskLinkSlotFn fn, void *ctx);
 void      rask_link_register_element_fields(RaskVec *v, const void *elem);
 void      rask_link_register_entry_fields(RaskMap *m, const void *value);
 // A `for` over a vector of links registers its cursor, so a delete in the body
