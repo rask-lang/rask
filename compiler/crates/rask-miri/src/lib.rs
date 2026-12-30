@@ -28,7 +28,7 @@ use std::sync::{OnceLock, RwLock};
 
 use cranelift_codegen::ir;
 
-pub use ct::{Allowed, Frame, Limits, Stop};
+pub use ct::{Allowed, Forced, Frame, Limits, Stop};
 pub use load::LoadError;
 
 /// A loaded program. Leaked: C holds pointers into it (data, trampolines)
@@ -162,7 +162,7 @@ fn run(program: &'static Program, idx: usize, args: &[u128], limits: &Limits<'_>
                     frames(f, at)
                 })
                 .collect();
-            Err(Stop::Panic { message: strip_location(text, located != 0), trace })
+            Err(Stop::Panic { message: strip_location(text, located != 0), trace, forced: ct::take_forced() })
         }
         Err(Trap::Fatal(msg)) => Err(Stop::Fault(msg)),
         Err(Trap::Stop(stop)) => Err(stop),
