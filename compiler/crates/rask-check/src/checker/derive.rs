@@ -91,7 +91,11 @@ impl TypeChecker {
                 self.derived_written.insert(id);
             }
             let program_type = !matches!(self.types.declared_by(id), TypeOwner::Stdlib);
-            self.derive_span = self.types.declared_at(id).filter(|_| program_type).unwrap_or(SP);
+            // A stdlib type's derived methods carry its stdlib span too. The
+            // passes that skip the stdlib unless something reaches it go by
+            // span, so with the empty span every one of them (~450) was rooted,
+            // lowered and ownership-checked on every `rask check` (#2828).
+            self.derive_span = self.types.declared_at(id).unwrap_or(SP);
             let derived = |methods: &[rask_types::MethodSig], name: &str| {
                 methods.iter().any(|m| m.name == name && m.origin == rask_types::MethodOrigin::Structural)
             };
