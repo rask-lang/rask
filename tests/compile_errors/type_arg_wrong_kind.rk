@@ -4,7 +4,10 @@
 //
 // Nothing checked the kind of a type argument, so `Bag<4>.new()` crashed
 // MIR lowering and `Buf<i64>.new()` failed there with "unresolved variable
-// `N`" (#3021).
+// `N`" (#3021). A method's own parameters, an enum's unit variant and the
+// compiler-provided types had the same gap.
+
+import memory.Heap
 
 struct Bag<T> {
     items: Vec<T>
@@ -24,6 +27,44 @@ extend Buf<N> {
     func new() -> Buf<N> {
         return Buf(n: N)
     }
+}
+
+struct Pt {
+    x: i64
+}
+
+extend Pt {
+    func len<comptime M: usize>() -> usize {
+        return M
+    }
+
+    func mk<U>(take u: U) -> U {
+        return u
+    }
+
+    func size<comptime M: usize>(self) -> usize {
+        return M + self.x as usize
+    }
+}
+
+enum Opt<T> {
+    Some(T)
+    Empty
+}
+
+func methods_and_variants() {
+    let p = Pt(x: 1)
+    // ERROR: `len`'s `M` is a `comptime` length, and `i64` is a type [E1038]
+    let a = Pt.len<i64>()
+    // ERROR: `mk`'s `U` is a type, and `4` is a number [E1038]
+    let b = Pt.mk<4>(1)
+    // ERROR: `size`'s `M` is a `comptime` length, and `i64` is a type [E1038]
+    let c = p.size<i64>()
+    // ERROR: `Opt`'s `T` is a type, and `4` is a number [E1038]
+    let d = Opt<4>.Empty
+    // ERROR: `Heap` takes types, and `4` is not one [E1038]
+    let e: Vec<Heap<4>> = Vec.new()
+    println("{a} {b} {c} {d is Opt.Empty} {e.len()}")
 }
 
 func by_type<T>() -> usize {
@@ -47,4 +88,5 @@ func main() {
     // ERROR: `Buf`'s `N` is a `comptime` length, and `i64` is a type [E1038]
     let d: Buf<i64> = Buf.new()
     println("{a.items.len()} {b.items.len()} {c.n} {d.n} {by_type<i64>()} {by_length<3>()}")
+    methods_and_variants()
 }

@@ -83,6 +83,26 @@ impl TypeChecker {
     pub(super) fn misplaced_type_arg(&self, ty: &Type, span: Span) -> Option<TypeError> {
         let found = std::cell::RefCell::new(None);
         ty.contains(&|t| {
+            // `Heap<4>`, `Channel<4>`: a compiler-provided type has no
+            // declaration and takes types only.
+            if let Type::UnresolvedGeneric { name, args } = t {
+                let length = args.iter().find_map(|GenericArg::Type(arg)| match &**arg {
+                    Type::Len(_) => Some(arg),
+                    Type::UnresolvedNamed(n) if self.is_length_param(n) => Some(arg),
+                    _ => None,
+                });
+                if let Some(arg) = length {
+                    *found.borrow_mut() = Some(TypeError::TypeArgKind {
+                        name: name.clone(),
+                        param: String::new(),
+                        wants_length: false,
+                        found: self.fmt_ty(arg),
+                        span,
+                    });
+                    return true;
+                }
+                return false;
+            }
             let Type::Generic { base, args } = t else { return false };
             for (i, GenericArg::Type(arg)) in args.iter().enumerate() {
                 let is_length = match &**arg {

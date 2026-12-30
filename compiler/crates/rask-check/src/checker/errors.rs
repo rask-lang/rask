@@ -1258,6 +1258,7 @@ pub enum TypeError {
     TypeArgKind {
         /// The generic type or function the argument is written for.
         name: String,
+        /// Empty for a compiler-provided type, which declares no names.
         param: String,
         /// The parameter is `comptime N: usize`.
         wants_length: bool,

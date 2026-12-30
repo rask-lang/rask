@@ -537,7 +537,13 @@ impl TypeChecker {
             return None;
         }
         match resolve_type_expr(&TypeExpr::generic(base, type_args.to_vec()), &self.types) {
-            Ok(ty @ Type::Generic { .. }) => Some(ty),
+            Ok(ty @ Type::Generic { .. }) => match self.misplaced_type_arg(&ty, span) {
+                Some(err) => {
+                    self.errors.push(err);
+                    None
+                }
+                None => Some(ty),
+            },
             // Here writing none is fine too, so the fix says so.
             Err(TypeError::TypeArgCount { name, params, expected, found, .. }) => {
                 self.errors.push(TypeError::TypeArgCount {
