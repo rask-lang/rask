@@ -2470,14 +2470,22 @@ impl TypeChecker {
                                 };
                                 let _ = self.unify(&inner_ty, &inner_result, expr.span);
                                 if self.accumulate_errors {
-                                    self.inferred_errors.push((err_ty.clone(), expr.span));
+                                    // Collected, like a settled operand's:
+                                    // the body's returns and its other
+                                    // `try`s shape the return together
+                                    // (`settle_open_return`). Pinned here
+                                    // to this one error, a closure's
+                                    // `return Bad(n: n)` became its
+                                    // success (#3100).
+                                    self.inferred_errors.push((err_ty, expr.span));
+                                } else {
+                                    let ret_ok = self.ctx.fresh_var();
+                                    let ret_result = Type::Result {
+                                        ok: Box::new(ret_ok),
+                                        err: Box::new(err_ty),
+                                    };
+                                    let _ = self.unify(&resolved_ret, &ret_result, expr.span);
                                 }
-                                let ret_ok = self.ctx.fresh_var();
-                                let ret_result = Type::Result {
-                                    ok: Box::new(ret_ok),
-                                    err: Box::new(err_ty),
-                                };
-                                let _ = self.unify(&resolved_ret, &ret_result, expr.span);
                                 ok_ty
                             }
                             _ => {
