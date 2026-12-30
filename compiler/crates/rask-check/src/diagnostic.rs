@@ -638,6 +638,24 @@ impl ToDiagnostic for crate::TypeError {
                         "an array is a row of values, not a number, so `{l} {op} {r}` has no meaning of its \
                          own. Native computed on the array's address instead of saying so [type.operators]"
                     ))
+                } else if let crate::Type::UnresolvedNamed(param) = right {
+                    // Only a type parameter in scope reaches here unresolved
+                    // (`reject_incomparable_operand`). Nobody can `extend T`,
+                    // so the answer is a bound, or a value of a known type. A
+                    // decimal takes `Float`: a `Numeric` may be an `i64`.
+                    let (bound, example) = if matches!(left, crate::Type::F32 | crate::Type::F64) {
+                        ("Float", "0.5")
+                    } else {
+                        ("Numeric", "0")
+                    };
+                    diag.with_fix(format!(
+                        "make both sides `{r}`: with `<{param}: {bound}>` a literal can be a `{r}` \
+                         (`{example} {op} value`), or apply `{op}` to a value whose type you know"
+                    ))
+                    .with_why(format!(
+                        "`{r}` is whatever type the caller picks, and most types have no `{op}` with \
+                         `{l}`. The body can only use what `{r}`'s bounds promise [type.generics]"
+                    ))
                 } else if is_primitive(&l) && !is_primitive(&r) {
                     // A struct or enum on the right of a primitive operator.
                     // "convert one side" is no help — there is nothing to
@@ -1192,11 +1210,23 @@ impl ToDiagnostic for crate::TypeError {
             }
 
             TryAbsenceIntoResult { return_ty, span } => {
-                Diagnostic::error("`try` here would propagate `none`, and this function has no absent branch")
+                let diag = Diagnostic::error("`try` here would propagate `none`, and this function has no absent branch")
                     .with_code("E0399")
-                    .with_primary(*span, "`none` has nowhere to go")
-                    .with_note(format!("this function returns `{}`", return_ty))
-                    .with_fix("name the error instead: `x ?? return <error>`")
+                    .with_primary(*span, "`none` has nowhere to go");
+                // An inferred error union left with nothing in it shows as
+                // `<error>`: the note would only confuse.
+                let diag = match return_ty {
+                    crate::Type::Result { err, .. } if **err == crate::Type::Error => diag,
+                    _ => diag.with_note(format!("this function returns `{}`", return_ty)),
+                };
+                // A `void or E` function can also just stop.
+                let fix = match return_ty {
+                    crate::Type::Result { ok, .. } if **ok == crate::Type::Unit => {
+                        "stop here instead: `x ?? return`, or name the error: `x ?? return <error>`"
+                    }
+                    _ => "name the error instead: `x ?? return <error>`",
+                };
+                diag.with_fix(fix)
                     .with_why("bare `try` sends the operand's other branch out unchanged, so it has to fit the return — an absence doesn't fit an error branch [type.errors/ER47]")
             }
 
@@ -2549,6 +2579,42 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("`Error` is the interface every error type implements, and `any Error` is the erased form holding one. Neither has variants of its own — the variants belong to the concrete error enum")
             }
 
+            ExpectTextMisuse { why, span } => {
+                use crate::checker::ExpectTextMisuse as M;
+                let (label, fix, why_text) = match why {
+                    M::NotLiteral => (
+                        "not a plain literal",
+                        "write the text as a literal with no `{…}` holes (`r#\"…\"#` holds braces and quotes), or leave the argument out and run `rask test --update` to have it written",
+                        "`rask test --update` writes the actual text into this argument, so it has to be a literal the runner can replace (std.testing/T24)",
+                    ),
+                    M::AsValue => (
+                        "named here without a call",
+                        "call it where the check happens: `expect_text(text, \"…\")`",
+                        "each call is a place in the source the test runner rewrites, so it can't be passed around (std.testing/T24)",
+                    ),
+                    M::OutsideTest => (
+                        "not in a test block's body",
+                        "move the call into the `test` block, and have the helper return the text it would check",
+                        "the runner writes one literal per call and reports calls by test, so a call belongs to one runtime test (std.testing/T25)",
+                    ),
+                    M::InLoop => (
+                        "inside a loop",
+                        "collect the texts in the loop and check them once after it, joined with `\"\\n\"`",
+                        "one call's literal holds one text, and a loop would run the call with several (std.testing/T25)",
+                    ),
+                    M::InClosure => (
+                        "inside a closure or task",
+                        "return the text from the closure and check it in the test body",
+                        "one call's literal holds one text, and a closure or task can run any number of times (std.testing/T25)",
+                    ),
+                };
+                Diagnostic::error(why.message())
+                    .with_code("E1026")
+                    .with_primary(*span, label)
+                    .with_fix(fix)
+                    .with_why(why_text)
+            }
+
             InterfaceCalled { name, span } => {
                 let fix = if name == "Error" {
                     "declare the error you mean and return that: `enum TooBig { Over(i32) }`, then `return TooBig.Over(n)`".to_string()
@@ -2794,6 +2860,12 @@ impl ToDiagnostic for crate::TypeError {
                             format!("add the bound where `{1}` is declared:\n    <{1}: {0}>", interface_name, ty)
                         })
                         .with_why("a type parameter is one unknown type, and the body is checked once for every type it may stand for: it has only the conformances its bounds give it [type.generics/G1]"),
+                    Ctx::NewtypeInherits { newtype } => d
+                        .with_fix(format!(
+                            "write `{0}`'s methods for `{1}` in an `extend {1}` block, or drop `{0}` from its `implements` clause",
+                            interface_name, newtype
+                        ))
+                        .with_why("an interface a newtype lists runs the wrapped value's methods unless the newtype writes its own, so the wrapped type has to have them [type.aliases/T11]"),
                     Ctx::GenericBound => d
                         .with_fix(format!(
                             "pass a type that implements `{0}`, or declare the conformance:\n    {1} implements {0} {{ … }}",

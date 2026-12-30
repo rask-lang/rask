@@ -562,7 +562,7 @@ fn binding_name(kind: &StmtKind) -> Option<&str> {
 pub(super) fn result_sides(ty: &TypeExpr) -> Option<(&TypeExpr, &TypeExpr)> {
     match ty {
         TypeExpr::Result { ok, err } => Some((ok, err)),
-        TypeExpr::Named { path, args } if path.len() == 1 && path[0] == "Result" => match args.as_slice() {
+        TypeExpr::Named { path, args, .. } if path.len() == 1 && path[0] == "Result" => match args.as_slice() {
             [ok, err] => Some((ok, err)),
             _ => None,
         },
@@ -575,7 +575,7 @@ pub(super) fn result_sides(ty: &TypeExpr) -> Option<(&TypeExpr, &TypeExpr)> {
 pub(super) fn optional_depth(ty: &TypeExpr) -> usize {
     match ty {
         TypeExpr::Optional(inner) => 1 + optional_depth(inner),
-        TypeExpr::Named { path, args } if path.len() == 1 && path[0] == "Option" && args.len() == 1 => {
+        TypeExpr::Named { path, args, .. } if path.len() == 1 && path[0] == "Option" && args.len() == 1 => {
             1 + optional_depth(&args[0])
         }
         // `T or none` is `T?` (type.optionals/OPT1): the parser reads it as a

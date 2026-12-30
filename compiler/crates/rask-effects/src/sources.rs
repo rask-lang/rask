@@ -89,6 +89,7 @@ mod tests {
                 implicit: false,
                 from_glob: false,
                 member_span: None,
+                name_span: None,
             }),
             span: rask_ast::Span::new(0, 0),
         };

@@ -1428,7 +1428,7 @@ impl Interpreter {
                 object,
                 method,
                 type_args,
-                args,
+                args, ..
             } => {
                 // `io.IoError.NotFound("x")` — a payload-carrying variant
                 // reached through the module that exports its enum, which is
@@ -2390,7 +2390,7 @@ impl Interpreter {
                 }
             }
 
-            ExprKind::OptionalField { object, field } => {
+            ExprKind::OptionalField { object, field, .. } => {
                 let obj_val = self.eval_expr(object)?;
                 match obj_val {
                     Value::Enum { ref variant, ref fields, .. } if variant == "Some" => {

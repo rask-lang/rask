@@ -759,7 +759,7 @@ impl RuntimeArg {
                 ExprKind::Ident(name) => match params.iter().position(|(p, _)| p == name) {
                     Some(index) => {
                         let holds = match &params[index].1 {
-                            TypeExpr::Named { path, args } if path.len() == 1 && args.is_empty() => {
+                            TypeExpr::Named { path, args, .. } if path.len() == 1 && args.is_empty() => {
                                 type_params[..extended].iter().position(|t| *t == path[0])
                             }
                             _ => None,
