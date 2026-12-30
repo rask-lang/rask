@@ -36,6 +36,11 @@ impl TypeChecker {
             .collect()
     }
 
+    /// Is `name` a `comptime` length of the body being checked?
+    pub(super) fn is_length_param(&self, name: &str) -> bool {
+        self.current_comptime_params.as_ref().is_some_and(|l| l.iter().any(|n| n == name))
+    }
+
     /// struct.targets: what an entry point may look like. No parameters, and
     /// nothing back or `void or E`. Anything else has no caller to supply it:
     /// `func main(x: i64)` ran with garbage in `x` natively and failed on the
@@ -204,7 +209,7 @@ impl TypeChecker {
         // `Buf<comptime N: usize>` reads the `N` that instance was built with.
         let mut comptime_params = self.self_type_lengths();
         comptime_params.extend(f.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()));
-        let saved_comptime_params = std::mem::replace(&mut self.current_comptime_params, comptime_params);
+        let saved_comptime_params = self.current_comptime_params.replace(comptime_params);
         for tp in &f.type_params {
             if !tp.bounds.is_empty() {
                 self.current_type_param_bounds
@@ -294,7 +299,11 @@ impl TypeChecker {
                 continue;
             }
             // GC1: Look up pre-created type var for inferred params
+            // Read as a signature, not as body code: `check_param_kinds`
+            // already judged which of its names are lengths.
+            let lengths = self.current_comptime_params.take();
             let resolved = param.ty.as_ref().map(|t| self.resolve_written(t, param.name_span));
+            self.current_comptime_params = lengths;
             let ty = match resolved {
                 None => {
                     if let Some((ref pvars, _)) = inferred {
