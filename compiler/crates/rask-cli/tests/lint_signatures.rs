@@ -94,6 +94,35 @@ func main() {
 }
 
 #[test]
+fn fix_writes_an_inferred_take_self() {
+    // A private method that gives its receiver away is `take self` (#2737).
+    let dir = scratch();
+    let path = file(&dir, "a.rk", r#"struct Builder {
+    items: Vec<i32>
+}
+
+extend Builder {
+    func finish(self) -> Vec<i32> {
+        return self.items
+    }
+}
+
+func main() {
+    let b = Builder(items: [1])
+    println(b.finish().len())
+}
+"#);
+    let r = rask(&dir, &["lint", "a.rk", "--rule", RULE]);
+    assert!(r.out.contains("take self"), "{}", r.out);
+    let r = rask(&dir, &["lint", "a.rk", "--rule", RULE, "--fix"]);
+    assert!(r.out.contains("1 fixed, 0 need a decision"), "{}", r.out);
+    let text = read(&path);
+    assert!(text.contains("func finish(take self) -> Vec<i32> {"), "{text}");
+    let r = rask(&dir, &["check", "a.rk"]);
+    assert_eq!(r.code, 0, "{}", r.out);
+}
+
+#[test]
 fn several_copies_become_a_generic_with_the_least_bound_that_checks() {
     let dir = scratch();
     let path = file(&dir, "a.rk", r#"func total(a, b) {

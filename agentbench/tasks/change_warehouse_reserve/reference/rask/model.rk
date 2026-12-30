@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The warehouse's data: items, bins, orders and the stock history.
+
+// What an item weighs per unit, and whether it needs a cold bin.
+struct Item {
+    weight: i64
+    kind: string
+}
+
+// A bin holds units of any item of its kind, up to `cap` weight. `reserved`
+// counts the units promised to orders that haven't shipped yet; they stay in
+// the bin until the order ships.
+struct Bin {
+    id: string
+    zone: string
+    kind: string
+    cap: i64
+    units: Map<string, i64>
+    reserved: Map<string, i64>
+}
+
+extend Bin {
+    func new(id: string, zone: string, kind: string, cap: i64) -> Bin {
+        return Bin(id: id, zone: zone, kind: kind, cap: cap,
+                   units: Map.new(), reserved: Map.new())
+    }
+
+    func held(self, sku: string) -> i64 {
+        if self.units.contains(sku) { return self.units[sku] }
+        return 0
+    }
+
+    func promised(self, sku: string) -> i64 {
+        if self.reserved.contains(sku) { return self.reserved[sku] }
+        return 0
+    }
+
+    // Units of `sku` that no order has claimed.
+    func available(self, sku: string) -> i64 {
+        return self.held(sku) - self.promised(sku)
+    }
+
+    // Changes the units of `sku` by `delta`, dropping the entry at zero.
+    func add_units(mutate self, sku: string, delta: i64) {
+        let now = self.held(sku) + delta
+        if now == 0 {
+            self.units.remove(sku)
+        } else {
+            self.units[sku] = now
+        }
+    }
+
+    func add_reserved(mutate self, sku: string, delta: i64) {
+        let now = self.promised(sku) + delta
+        if now == 0 {
+            self.reserved.remove(sku)
+        } else {
+            self.reserved[sku] = now
+        }
+    }
+}
+
+// One line of an order: so many units of one item.
+struct Line {
+    sku: string
+    qty: i64
+}
+
+// Units taken from one bin for an order.
+struct Pick {
+    bin: string
+    sku: string
+    qty: i64
+}
+
+enum Status {
+    Reserved
+    Waiting
+    Shipped
+    Cancelled
+}
+
+extend Status {
+    func name(self) -> string {
+        match self {
+            Status.Reserved => return "reserved"
+            Status.Waiting => return "waiting"
+            Status.Shipped => return "shipped"
+            Status.Cancelled => return "cancelled"
+        }
+    }
+}
+
+// An order keeps the picks it reserved until it ships or is cancelled.
+struct Order {
+    id: string
+    lines: Vec<Line>
+    status: Status
+    picks: Vec<Pick>
+}
+
+// A line of an item's history.
+struct Entry {
+    sku: string
+    text: string
+}
+
+struct Warehouse {
+    items: Map<string, Item>
+    bins: Map<string, Bin>
+    orders: Vec<Order>
+    history: Vec<Entry>
+}
+
+extend Warehouse {
+    func new() -> Warehouse {
+        return Warehouse(items: Map.new(), bins: Map.new(), orders: Vec.new(),
+                         history: Vec.new())
+    }
+
+    // Total weight in a bin.
+    func load(self, bin: string) -> i64 {
+        mut total = 0
+        for sku in self.bins[bin].units.keys() {
+            total += self.bins[bin].units[sku] * self.items[sku].weight
+        }
+        return total
+    }
+
+    // Bin ids in the order pickers walk them: by zone, then by id.
+    func pick_order(self) -> Vec<string> {
+        mut ids = self.bins.keys().to_vec()
+        ids.sort_by(|a, b| {
+            let za = self.bins[a].zone
+            let zb = self.bins[b].zone
+            if za != zb { return za.compare(zb) }
+            return a.compare(b)
+        })
+        return ids
+    }
+
+    func find_order(self, id: string) -> usize? {
+        for i in 0..self.orders.len() {
+            if self.orders[i].id == id { return i }
+        }
+        return none
+    }
+
+    func record(mutate self, sku: string, text: string) {
+        self.history.push(Entry(sku: sku, text: text))
+    }
+}

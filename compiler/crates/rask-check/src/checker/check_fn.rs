@@ -219,10 +219,11 @@ impl TypeChecker {
         // ER20: Save outer accumulation state and detect if we should accumulate
         let old_accumulate = self.accumulate_errors;
         let old_inferred_errors = std::mem::take(&mut self.inferred_errors);
+        let old_whole_error_returns = std::mem::take(&mut self.whole_error_returns);
         let resolved_for_accum = self.ctx.apply(self.current_return_type.as_ref().unwrap());
         // The success side is already fixed (`-> T or _`, or a body that only
         // propagates): the error union can't take a `none` (ER47, below).
-        let success_pinned = matches!(resolved_for_accum, Type::Result { .. });
+        let success_pinned = matches!(&resolved_for_accum, Type::Result { ok, .. } if !matches!(self.ctx.apply(ok), Type::Var(_)));
         self.accumulate_errors = match &resolved_for_accum {
             Type::Var(_) => true,
             Type::Result { err, .. } => matches!(self.ctx.apply(err), Type::Var(_)),
@@ -236,11 +237,17 @@ impl TypeChecker {
         }
 
         // GC9: Infer self mode for private methods with unmodified self
+        // Giving `self` away makes it `take self`, which
+        // `infer_self_mode_from_places` decided and recorded with the
+        // signatures; else writing through it makes it `mutate self`.
         let self_param = f.params.iter().find(|p| p.name == "self");
+        let inferring = self_param.is_some_and(|sp| !sp.is_mutate && !sp.is_take && !f.is_pub);
+        let inferred_self_take = inferring && self.take_self_fns.contains(&f.id);
         let inferred_self_mutate = if let Some(sp) = self_param {
-            if !sp.is_mutate && !sp.is_take && !f.is_pub {
-                Self::body_assigns_self(&f.body)
-                    || self.current_self_type.clone().is_some_and(|t| self.body_mutates_self_place(&f.body, &t))
+            if inferring {
+                !inferred_self_take
+                    && (Self::body_assigns_self(&f.body)
+                        || self.current_self_type.clone().is_some_and(|t| self.body_mutates_self_place(&f.body, &t)))
             } else {
                 sp.is_mutate || sp.is_take
             }
@@ -250,7 +257,8 @@ impl TypeChecker {
 
         // Record it for lowering. A receiver reached through a field has to be
         // passed as that field's address for these, and MIR has no other way to
-        // know the mode was inferred rather than written (#702).
+        // know the mode was inferred rather than written (#702). An inferred
+        // `take self` owns its receiver, so lowering drops it there (#2737).
         if inferred_self_mutate {
             self.mutate_self_fns.insert(f.id);
         }
@@ -272,7 +280,7 @@ impl TypeChecker {
             if param.name == "self" {
                 if let Some(self_ty) = self.current_self_type.clone() {
                     sig_params.push(("self".to_string(), self_ty.clone()));
-                    if inferred_self_mutate || param.is_mutate || param.is_take {
+                    if inferred_self_mutate || inferred_self_take || param.is_mutate || param.is_take {
                         self.define_local("self".to_string(), self_ty.clone());
                     } else {
                         self.define_local_param("self".to_string(), self_ty.clone());
@@ -412,9 +420,43 @@ impl TypeChecker {
                         span,
                     });
                 } else {
-                    errors.push(ty);
+                    errors.push((ty, span));
                 }
             }
+            let whole_returns = std::mem::take(&mut self.whole_error_returns);
+            let whole_return_at = |span: rask_ast::Span| whole_returns.iter().any(|(_, s)| *s == span);
+            // With the whole return open, a `none` makes it a `T?`, and a
+            // `T?` has no error side (ER47). A `try` on a `T or E` beside it,
+            // or a returned `T or E`, is refused as it is under a written
+            // `-> T?`. Collected into one union instead, the `none` swallowed
+            // the error: lint said `i64?` and a failing `try` came back as
+            // `none` without a word.
+            if !success_pinned && errors.iter().any(|(t, _)| self.ctx.apply(t) == Type::None) {
+                let failures: Vec<_> =
+                    errors.iter().filter(|(t, _)| self.ctx.apply(t) != Type::None).cloned().collect();
+                if !failures.is_empty() {
+                    absence_refused = true;
+                    errors.retain(|(t, _)| self.ctx.apply(t) == Type::None);
+                    let ok = match &resolved_ret {
+                        Type::Result { ok, .. } => self.ctx.apply(ok),
+                        _ => Type::Error,
+                    };
+                    let return_ty = Type::option(ok.clone());
+                    for (ty, span) in failures {
+                        if whole_return_at(span) {
+                            self.errors.push(TypeError::Mismatch {
+                                expected: return_ty.clone(),
+                                found: Type::Result { ok: Box::new(ok.clone()), err: Box::new(self.ctx.apply(&ty)) },
+                                span,
+                                convert: Default::default(),
+                            });
+                        } else {
+                            self.errors.push(TypeError::TryErrorIntoOptional { return_ty: return_ty.clone(), span });
+                        }
+                    }
+                }
+            }
+            let errors: Vec<Type> = errors.into_iter().map(|(t, _)| t).collect();
             // Only recursive calls propagated: no error of its own to name,
             // so the error side is left for whatever else pins it.
             let error_union = if errors.is_empty() && own_err.is_some() && !absence_refused {
@@ -440,6 +482,24 @@ impl TypeChecker {
                     let _ = self.unify(&resolved_ret, &ret_result, f.span);
                 }
                 _ => {}
+            }
+            // A returned `T or E` has to carry the function's whole error
+            // side, as under a written signature: `return positive(n)` is a
+            // `Bad`, and a function that can also fail with `Other` wants
+            // `return try positive(n)`.
+            if let Type::Result { err, .. } = self.ctx.apply(&ret) {
+                let final_err = self.resolve_named(&self.ctx.apply(&err));
+                for (ty, span) in whole_returns {
+                    let ty = self.resolve_named(&self.ctx.apply(&ty));
+                    if ty != Type::None && ty != final_err && !matches!(final_err, Type::None | Type::Error | Type::Var(_)) {
+                        self.errors.push(TypeError::Mismatch {
+                            expected: final_err.clone(),
+                            found: ty,
+                            span,
+                            convert: Default::default(),
+                        });
+                    }
+                }
             }
         }
 
@@ -511,6 +571,7 @@ impl TypeChecker {
         // ER20: Restore outer accumulation state
         self.accumulate_errors = old_accumulate;
         self.inferred_errors = old_inferred_errors;
+        self.whole_error_returns = old_whole_error_returns;
 
         // @no_alloc enforcement: scan body for heap allocations
         if f.attrs.iter().any(|a| a.is("no_alloc")) {
@@ -804,7 +865,7 @@ impl TypeChecker {
     /// or `spawn` block, which leaves their own frame, nor one inside
     /// `try { … } catch`, which goes to the handler (ER18). The handler's own
     /// body can still propagate.
-    fn body_propagates(body: &[Stmt]) -> bool {
+    pub(super) fn body_propagates(body: &[Stmt]) -> bool {
         struct Finder(bool);
         impl<'a> rask_ast::visit::Visit<'a> for Finder {
             fn expr(&mut self, e: &'a Expr) -> bool {
@@ -1052,6 +1113,91 @@ impl TypeChecker {
                     if TypeChecker::expr_targets_self(iter)
                         && self.checker.self_place_type(iter, self.self_ty).is_some()
                     {
+                        self.found = true;
+                    }
+                }
+                !self.found
+            }
+        }
+        let mut scan = Scan { checker: self, self_ty, found: false };
+        rask_ast::visit::visit_body(body, &mut scan);
+        scan.found
+    }
+
+    /// GC9's `take self`: does the body give the receiver away? Read off the
+    /// declarations, for a place that is `self` or a field chain off it and
+    /// isn't Copy:
+    ///
+    /// - `return self.items`. Under a borrowed `self` that's the caller's
+    ///   value handed out under a second name (E0872).
+    /// - `Stats(tags: self.tags)`, `(self.tags, 1)`, `[self.tags]`: the new
+    ///   value would share the field with the caller's (E0909).
+    /// - `self.done()` where `done` is `take self`, written or inferred.
+    ///
+    /// Anything subtler (a `take` argument, a local bound to a field and then
+    /// returned) isn't inferred; the ownership check still refuses it and its
+    /// fix says to write `take self`. A `@resource` receiver isn't inferred
+    /// either: the interpreter's leak tracking reads `take self` off the
+    /// syntax, so an inferred one would be reported as never consumed.
+    /// Workaround; #2915 hands the decision to the interpreter and drops it.
+    pub(super) fn body_gives_away_self(&self, body: &[Stmt], self_ty: &Type) -> bool {
+        if self.types.is_linear_value(self_ty) {
+            return false;
+        }
+        struct Scan<'c> {
+            checker: &'c TypeChecker,
+            self_ty: &'c Type,
+            found: bool,
+        }
+        impl Scan<'_> {
+            /// `self` or a field chain off it, not Copy.
+            fn moves_self_place(&self, e: &Expr) -> bool {
+                let mut at = e;
+                while let ExprKind::Field { object, .. } = &at.kind {
+                    at = object;
+                }
+                matches!(&at.kind, ExprKind::Ident(n) if n == "self")
+                    && self
+                        .checker
+                        .self_place_type(e, self.self_ty)
+                        .is_some_and(|ty| !self.copies(&ty))
+            }
+
+            /// Copy, with the bounds the method and its block put on their
+            /// parameters: `T` moves, `T: Copy` doesn't.
+            fn copies(&self, ty: &Type) -> bool {
+                let bounds = &self.checker.current_type_param_bounds;
+                self.checker.types.is_copy_with(ty, &|n| bounds.contains_key(n), &|n| {
+                    bounds.get(n).is_some_and(|bs| {
+                        bs.iter().any(|b| crate::interfaces::bound_implies_copy(&self.checker.types.interface_name(b)))
+                    })
+                })
+            }
+        }
+        impl<'a> rask_ast::visit::Visit<'a> for Scan<'_> {
+            fn expr(&mut self, e: &'a Expr) -> bool {
+                match &e.kind {
+                    // A closure's `return` is the closure's.
+                    ExprKind::Closure { .. } => return false,
+                    ExprKind::StructLit { fields, .. } if fields.iter().any(|f| self.moves_self_place(&f.value)) => {
+                        self.found = true;
+                    }
+                    ExprKind::Tuple(parts) | ExprKind::Array(parts) if parts.iter().any(|p| self.moves_self_place(p)) => {
+                        self.found = true;
+                    }
+                    ExprKind::MethodCall { object, method, .. }
+                        if matches!(&object.kind, ExprKind::Ident(n) if n == "self")
+                            && self.checker.method_takes_self_ty(self.self_ty, method) =>
+                    {
+                        self.found = true;
+                    }
+                    _ => {}
+                }
+                !self.found
+            }
+            fn stmt(&mut self, st: &'a Stmt) -> bool {
+                if let StmtKind::Return(Some(e)) = &st.kind {
+                    if self.moves_self_place(e) {
                         self.found = true;
                     }
                 }

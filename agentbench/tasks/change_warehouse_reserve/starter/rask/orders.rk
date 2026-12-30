@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Orders: placing, shipping and cancelling them.
+
+// How an order would be picked from the bins as they are now: the picks, or
+// the first line that can't be filled and how many units it
+// is short.
+enum Plan {
+    Ready(picks: Vec<Pick>)
+    Short(qty: i64, sku: string)
+}
+
+// Merges lines that name the same item, keeping the first one's place.
+func merge_lines(lines: Vec<Line>) -> Vec<Line> {
+    mut merged: Vec<Line> = Vec.new()
+    for line in lines {
+        mut found = false
+        for i in 0..merged.len() {
+            if merged[i].sku == line.sku {
+                merged[i].qty += line.qty
+                found = true
+                break
+            }
+        }
+        if !found { merged.push(Line(sku: line.sku.clone(), qty: line.qty)) }
+    }
+    return merged
+}
+
+extend Warehouse {
+    // Takes each line from the bins in pick order, as much as each can give.
+    func plan(self, lines: Vec<Line>) -> Plan {
+        let order = self.pick_order()
+        mut picks: Vec<Pick> = Vec.new()
+        for line in lines {
+            mut need = line.qty
+            for id in order {
+                if need == 0 { break }
+                let free = self.bins[id].held(line.sku)
+                let amount = if free < need { free } else { need }
+                if amount > 0 {
+                    picks.push(Pick(bin: id.clone(), sku: line.sku.clone(), qty: amount))
+                    need -= amount
+                }
+            }
+            if need > 0 { return Plan.Short(qty: need, sku: line.sku.clone()) }
+        }
+        return Plan.Ready(picks: picks)
+    }
+
+    func place(mutate self, id: string, lines: Vec<Line>) -> string? {
+        if self.find_order(id)? { return "error: order {id} already exists" }
+        for line in lines {
+            if !self.items.contains(line.sku) { return "error: no item {line.sku}" }
+        }
+        self.orders.push(Order(id: id, lines: merge_lines(lines), status: Status.Open))
+        return none
+    }
+
+    // Picks an open order from the bins in pick order.
+    func ship(mutate self, id: string, mutate out: Vec<string>) -> string? {
+        let index = self.find_order(id) ?? return "error: no order {id}"
+        let status = self.orders[index].status
+        if status != Status.Open { return "error: order {id} is {status.name()}" }
+        match self.plan(self.orders[index].lines.clone()) {
+            Plan.Short(qty, sku) => return "error: order {id} short {qty} {sku}"
+            Plan.Ready(picks) => {
+                out.push("shipped {id}")
+                for pick in picks {
+                    self.bins[pick.bin].add_units(pick.sku, 0 - pick.qty)
+                    out.push("  pick {pick.bin} {pick.sku} {pick.qty}")
+                    self.record(pick.sku, "picked {pick.qty} from {pick.bin} for {id}")
+                }
+            }
+        }
+        self.orders[index].status = Status.Shipped
+        return none
+    }
+
+    func cancel(mutate self, id: string) -> string? {
+        let index = self.find_order(id) ?? return "error: no order {id}"
+        let status = self.orders[index].status
+        if status != Status.Open { return "error: order {id} is {status.name()}" }
+        self.orders[index].status = Status.Cancelled
+        return none
+    }
+}

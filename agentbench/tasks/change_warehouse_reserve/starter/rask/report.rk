@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Commands that only read the warehouse and print about it.
+
+extend Warehouse {
+    func stock(self, sku: string, mutate out: Vec<string>) -> string? {
+        if !self.items.contains(sku) { return "error: no item {sku}" }
+        mut total = 0
+        mut places: Vec<string> = Vec.new()
+        for id in self.pick_order() {
+            let held = self.bins[id].held(sku)
+            if held > 0 {
+                total += held
+                places.push("{id}:{held}")
+            }
+        }
+        let places_text = if places.is_empty() { "-" } else { places.join(",") }
+        out.push("{sku} total={total} bins={places_text}")
+        return none
+    }
+
+    func list_bins(self, zone: string?, mutate out: Vec<string>) {
+        mut shown = 0
+        for id in self.pick_order() {
+            let bin = self.bins[id]
+            if zone? as z {
+                if bin.zone != z { continue }
+            }
+            out.push("{id} zone={bin.zone} {bin.kind} load={self.load(id)}/{bin.cap} skus={bin.units.len()}")
+            shown += 1
+        }
+        if shown == 0 { out.push("no bins") }
+    }
+
+    func list_orders(self, mutate out: Vec<string>) {
+        if self.orders.is_empty() {
+            out.push("no orders")
+            return
+        }
+        for order in self.orders {
+            mut parts: Vec<string> = Vec.new()
+            for line in order.lines { parts.push("{line.sku}:{line.qty}") }
+            mut text = "{order.id} {order.status.name()} {parts.join(",")}"
+            if order.status == Status.Open {
+                match self.plan(order.lines.clone()) {
+                    Plan.Ready => text = "{text} (ready)"
+                    Plan.Short(qty, sku) => text = "{text} (short {qty} {sku})"
+                }
+            }
+            out.push(text)
+        }
+    }
+
+    // Items with fewer units than `threshold`, by name.
+    func low(self, threshold: i64, mutate out: Vec<string>) {
+        mut names = self.items.keys().to_vec()
+        names.sort()
+        mut found = false
+        for sku in names {
+            mut total = 0
+            for id in self.bins.keys() { total += self.bins[id].held(sku) }
+            if total < threshold {
+                out.push("low {sku} {total}")
+                found = true
+            }
+        }
+        if !found { out.push("low none") }
+    }
+
+    func show_history(self, sku: string, mutate out: Vec<string>) -> string? {
+        if !self.items.contains(sku) { return "error: no item {sku}" }
+        mut rows: Vec<string> = Vec.new()
+        for entry in self.history {
+            if entry.sku == sku { rows.push("  {entry.text}") }
+        }
+        if rows.is_empty() {
+            out.push("history {sku} empty")
+            return none
+        }
+        out.push("history {sku}")
+        for row in rows { out.push(row) }
+        return none
+    }
+
+    func zones(self, mutate out: Vec<string>) {
+        mut names: Vec<string> = Vec.new()
+        for id in self.bins.keys() {
+            let zone = self.bins[id].zone
+            if !names.contains(zone) { names.push(zone) }
+        }
+        names.sort()
+        if names.is_empty() { out.push("no zones") }
+        for zone in names {
+            mut count = 0
+            mut load = 0
+            mut cap = 0
+            for id in self.bins.keys() {
+                if self.bins[id].zone == zone {
+                    count += 1
+                    load += self.load(id)
+                    cap += self.bins[id].cap
+                }
+            }
+            out.push("zone {zone} bins={count} load={load}/{cap} fill={load * 100 / cap}%")
+        }
+    }
+}

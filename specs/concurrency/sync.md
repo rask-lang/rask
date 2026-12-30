@@ -190,7 +190,7 @@ with account.write() as data {
 | **DL1: Direct nesting** | Nested `with` on different sync primitives is a compile error |
 | **DL2: Same lock** | `with shared.read() as v { with shared.write() as v2 { ... } }` is a compile error |
 | **DL3: Indirect — your responsibility** | Locks acquired through function calls or dynamic dispatch are NOT detected |
-| **DL4: Multiple inline accesses** | Multiple `.read()`/`.write()` calls in the same expression is a compile error — same deadlock risk as DL1 |
+| **DL4: Multiple inline accesses** | Multiple `.read()`/`.write()` calls in the same expression is a compile error — same deadlock risk as DL1. Accesses on a `Local` box don't count: it takes no lock |
 
 ```
 ERROR [conc.sync/DL1]: nested lock acquisition

@@ -122,17 +122,6 @@ impl<'a> MirLowerer<'a> {
                 let (foff, fty, fsize) = self.field_offset_ty_size(&oty, field)?;
                 Some((base, off + foff, fty, fsize))
             }
-            // A deref through an `Owned` is a borrow, and `Owned<T>` is
-            // transparent — `(*p).x` is the same place as `p.x` (mem.owned/OW3).
-            // A raw pointer keeps its deref; that load is real.
-            ExprKind::Unary { op: rask_ast::expr::UnaryOp::Deref, .. } => {
-                let inner = self.peel_owned_deref(expr);
-                if std::ptr::eq(inner, expr) {
-                    None
-                } else {
-                    self.lower_place_chain(inner)
-                }
-            }
             _ => None,
         }
     }
@@ -145,8 +134,14 @@ impl<'a> MirLowerer<'a> {
     fn note_linear_write(&mut self, target: &Expr, value: &MirOperand, holds_nothing: bool) {
         let tracked = match &target.kind {
             ExprKind::Field { .. } => true,
-            ExprKind::Ident(name) => self.meta(name).is_some_and(|m| m.assigns_through),
-            _ => false,
+            // A binding placed over storage it doesn't own (`with m.write()
+            // as c`, `with v[i] as c`) writes over that storage, as a
+            // `mutate` parameter does.
+            ExprKind::Ident(name) => {
+                self.meta(name).is_some_and(|m| m.assigns_through)
+                    || self.locals.get(name).is_some_and(|(l, _)| self.placed_locals.contains_key(l))
+            }
+            _ => self.heap_deref_operand(target).is_some(),
         };
         if !tracked {
             return;
@@ -155,7 +150,11 @@ impl<'a> MirLowerer<'a> {
         if !self.ctx.type_defs.release_loses(&ty) {
             return;
         }
-        let shown = Self::place_text(target);
+        // A whole payload reads as `*h`, not the `(*h)` a field path on it needs.
+        let shown = match self.heap_deref_operand(target) {
+            Some(boxed) => format!("*{}", Self::place_text(boxed)),
+            None => Self::place_text(target),
+        };
         let mut through = None;
         let mut cur = target;
         while let ExprKind::Field { object, .. } = &cur.kind {
@@ -175,13 +174,14 @@ impl<'a> MirLowerer<'a> {
         let whole = matches!(target.kind, ExprKind::Ident(_));
         if whole && empty_tags.is_empty() {
             through = Some(crate::Through::Caller);
-        } else if !whole && through.is_none() && !matches!(cur.kind, ExprKind::Ident(_)) {
+        } else if !whole && through.is_none() && !matches!(cur.kind, ExprKind::Ident(_)) && self.heap_deref_operand(cur).is_none() {
             through = Some(crate::Through::Element(Self::place_text(cur)));
         }
         // A part of a `mutate` parameter can be moved out (`let old = h.c`)
         // but not consumed in place: `h.c.close()` gives away part of a
         // borrow. Offer only the move-out form there.
-        let borrowed_root = matches!(&cur.kind, ExprKind::Ident(root) if self.meta(root).is_some_and(|m| m.assigns_through));
+        let borrowed_root = matches!(&cur.kind, ExprKind::Ident(root) if self.meta(root).is_some_and(|m| m.assigns_through)
+            || self.locals.get(root).is_some_and(|(l, _)| self.placed_locals.contains_key(l)));
         let consume = if borrowed_root { Vec::new() } else { self.ctx.type_defs.consume_calls(&ty, &shown) };
         let value = match value {
             MirOperand::Local(l) => Some(*l),
@@ -190,7 +190,8 @@ impl<'a> MirLowerer<'a> {
         let at = self.builder.current_span();
         let mut parts = Vec::new();
         self.linear_parts(&ty, 0, &mut parts);
-        self.builder.note_linear_write(crate::LinearWrite { value, at, shown, consume, through, parts, empty_tags, holds_nothing });
+        let payload = self.heap_deref_operand(target).is_some();
+        self.builder.note_linear_write(crate::LinearWrite { value, at, shown, consume, through, parts, empty_tags, holds_nothing, payload });
     }
 
     /// The byte ranges of a `ty` at `base` that hold something to consume.
@@ -259,25 +260,16 @@ impl<'a> MirLowerer<'a> {
         self.note_lent_replacement_record(replacement);
     }
 
-    /// Strip derefs that are borrows through a transparent `Owned`, leaving a
-    /// raw-pointer deref alone. `Owned<T>` is `T` to the checker, so `*p` names
-    /// the same storage as `p`; treating it as a place of its own left the
-    /// store matching no arm at all and silently dropped it (#737).
-    pub(crate) fn peel_owned_deref<'e>(&self, expr: &'e Expr) -> &'e Expr {
-        let mut cur = expr;
-        while let ExprKind::Unary {
-            op: rask_ast::expr::UnaryOp::Deref, operand,
-        } = &cur.kind {
-            let operand_is_raw = matches!(
-                self.ctx.lookup_raw_type(operand.id).map(|t| self.ctx.type_to_mir(&t)),
-                Some(MirType::RawPtr)
-            );
-            if operand_is_raw {
-                return cur;
-            }
-            cur = operand;
-        }
-        cur
+    /// `*b` on a `Heap`: the operand, when `expr` is one. The payload lives
+    /// in the block the box points at, so `*b` is a place of its own, not
+    /// the box.
+    pub(crate) fn heap_deref_operand<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
+        let ExprKind::Unary { op: rask_ast::expr::UnaryOp::Deref, operand } = &expr.kind else { return None };
+        let heap = self
+            .ctx
+            .lookup_raw_type(operand.id)
+            .is_some_and(|t| matches!(self.ctx.type_to_mir(&t), MirType::Heap(_)));
+        heap.then_some(&**operand)
     }
 
     /// True when `expr` is a `Vec`.
@@ -440,6 +432,12 @@ impl<'a> MirLowerer<'a> {
         // 8-byte pointer instead, so `s.text = "lit"` left
         // the address of the constant in a 16-byte string
         // field and the field read back as garbage.
+        // `*hv = …` writes the payload: named `*hv`, not the box.
+        let shown = match self.heap_deref_operand(target) {
+            Some(boxed) => format!("*{}", Self::place_text(boxed)),
+            None => Self::place_text(target),
+        };
+        self.builder.note_stored_place(shown);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
             addr: base,
             offset,
@@ -996,12 +994,6 @@ impl<'a> MirLowerer<'a> {
 
             StmtKind::Assign { target, value, .. } => {
                 let reuses_old = self.ctx.field_reuses.contains(&stmt.id) || self.take_writes.contains(&stmt.id);
-                // mem.owned/OW3: `*p = v` writes through a borrow of a
-                // transparent `Owned`, so it names the same place as `p = v`.
-                // Left as a Deref target it matched no arm below and the store
-                // was dropped on the floor — native printed the old value back
-                // with no error at all (#737).
-                let target = self.peel_owned_deref(target);
                 self.note_lent_replacement(target, stmt.span);
                 // `c = if cond { c } else { new }`: on one way in the new value
                 // is the old one, on the other the old one is garbage. Which
@@ -1094,7 +1086,7 @@ impl<'a> MirLowerer<'a> {
                 if matches!(&target.kind, ExprKind::Field { .. } | ExprKind::Index { .. })
                     && self.through_pointer(target)
                 {
-                    let (addr, ty) = self.pointer_place_address(target)?;
+                    let (addr, ty) = self.pointer_place_address(target, true)?;
                     self.emit_pointer_check(&addr, true, rask_layout::size_of(&ty, self.ctx.target()) as i64);
                     let addr = match addr {
                         MirOperand::Local(id) => id,
@@ -1500,6 +1492,7 @@ impl<'a> MirLowerer<'a> {
                         // pointer) is stored into at its address. Reading
                         // the object would give a copy to store into.
                         if let Some((addr, oty)) = self.place_addr(object)? {
+                            let (addr, oty) = self.follow_boxes(addr, oty);
                             if let (MirOperand::Local(base), Some((offset, fty, fsize))) =
                                 (&addr, self.field_offset_ty_size(&oty, field))
                             {
@@ -1682,6 +1675,19 @@ impl<'a> MirLowerer<'a> {
                                 }
                             }
                         }
+                    }
+                    // `*b = v` on a `Heap` writes the payload: the value in
+                    // the block goes back first (a no-op on one moved out,
+                    // whose slot the take zeroed), and the box keeps the
+                    // block. Read as `b = v` it overwrote the box (#2637).
+                    ExprKind::Unary { op: UnaryOp::Deref, .. } if self.heap_deref_operand(target).is_some() => {
+                        let boxed = self.heap_deref_operand(target).expect("just checked");
+                        let Some((MirOperand::Local(base), payload)) = self.place_addr(boxed)? else {
+                            return Err(LoweringError::InvalidConstruct("`*b = v` on a box with no block to write".into()));
+                        };
+                        let size = rask_layout::size_of(&payload, self.ctx.target());
+                        let val_op = self.as_slot_value(val_op, &payload);
+                        return self.store_into_place(base, 0, payload, size, None, val_op, val_ty, target, reuses_old, None);
                     }
                     // Deref assignment: *ptr = value → Store through pointer
                     ExprKind::Unary { op: UnaryOp::Deref, operand } => {
@@ -2345,23 +2351,20 @@ impl<'a> MirLowerer<'a> {
     /// result, a temporary).
     pub(crate) fn place_addr(&mut self, expr: &Expr) -> Result<Option<(MirOperand, MirType)>, LoweringError> {
         if self.through_pointer(expr) {
-            let (addr, ty) = self.pointer_place_address(expr)?;
+            let (addr, ty) = self.pointer_place_address(expr, true)?;
             self.emit_pointer_check(&addr, true, rask_layout::size_of(&ty, self.ctx.target()) as i64);
             return Ok(Some((addr, ty)));
         }
-        if let ExprKind::Unary { op: rask_ast::expr::UnaryOp::Deref, operand } = &expr.kind {
-            if !std::ptr::eq(self.peel_owned_deref(expr), expr) {
-                // A box already names its payload here (`h` and `*h` are the
-                // same place), so a deref adds a step only when what it
-                // reaches is itself a box or link: in `**hh` the outer box's
-                // payload is a word that has to be loaded to reach the inner
-                // one. Peeling both derefs handed `mutate **hh` the outer
-                // block, and the callee wrote past it (#2522).
-                if self.deref_reaches_word(expr) {
-                    return Ok(self.place_slot(expr)?.map(|(at, ty)| self.held_value(at, ty)));
-                }
-                return self.place_addr(operand);
+        // A box already names its payload here (`h` and `*h` are the same
+        // place), so a deref adds a step only when what it reaches is itself
+        // a box or link: in `**hh` the outer box's payload is a word that has
+        // to be loaded to reach the inner one. Peeling both derefs handed
+        // `mutate **hh` the outer block, and the callee wrote past it (#2522).
+        if let Some(boxed) = self.heap_deref_operand(expr) {
+            if self.deref_reaches_word(expr) {
+                return Ok(self.place_slot(expr)?.map(|(at, ty)| self.held_value(at, ty)));
             }
+            return self.place_addr(boxed);
         }
         match &expr.kind {
             ExprKind::Ident(name) => {
@@ -2425,6 +2428,9 @@ impl<'a> MirLowerer<'a> {
             }
             ExprKind::Field { object, field, .. } => {
                 let Some((base, base_ty)) = self.place_addr(object)? else { return Ok(None) };
+                // `hh.n` on a `Heap<Heap<Item>>` reaches through every box
+                // (mem.heap/HP5).
+                let (base, base_ty) = self.follow_boxes(base, base_ty);
                 let Some((foff, fty, fsize)) = self.field_offset_ty_size(&base_ty, field) else { return Ok(None) };
                 let at = self.offset_address(base, MirOperand::Constant(MirConst::Int(foff as i64)));
                 self.builder.note_field_addr(at, fsize);
@@ -2491,6 +2497,16 @@ impl<'a> MirLowerer<'a> {
         let dst = self.builder.alloc_temp(ty);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) }));
         dst
+    }
+
+    /// A place holding boxes in boxes, as the innermost payload: what a
+    /// field is read from, `hh.n` on a `Heap<Heap<Item>>` (mem.heap/HP5).
+    fn follow_boxes(&mut self, mut addr: MirOperand, mut ty: MirType) -> (MirOperand, MirType) {
+        while matches!(ty, MirType::Heap(_)) {
+            let slot = self.operand_local(addr, MirType::Ptr);
+            (addr, ty) = self.held_value(slot, ty);
+        }
+        (addr, ty)
     }
 
     fn held_value(&mut self, slot: crate::LocalId, ty: MirType) -> (MirOperand, MirType) {
@@ -2702,7 +2718,7 @@ impl<'a> MirLowerer<'a> {
             .filter(|v| !matches!(v.kind, crate::ViewKind::Box { .. }))
             .cloned();
         if let Some(mut view) = carried {
-            view.path = format!("{}.{}", view.path, seg);
+            view.path = if view.path.starts_with('*') { format!("({}).{}", view.path, seg) } else { format!("{}.{}", view.path, seg) };
             view.ty = ty_text;
             view.at = init.span;
             view.bound = None;
@@ -2926,17 +2942,23 @@ impl<'a> MirLowerer<'a> {
         // of a `[Heap<T>; N]`) is a view: the container's release pays for
         // it, so the name owes nothing (mem.borrowing/E4). So is one that
         // wraps it (`let o: Heap<T>? = boxes[0]`).
+        // A name for a box's payload (`let hi = *ho` of a `Heap<Heap<T>>`)
+        // is lent the same way: `ho`'s drop frees what it holds.
+        // So is a name for a field (`let x = p.a` of a `Heap<T>` field):
+        // `p` frees it unless the name hands it on, which moves the part
+        // out (mem.ownership/O12).
         //
-        // An `if`/`match` whose every arm is such an element is one too
-        // (#2480): `let x = if k == 1 { c[0] } else { c[1] }` names whichever
-        // element the arms picked, and `c` still pays for both.
-        let joined_elements = matches!(init_op, MirOperand::Local(l) if self.builder.joins_element_views(l));
-        let element_view = joined_elements
-            || self
-                .viewing_local(init)
-                .and_then(|v| self.builder.view(v))
-                .is_some_and(|v| matches!(v.kind, crate::ViewKind::Element { .. }));
-        let linear = !element_view && binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
+        // An `if`/`match` whose every arm is such a read is one too (#2480):
+        // `let x = if k == 1 { c[0] } else { c[1] }` names whichever element
+        // the arms picked, and `c` still pays for both.
+        // A `loop`'s join isn't an expression value noted where it's lowered.
+        let joined_views = matches!(init_op, MirOperand::Local(l) if self.builder.is_held_join(l) || self.builder.joins_held_views(l));
+        if let (true, MirOperand::Local(l)) = (joined_views, &init_op) {
+            self.builder.note_held_join(*l);
+        }
+        let held_view = joined_views
+            || self.viewing_local(init).and_then(|v| self.builder.view(v)).is_some_and(crate::View::held_where_read);
+        let linear = !held_view && binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
         let local_box = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.holds_local_box(t));
         let debts = binding_checked.as_ref().filter(|_| linear).map(|t| self.field_debts(t, 0)).unwrap_or_default();
         let consume = binding_checked.as_ref().filter(|_| linear).map(|t| self.owed(t, name)).unwrap_or_default();
@@ -2951,7 +2973,7 @@ impl<'a> MirLowerer<'a> {
         // Nor a join of elements: renamed, each arm's element would be stored
         // into a name, which the view check reads as a second owner. Left
         // unnamed, the view check joins the arms' views into it.
-        if matches!(var_ty, MirType::Heap(_)) && !joined_elements {
+        if matches!(var_ty, MirType::Heap(_)) && !joined_views {
             if let MirOperand::Local(src) = init_op {
                 if matches!(self.builder.local_type(src), Some(MirType::Heap(_))) && self.builder.is_temp(src) {
                     self.builder.name_local(src, name.to_string());
@@ -3201,10 +3223,7 @@ impl<'a> MirLowerer<'a> {
         // view the block's fields, which the views pass refuses to hand on.
         let (src_op, src_ty) = match slot {
             Some((id, ty)) => (MirOperand::Local(id), ty),
-            None => {
-                let (op, ty) = self.lower_expr(init)?;
-                self.peel_heap_value(op, ty)
-            }
+            None => self.lower_scrutinee(init)?,
         };
         // The checker's field types, for a copy out of borrowed storage. The
         // layout's are as written, so a struct-typed field there is a name

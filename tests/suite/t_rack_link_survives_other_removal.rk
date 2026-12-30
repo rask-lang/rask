@@ -48,3 +48,17 @@ test "removing past it in a nested vector" {
     assert a.fd == 3
 }
 
+
+test "overwriting a variable that held a different removed rack" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    v.push(Rack.new())
+    let empty = v.remove(1)
+    let mine = v.remove(0)
+    mut keep = empty
+    keep = mine
+    assert a.fd == 4
+    discard keep
+}

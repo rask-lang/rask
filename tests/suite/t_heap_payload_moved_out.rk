@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `*h` handed to a `take` parameter moves the payload out of the box,
+// leaving `h` to free an empty block: through the builtin `drop` (#2781)
+// and from inside an `if` the argument picks (#2783). Read in place, the
+// payload was freed twice. The leak gate runs this file.
+import memory.Heap
+
+struct Big { v: Vec<i64>, s: string, n: i64 }
+
+func mk(n: i64) -> Big {
+    return Big(v: Vec.from([n, n + 1]), s: "a string well past the inline size {n}", n: n)
+}
+
+func eat(take b: Big) -> i64 {
+    return b.n + b.v[1] - b.v[0] + 1
+}
+
+test "dropping a box's payload leaves the box to free nothing" {
+    let hh = Heap(Heap(mk(1)))
+    ensure drop(hh)
+    drop(*hh)
+    let hv = Heap(Vec.from(["first string well past the inline size", "second"]))
+    ensure drop(hv)
+    drop(*hv)
+}
+
+test "a payload picked by an if is moved into a take parameter" {
+    let h2 = Heap(mk(2))
+    ensure drop(h2)
+    let k = 2
+    assert eat(if k > 1 { *h2 } else { mk(3) }) == 4
+    let h5 = Heap(mk(5))
+    ensure drop(h5)
+    assert eat(if k > 5 { mk(6) } else { *h5 }) == 7
+}
+
+test "a payload picked by an if is moved into a vec" {
+    let h7 = Heap(mk(7))
+    ensure drop(h7)
+    let k = 1
+    mut keep: Vec<Big> = Vec.new()
+    keep.push(if k == 1 { *h7 } else { mk(8) })
+    assert keep[0].s.len() == 36
+}

@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A private method with a bare `self` that gives the receiver away is
+// `take self` (GC9). `return self.items` from a borrowed `self` was refused
+// as handing out the caller's vector under a second name (E0872), though the
+// spec says the mode is inferred from the body (#2737). Now the call moves the
+// receiver and the method owns it, so nothing is freed twice or leaked.
+
+struct Stats {
+    count: usize
+    items: Vec<string>
+}
+
+struct Builder {
+    items: Vec<string>
+    name: string
+}
+
+extend Builder {
+    func done(take self) -> Vec<string> {
+        return self.items
+    }
+
+    // A field given away.
+    func finish(self) -> Vec<string> {
+        return self.items
+    }
+
+    // A `take self` method called on `self`: it was inferred `mutate`.
+    func chained(self) -> Vec<string> {
+        return self.done()
+    }
+
+    // Writes, then gives the whole receiver away: `take` wins over `mutate`.
+    func grab(self) -> Builder {
+        self.items.push("late")
+        return self
+    }
+
+    // A field moved into a new value: `Stats` would share it with the caller.
+    func into_stats(self) -> Stats {
+        return Stats(count: self.items.len(), items: self.items)
+    }
+
+    func pair(self) -> (Vec<string>, string) {
+        return (self.items, self.name)
+    }
+
+    // A string field is Copy, so returning it lends nothing: still a borrow.
+    func label(self) -> string {
+        return self.name
+    }
+
+    // Only reads: stays a borrow, and the caller keeps its value.
+    func count(self) -> usize {
+        return self.items.len()
+    }
+}
+
+func make() -> Builder {
+    mut v = Vec.new()
+    v.push("a")
+    v.push("b")
+    return Builder(items: v, name: "x")
+}
+
+test "a private method that returns a field of self takes self" {
+    let v = make().finish()
+    assert v.len() == 2
+    let b = make()
+    let w = b.finish()
+    assert w[1] == "b"
+}
+
+test "calling a take self method on self takes self" {
+    let b = make()
+    let w = b.chained()
+    assert w[0] == "a"
+}
+
+test "returning self after a write takes self" {
+    let c = make()
+    let g = c.grab()
+    assert g.count() == 3
+    assert g.name == "x"
+}
+
+test "a field moved into a struct or tuple takes self" {
+    let b = make()
+    let s = b.into_stats()
+    assert s.count == 2
+    assert s.items[0] == "a"
+    let c = make()
+    let p = c.pair()
+    assert p.0.len() == 2
+    assert p.1 == "x"
+}
+
+test "a reader keeps the receiver" {
+    let b = make()
+    assert b.label() == "x"
+    assert b.count() == 2
+    assert b.label() == "x"
+}

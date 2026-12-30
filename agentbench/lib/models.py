@@ -143,7 +143,7 @@ class MockModel(Model):
 
     def __init__(self, spec: str, reference: str = "", fence: str = "rask"):
         self.spec = spec
-        self.reference = reference
+        self.reference = reference  # a whole reply, fenced as the task asks
         self.fence = fence
         self.calls = 0
         self.name = f"mock:{spec}"
@@ -155,8 +155,9 @@ class MockModel(Model):
 
     def complete(self, system: str, messages: list[dict]) -> Reply:
         self.calls += 1
-        body = self.reference if self.calls >= self.solve_at else _GARBAGE
-        return Reply(text=f"```{self.fence}\n{body.strip()}\n```", input_tokens=0, output_tokens=0)
+        text = (self.reference if self.calls >= self.solve_at
+                else f"```{self.fence}\n{_GARBAGE.strip()}\n```")
+        return Reply(text=text, input_tokens=0, output_tokens=0)
 
 
 # --- claude CLI -------------------------------------------------------------
@@ -370,7 +371,8 @@ class ApiModel(Model):
 
 def build(spec: str, reference: str = "", *, fence: str = "rask",
           effort: str | None = None) -> Model:
-    """Turn a `--model` string into an adapter. `reference` and `fence` feed the mocks."""
+    """Turn a `--model` string into an adapter. `reference` (the reply a
+    correct answer would be) and `fence` feed the mocks."""
     kind, _, rest = spec.partition(":")
     if kind == "mock":
         return MockModel(rest or "reference", reference, fence)
