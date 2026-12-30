@@ -1698,6 +1698,13 @@ impl<'a> MirContext<'a> {
             _ => return None,
         };
         let value = self.container_value(ty)?;
+        // A link key names its node as a link value does: the delete drops the
+        // entry either way.
+        let key_is_link = register == "rask_link_register_map"
+            && self.lang_args(ty, rask_types::LangItem::Map).and_then(|a| a.first()).is_some_and(|k| {
+                let rask_types::GenericArg::Type(k) = k;
+                self.is_link_type(k.as_option().unwrap_or(k))
+            });
         // `Vec<Link<T>?>` holds edges the same as `Vec<Link<T>>`; its `none`
         // entries are skipped by the registration. So does a `Vec<Cursor>`,
         // whose elements hold links inside them (#1804): the runtime finds
@@ -1705,7 +1712,7 @@ impl<'a> MirContext<'a> {
         // Links an inner container holds are that container's to record: it
         // is a holder of its own. Asked of the outer one, the runtime would
         // read the inner handles as links (#1804 review).
-        self.type_holds_link_directly(value, 0).then_some(register)
+        (key_is_link || self.type_holds_link_directly(value, 0)).then_some(register)
     }
 
     /// Whether a value of `ty` holds a link anywhere inside it: itself, a
