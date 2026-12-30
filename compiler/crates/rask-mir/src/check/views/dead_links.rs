@@ -1744,7 +1744,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // out of it (#2713).
     // The closure values a statement may run: the one it calls, and any it
     // hands to a call (`ThreadPool.spawn { .. }`, `run_it(f)`) or stores,
-    // which may run later. Copying, building or releasing one runs nothing.
+    // which may run later, and every closure those captured, which they may
+    // call. Copying, building or releasing one runs nothing.
     let closures_run = |stmt: &MirStmt| -> Vec<LocalId> {
         if matches!(
             stmt.kind,
@@ -1758,7 +1759,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         ) {
             return Vec::new();
         }
-        uses::stmt_uses(stmt).into_iter().filter(|c| frame.closure_fn.contains_key(c)).collect()
+        let mut run: Vec<LocalId> = uses::stmt_uses(stmt).into_iter().flat_map(|c| footprint_closures(frame, c)).collect();
+        run.sort();
+        run.dedup();
+        run
     };
     let closure_emptied = |at: (usize, usize), closure: LocalId| -> Vec<(LocalId, LinkLoss)> {
         let Some((body, captures)) = frame.closure_fn.get(&closure) else { return Vec::new() };
@@ -2692,7 +2696,10 @@ pub(super) fn closure_kills(
                     emptied.push((at.0, 0, u32::MAX));
                 }
             }
-            // What a closure it calls deletes isn't known here.
+            // A closure it captured is counted where this one runs, as a
+            // closure that may run with it (`spawn { plain() }`). What one
+            // made in this body deletes isn't known here.
+            MirStmtKind::ClosureCall { closure, .. } if capture_of(*closure).is_some() => {}
             MirStmtKind::ClosureCall { .. } => return Some(Kill::Every),
             _ => {}
         }

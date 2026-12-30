@@ -229,6 +229,13 @@ func emptied_by_a_closure() {
     // ERROR: the task may already have emptied the vector [E0328]
     println("{c.fd}")
     h.join()!
+    rs.push(Rack.new())
+    let d = rs[0].insert(Conn(fd: 4))
+    let inner = || { rs.clear() }
+    let outer = || { inner() }
+    outer()
+    // ERROR: `outer` called the closure that emptied the vector [E0328]
+    println("{d.fd}")
 }
 
 func main() {
