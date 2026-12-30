@@ -575,9 +575,29 @@ impl TypeChecker {
         // A coercion whose value nothing settled gets the one answer left: into
         // `T?` the value is the payload (#1026), into `any I` it is the
         // interface. Any other has nothing to check.
+        //
+        // A `*x` whose operand nothing ever described is a raw read: not
+        // knowing isn't the same as knowing it's safe.
         let shapes = std::mem::take(&mut self.deferred_shapes);
         for c in shapes {
             match c {
+                TypeConstraint::Deref { operand, result, span, in_unsafe, assign_target } => {
+                    if !matches!(self.ctx.apply(&operand), Type::Var(_)) {
+                        let c = TypeConstraint::Deref { operand, result, span, in_unsafe, assign_target };
+                        if let Err(e) = self.solve_constraint(c) {
+                            self.errors.push(e);
+                        }
+                        continue;
+                    }
+                    self.note_pointer_deref(span, in_unsafe, assign_target);
+                    let pointee = self.ctx.fresh_var();
+                    let read = self
+                        .unify(&operand, &Type::RawPtr(Box::new(pointee.clone())), span)
+                        .and_then(|_| self.unify(&result, &pointee, span));
+                    if let Err(e) = read {
+                        self.errors.push(e);
+                    }
+                }
                 TypeConstraint::Coerce { value, target, span, .. } => {
                     if !matches!(self.ctx.apply(&value), Type::Var(_)) {
                         continue;
@@ -1358,7 +1378,14 @@ impl TypeChecker {
                 self.note_pointer_deref(span, in_unsafe, assign_target);
                 (**inner).clone()
             }
-            Type::Var(_) if !self.final_shape_pass => {
+            // Still open: wait. The operand may be a call to an unannotated
+            // function whose copy is only checked once every body has been
+            // walked, so the end of this body is too early to give up on it.
+            // `let b = make(5); *b` with `func make(n) { return Heap(n) }`
+            // guessed a raw pointer here and the copy's `Heap<i64>` return
+            // then clashed with `*_` (#3090). What nothing ever settles gets
+            // the raw-read answer in `settle_deferred_before_defaults`.
+            Type::Var(_) => {
                 self.ctx.add_constraint(TypeConstraint::Deref {
                     operand,
                     result,
@@ -1367,14 +1394,6 @@ impl TypeChecker {
                     assign_target,
                 });
                 return Ok(false);
-            }
-            // Nothing ever said what the operand is. Not knowing isn't the
-            // same as knowing it's safe, so it's a raw read.
-            Type::Var(_) => {
-                self.note_pointer_deref(span, in_unsafe, assign_target);
-                let pointee = self.ctx.fresh_var();
-                self.unify(&operand, &Type::RawPtr(Box::new(pointee.clone())), span)?;
-                pointee
             }
             t if matches!(t.as_option(), Some(Type::RawPtr(_))) => {
                 let inner = match t.as_option() {
