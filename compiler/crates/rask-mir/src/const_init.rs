@@ -36,6 +36,7 @@ pub fn build_const_init_all(id: crate::FuncId, thunks: &[crate::FuncId]) -> MirF
         field_addrs: Default::default(),
         array_views: Default::default(),
         writable_views: Default::default(),
+        handle_temps: Default::default(),
         parts: Default::default(),
         frees: Default::default(),
         hand_drops: Default::default(),

@@ -958,8 +958,6 @@ fn field_path(layouts: &[rask_layout::StructLayout], layout: usize, off: u32, le
     })
 }
 
-/// What the ownership check on MIR finds (v0.8 part B, #2123). A generic
-/// body lowered at several instances reports each mistake once.
 /// E1037 at the first const of `cycle`, with each read along it.
 fn const_cycle_diagnostic(input: &BackEnd, cycle: &crate::const_order::ConstCycle) -> Diagnostic {
     let span_of = |key: &str| {
@@ -983,16 +981,20 @@ fn const_cycle_diagnostic(input: &BackEnd, cycle: &crate::const_order::ConstCycl
     d.with_help("break the loop: give one of them a value that reads neither")
 }
 
+/// What the ownership check on MIR finds (v0.8 part B, #2123). A generic
+/// body lowered at several instances reports each mistake once.
 pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> {
-    let (target, fields, functions, cycle) =
+    let (target, fields, copy, functions, cycle) =
         lower_then(input, &Entry::Main, true, |ctx, functions, consts| {
-            Ok((ctx.target(), ctx.field_types(), functions, consts.cycle))
+            let fields = ctx.field_types();
+            let copy = ctx.copy_layouts(&fields);
+            Ok((ctx.target(), fields, copy, functions, consts.cycle))
         })?;
     if let Some(cycle) = cycle {
         return Ok(vec![const_cycle_diagnostic(input, &cycle)]);
     }
     let modes = rask_mir::check::modes_of(&functions);
-    let program = rask_mir::check::views::Program::of(&functions, target, fields, &modes);
+    let program = rask_mir::check::views::Program::of(&functions, target, fields, copy, &modes);
     let layouts = &input.mono.struct_layouts;
     let findings: Vec<Vec<rask_mir::check::Finding>> = functions
         .iter()
@@ -1360,7 +1362,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::PointedAtGiven { given, freed, holder, at } => (K::PointedAtGiven { given, freed, holder }, at),
                 Finding::PointedAtChanged { changed, holder, in_body, at } => (K::PointedAtChanged { changed, holder, in_body }, at),
-                Finding::OutlivesLimit { value, limit, into, caller, link, carried, at } => {
+                Finding::OutlivesLimit { value, limit, limiter, into, caller, task, link, carried, at } => {
                     let kind = if link {
                         K::LinkOutlivesRack {
                             link: value.unwrap_or_else(|| limit.clone()),
@@ -1376,10 +1378,12 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             name: into.clone().or(value).unwrap_or_else(|| "<closure>".to_string()),
                             points_at: Some(limit),
                             via: match (&into, caller) {
+                                _ if task => rask_mir::check::error::ClosureEscape::Task,
                                 (None, _) => rask_mir::check::error::ClosureEscape::Return,
                                 (Some(_), true) => rask_mir::check::error::ClosureEscape::Caller,
                                 (Some(_), false) => rask_mir::check::error::ClosureEscape::Block,
                             },
+                            limiter,
                         }
                     };
                     (kind, at)

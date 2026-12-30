@@ -717,6 +717,13 @@ RaskJsonShape *rask_json_shape_ref(RaskJsonShape *target) {
     return s;
 }
 
+// Point a back-reference made before its target existed: a newtype that
+// holds itself is a Vec's or Map's shape, made after its element's.
+void rask_json_shape_ref_bind(RaskJsonShape *ref, RaskJsonShape *target) {
+    ref->elem = target;
+    ref->slot = target->slot;
+}
+
 void rask_json_shape_free(RaskJsonShape *s) {
     if (!s || s->is_static) return;
     if (s->kind == RASK_JSHAPE_REF) {

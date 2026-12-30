@@ -1039,6 +1039,17 @@ impl TypeTable {
         self.declared_types.get(&decl).copied()
     }
 
+    /// The signature filed on `id` for the method declaration `decl`.
+    pub(super) fn method_by_decl_mut(&mut self, id: TypeId, decl: NodeId) -> Option<&mut rask_types::MethodSig> {
+        match self.get_mut(id)? {
+            TypeDef::Struct { methods, .. }
+            | TypeDef::Enum { methods, .. }
+            | TypeDef::NominalAlias { methods, .. }
+            | TypeDef::Primitive { methods, .. } => methods.iter_mut().find(|m| m.decl == Some(decl)),
+            _ => None,
+        }
+    }
+
     /// Note that `decl` declares methods on `id`.
     pub fn record_method_decl(&mut self, id: TypeId, decl: NodeId) {
         let decls = self.type_method_decls.entry(id).or_default();
@@ -5148,6 +5159,12 @@ impl TypeTable {
     /// Is this name a type parameter of whatever is being checked?
     pub fn is_type_param_in_scope(&self, name: &str) -> bool {
         self.type_param_scope.iter().any(|p| p.bound.is_none() && p.name == name)
+    }
+
+    /// Does an enclosing scope already give this name a meaning: a
+    /// parameter, or one bound to a type (`bind_type_params`)?
+    pub fn names_type_param(&self, name: &str) -> bool {
+        self.type_param_scope.iter().any(|p| p.name == name)
     }
 
     /// Is this name a parameter something encloses by writing it out: the

@@ -823,6 +823,7 @@ pub enum OwnershipErrorKind {
         name: String,
         points_at: Option<String>,
         via: ClosureEscape,
+        limiter: Limiter,
     },
 
     /// MC1 / S5: `changed` written, resized or lent `mutate` while `holder`,
@@ -1174,4 +1175,19 @@ pub enum ClosureEscape {
     /// Stored in a `mutate` parameter: the caller's variable, which outlives
     /// the call.
     Caller,
+    /// Carried by a task whose handle leaves its block, or sent on a channel:
+    /// another task may run it after this frame is gone (CV3, conc.async/S5).
+    Task,
+}
+
+/// What the variable limiting a closure is to this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Limiter {
+    /// One of its own, freed by it.
+    Own,
+    /// A parameter lent for the call.
+    Lent,
+    /// A closure parameter lent for the call: the value is its clone, which
+    /// points wherever it does, maybe into the caller's frame (CV2).
+    LentClosure,
 }

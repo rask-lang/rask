@@ -1000,7 +1000,13 @@ impl TypeChecker {
 
             ExprKind::Unsafe { .. } => return self.infer_unsafe_expr(expr),
 
-            ExprKind::Comptime { body } => self.check_block_body(body),
+            // A scope of its own, like `unsafe` above (#2932).
+            ExprKind::Comptime { body } => {
+                self.push_scope();
+                let ty = self.check_block_body(body);
+                self.pop_scope();
+                ty
+            }
 
 
             ExprKind::UsingBlock { .. } => return self.infer_using_block_expr(expr),
@@ -1344,7 +1350,13 @@ impl TypeChecker {
             // second, which nothing solved — `let v = unsafe p.as_ptr()`
             // came out "type is still open here". The shared helper walks
             // it once, same as every other block kind.
+            // The block is a scope of its own, as the resolver has it: a
+            // name bound inside ends with it. Without the push, `if unsafe
+            // p.q? as q { return q }` typed the branch's `q` as the inner
+            // binding while the resolver had it as the parameter (#2932).
+            self.push_scope();
             let result = self.check_block_body(body);
+            self.pop_scope();
             self.in_unsafe = was_unsafe;
             result
         };
@@ -2900,9 +2912,6 @@ impl TypeChecker {
             // returns from the closure, not the enclosing function
             let outer_return_type = self.current_return_type.take();
             let outer_try_blocks = std::mem::take(&mut self.try_block_errors);
-            let outer_accumulate = self.accumulate_errors;
-            let outer_inferred_errors = std::mem::take(&mut self.inferred_errors);
-            self.accumulate_errors = false;
             // A slot that wants `T or E` gives the body its return type up
             // front, as a declaration gives a function's. Unified after the
             // fact instead, a body of type `void` met `void or E` as a
@@ -2926,6 +2935,18 @@ impl TypeChecker {
             };
             let closure_return_type = expected_ret.clone().unwrap_or_else(|| self.ctx.fresh_var());
             self.current_return_type = Some(closure_return_type.clone());
+            // A `{ }` body with nothing saying what it returns has its return
+            // inferred the way a function's with no `->` is: returns held
+            // back, errors collected, so `return Bad(n: x)` beside `return x
+            // * 3` makes `i64 or Bad` (GC7). Without this the first return
+            // settled the type and the second was a mismatch (#3028). Any
+            // other closure collects nothing: a slot's return type or a
+            // written one decides.
+            let open_block = expected_ret.is_none()
+                && matches!(body.kind, ExprKind::Block(_))
+                && !self.task_bodies.contains(&expr.id);
+            let (outer_return, success_pinned) =
+                self.open_return(if open_block { &closure_return_type } else { &Type::Unit });
             let outer_refused_return = std::mem::replace(&mut self.refused_return_shape, refused_closure_return);
 
             // A `{ }` body is statements, like a function's: its result
@@ -2944,12 +2965,15 @@ impl TypeChecker {
                 _ => (self.infer_expr(body), None),
             };
 
+            if let (true, ExprKind::Block(stmts)) = (open_block, &body.kind) {
+                let falls_off = !self.has_explicit_return(stmts);
+                self.settle_open_return(success_pinned, falls_off, expr.span);
+            }
+            self.close_return(outer_return);
             self.pop_scope();
             self.current_return_type = outer_return_type;
             self.refused_return_shape = outer_refused_return;
             self.try_block_errors = outer_try_blocks;
-            self.accumulate_errors = outer_accumulate;
-            self.inferred_errors = outer_inferred_errors;
 
             // Unify the closure body type with the return type from
             // return statements (if any). A body that's an error makes the
@@ -3020,7 +3044,10 @@ impl TypeChecker {
                 && !self.expr_always_returns(body);
             if falls_off && declared_ty.is_none() {
                 let ret = self.ctx.apply(&closure_return_type);
-                if !matches!(ret, Type::Unit | Type::Error) {
+                // `void or E` is what an error return beside the end of the
+                // body makes (GC7): the end is its success.
+                let void_or_error = matches!(&ret, Type::Result { ok, .. } if self.ctx.apply(ok) == Type::Unit);
+                if !matches!(ret, Type::Unit | Type::Error) && !void_or_error {
                     let end = body.span.end;
                     self.errors.push(TypeError::MissingReturn {
                         function_name: None,
@@ -4414,7 +4441,23 @@ impl TypeChecker {
                 Some(b) => self.project_through_bounds(&func_ty, &b, pairs, span),
                 None => func_ty,
             };
-            Self::substitute_type_params(&func_ty, &subst)
+            // #2876: the inferred return is still open; see
+            // `open_generic_return`. Test the return as declared: a written
+            // `-> R` becomes a Var only through the substitution, and that
+            // one is already the call's own type.
+            let open_ret = match &func_ty {
+                Type::Fn { ret, .. } => match self.ctx.apply(ret) {
+                    v @ Type::Var(_) => Some(v),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match (Self::substitute_type_params(&func_ty, &subst), open_ret) {
+                (Type::Fn { params, .. }, Some(ret)) => {
+                    Type::Fn { params, ret: Box::new(self.open_generic_return(ret, &subst, span)) }
+                }
+                (func_ty, _) => func_ty,
+            }
         } else {
             func_ty
         };

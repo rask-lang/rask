@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // The corners of the loopback network that used to hang or answer wrongly.
 import net
+import net.TcpConnection
+import net.TcpListener
 
 // A connection still waiting in a listener's backlog when the listener
 // closes is refused. It used to stay queued, and its client waited forever.
@@ -30,7 +32,21 @@ test "closing a listener resets the connections it never accepted" {
     }
 }
 
+// Each match closes what it got on the side that shouldn't happen: a bare
+// `is IoError` would drop it unclosed there.
 test "a port that isn't a number is an error" {
-    assert net.tcp_listen("127.0.0.1:http") is IoError
-    assert net.tcp_connect("127.0.0.1:http") is IoError
+    match net.tcp_listen("127.0.0.1:http") {
+        IoError => {}
+        TcpListener as l => {
+            let _ = l.close()
+            assert false, "listened on a named port"
+        }
+    }
+    match net.tcp_connect("127.0.0.1:http") {
+        IoError => {}
+        TcpConnection as c => {
+            let _ = c.close()
+            assert false, "connected to a named port"
+        }
+    }
 }

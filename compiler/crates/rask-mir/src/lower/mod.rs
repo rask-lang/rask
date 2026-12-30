@@ -1163,11 +1163,16 @@ impl<'a> MirContext<'a> {
     /// parameter order and as this instance reads them: `reflect.fields<T>()`
     /// in an instance at `T = Point` gives `[Point]`.
     pub fn call_types(&self, call: NodeId) -> Vec<Type> {
+        self.call_bindings(call).into_iter().map(|b| b.ty).collect()
+    }
+
+    /// The same, each with the callee's parameter it binds.
+    pub fn call_bindings(&self, call: NodeId) -> Vec<rask_types::TypeBinding> {
         let bindings = match &self.node_types.instance {
             Some((inst, _)) => inst.call_type_args(call),
             None => self.typed.and_then(|t| t.call_type_args.get(&call).cloned()),
         };
-        bindings.unwrap_or_default().into_iter().map(|b| b.ty).collect()
+        bindings.unwrap_or_default()
     }
 
     /// What a call written as `f(…)` runs, at this instance: a function by
@@ -2898,6 +2903,10 @@ pub struct MirLowerer<'a> {
     /// encoder functions made for those that hold themselves.
     json_newtypes_open: Vec<rask_types::Type>,
     json_newtype_encoders: Vec<(rask_types::Type, crate::FuncId)>,
+    /// Newtypes and types with their own `decode` whose decode shape is
+    /// being built, each with the back-references to point at it once it
+    /// exists.
+    json_shapes_open: Vec<(rask_types::Type, Vec<crate::LocalId>)>,
     /// The function rendering each struct and enum's derived `{:debug}`
     /// (#2897), keyed by the checker's type as well: a generic declaration's
     /// instances share one layout and render their fields differently.
@@ -5731,6 +5740,7 @@ impl<'a> MirLowerer<'a> {
             json_encoders: Vec::new(),
             json_newtypes_open: Vec::new(),
             json_newtype_encoders: Vec::new(),
+            json_shapes_open: Vec::new(),
             debug_renderers: Vec::new(),
             debug_newtype_renderers: Vec::new(),
             debug_newtypes_open: Vec::new(),
@@ -6999,14 +7009,7 @@ impl<'a> MirLowerer<'a> {
         fail: BlockId,
     ) -> Result<(), LoweringError> {
         let niche = self.field_niche(ty, checked);
-        let test = self.emit_is_test_typed(checked, value, ty, niche, pattern)?;
-        let pass = self.builder.create_block();
-        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-            cond: MirOperand::Local(test.matches),
-            then_block: pass,
-            else_block: fail,
-        }));
-        self.builder.switch_to_block(pass);
+        let test = self.emit_is_test_typed(checked, value, ty, niche, pattern, fail)?;
         self.field_type_tests.insert(pattern.id, test);
         Ok(())
     }

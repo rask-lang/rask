@@ -267,15 +267,8 @@ impl<'a> MirLowerer<'a> {
                 // the locals the body reads, and jumps to the shared body.
                 let mut merged: Vec<(String, crate::LocalId, MirType)> = Vec::new();
                 for alt in expand_or(&arm.pattern) {
-                    let test = self.emit_is_test(scrutinee, &scrutinee_op, &scrutinee_ty, None, &alt)?;
-                    let bind_block = self.builder.create_block();
                     let try_next = self.builder.create_block();
-                    self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-                        cond: MirOperand::Local(test.matches),
-                        then_block: bind_block,
-                        else_block: try_next,
-                    }));
-                    self.builder.switch_to_block(bind_block);
+                    let test = self.emit_is_test(scrutinee, &scrutinee_op, &scrutinee_ty, None, &alt, try_next)?;
                     let snapshot = self.snapshot_bindable(&alt);
                     self.bind_tested_pattern(
                         &test, &alt, scrutinee, scrutinee_op.clone(),
@@ -290,12 +283,8 @@ impl<'a> MirLowerer<'a> {
                 self.install_merged(&merged);
                 None
             } else {
-                let test = self.emit_is_test(scrutinee, &scrutinee_op, &scrutinee_ty, None, &arm.pattern)?;
-                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-                    cond: MirOperand::Local(test.matches),
-                    then_block: arm_block,
-                    else_block: next,
-                }));
+                let test = self.emit_is_test(scrutinee, &scrutinee_op, &scrutinee_ty, None, &arm.pattern, next)?;
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: arm_block }));
                 Some(test)
             };
 
@@ -1033,15 +1022,8 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(next);
                 continue;
             }
-            let test = self.emit_is_test(scrutinee, &val, &val_ty, niche, &alt)?;
-            let bind_block = self.builder.create_block();
             let next = self.builder.create_block();
-            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-                cond: MirOperand::Local(test.matches),
-                then_block: bind_block,
-                else_block: next,
-            }));
-            self.builder.switch_to_block(bind_block);
+            let test = self.emit_is_test(scrutinee, &val, &val_ty, niche, &alt, next)?;
             let snapshot = self.snapshot_bindable(&alt);
             self.bind_tested_pattern(
                 &test, &alt, scrutinee, val.clone(), payload_ty.clone(), is_niche, &val_ty,
