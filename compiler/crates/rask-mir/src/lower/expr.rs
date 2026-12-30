@@ -6920,6 +6920,7 @@ impl<'a> MirLowerer<'a> {
             let mut array_holds = Vec::new();
             let mut part_holds = Vec::new();
             let mut cuts: Vec<(&Expr, MirOperand)> = Vec::new();
+            let mut elements: Vec<(&Expr, LocalId)> = Vec::new();
             for binding in bindings {
                 // An element of a value this frame can't write is read-only,
                 // as the checker binds it.
@@ -6997,6 +6998,9 @@ impl<'a> MirLowerer<'a> {
                             self.read_only_withs.insert(local);
                         }
                         let slot = self.bind_element_in_place(local, collection.clone(), at.clone(), map);
+                        if !map {
+                            elements.push((&binding.source, slot));
+                        }
                         placed.push(PlacedElement { collection, at, by_slot: map, slot });
                     }
                     (None, Some((addr, elem_ty))) => {
@@ -7010,6 +7014,7 @@ impl<'a> MirLowerer<'a> {
                         }
                         let slot = self.offset_address(addr, MirOperand::Constant(MirConst::Int(0)));
                         self.bind_place(local, slot);
+                        elements.push((&binding.source, slot));
                         let none = MirOperand::Constant(MirConst::Int(0));
                         placed.push(PlacedElement { collection: none.clone(), at: none, by_slot: true, slot });
                     }
@@ -7031,7 +7036,8 @@ impl<'a> MirLowerer<'a> {
                     }
                 }
             }
-            self.guard_with_cuts_disjoint(&cuts);
+            let names: Vec<&str> = bindings.iter().map(|b| b.name.as_str()).collect();
+            self.guard_with_cuts_disjoint(&cuts, &elements, &names);
             self.emit_with_alias_check(&placed);
             let opened = placed.len();
             self.open_with_elements.extend(placed);

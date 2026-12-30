@@ -1059,10 +1059,11 @@ void rask_views_disjoint(const void *a, int64_t a_len, const void *b, int64_t b_
     intptr_t bs = (intptr_t)b, be = bs + (intptr_t)(b_len * size);
     if (as < be && bs < ae) {
         intptr_t lo = as > bs ? as : bs, hi = ae < be ? ae : be;
+        long long shared = (long long)((hi - lo) / size);
         rask_panic_fmt(in_with
-                           ? "two `with` bindings cut overlapping parts of one array: they share %lld elements"
-                           : "an array passed as `mutate` overlaps another array in the same call: they share %lld elements",
-                       (long long)((hi - lo) / size));
+                           ? "two `with` bindings reach overlapping parts of one array: they share %lld element%s"
+                           : "an array passed as `mutate` overlaps another array in the same call: they share %lld element%s",
+                       shared, shared == 1 ? "" : "s");
     }
 }
 

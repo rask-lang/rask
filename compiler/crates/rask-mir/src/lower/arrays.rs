@@ -432,20 +432,15 @@ fn same_place(a: &Expr, b: &Expr) -> bool {
 /// Bounds that are integer constants, or an end and a start that are the
 /// same name or constant (`..h` and `h..`). An empty range overlaps nothing.
 ///
-/// `names_hold` says a name reads the same in both cuts. It doesn't when
-/// something evaluated between them can change it:
-/// `f(mutate v[h..bump(mutate h)], mutate v[0..h])` reads `h` before and after.
-pub(crate) fn known_disjoint(a: &Expr, b: &Expr, names_hold: bool) -> bool {
-    let (Some(mut a), Some(mut b)) = (cut(a), cut(b)) else { return false };
+/// `names_hold` says every name reads the same in both cuts, so nothing
+/// is known when it doesn't: `f(mutate v[h..bump(mutate h)], mutate v[0..h])`
+/// reads `h` before and after, and in `with v[..k] as a, w[0] as k, v[k..]
+/// as b` the second `k` is the binding, not the first.
+fn known_disjoint(a: &Expr, b: &Expr, names_hold: bool) -> bool {
     if !names_hold {
-        for c in [&mut a, &mut b] {
-            for end in [&mut c.start, &mut c.end] {
-                if matches!(end, Some(Bound::Name(_))) {
-                    *end = None;
-                }
-            }
-        }
+        return false;
     }
+    let (Some(a), Some(b)) = (cut(a), cut(b)) else { return false };
     if !same_place(a.source, b.source) {
         return false;
     }
@@ -486,8 +481,11 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// AR7/AR8: the cuts one `with` binds are each writable, so no two may
-    /// share an element.
-    pub(super) fn guard_with_cuts_disjoint(&mut self, cuts: &[(&Expr, MirOperand)]) {
+    /// share an element, and no element binding may sit inside a cut: an
+    /// element binding counts as the range `i..i+1`. `elements` are the
+    /// element bindings' sources and slots; `names` are every binding's name,
+    /// which shadows an outer name in the bindings after it.
+    pub(super) fn guard_with_cuts_disjoint(&mut self, cuts: &[(&Expr, MirOperand)], elements: &[(&Expr, LocalId)], names: &[&str]) {
         let views: Vec<(&Expr, MirOperand, Type, bool)> = cuts
             .iter()
             .filter_map(|(e, op)| match self.checked_type_of(e)? {
@@ -495,8 +493,39 @@ impl<'a> MirLowerer<'a> {
                 _ => None,
             })
             .collect();
-        let names_hold = !cuts.iter().any(|(e, _)| changes_something(e));
+        let mentions_binding = |e: &Expr| {
+            let mut found = false;
+            rask_ast::visit::walk_expr(e, &mut |x| {
+                found |= matches!(&x.kind, ExprKind::Ident(n) if names.contains(&n.as_str()));
+            });
+            found
+        };
+        let names_hold = !cuts.iter().any(|(e, _)| changes_something(e) || mentions_binding(e));
         self.guard_views_disjoint(&views, names_hold, true);
+        let view_ty = MirType::array_view(self.ctx.target());
+        for (cut, op, elem, _) in &views {
+            for (source, slot) in elements {
+                if self.checked_type_of(source).as_ref() != Some(elem) {
+                    continue;
+                }
+                let src = Type::ArrayView(Box::new(elem.clone()));
+                let (ap, al) = self.run_parts(op.clone(), &view_ty, &src).expect("a `[T]` has parts");
+                let size = rask_layout::size_of(&self.ctx.type_to_mir(elem), self.ctx.target());
+                let at = rask_ast::Span::new(cut.span.start.min(source.span.start), cut.span.end.max(source.span.end));
+                self.builder.push_stmt(MirStmt::new(MirStmtKind::Call {
+                    dst: None,
+                    func: FunctionRef::runtime("rask_views_disjoint".to_string()),
+                    args: vec![
+                        MirOperand::Local(ap),
+                        MirOperand::Local(al),
+                        MirOperand::Local(*slot),
+                        MirOperand::Constant(MirConst::Int(1)),
+                        MirOperand::Constant(MirConst::Int(i64::from(size))),
+                        MirOperand::Constant(MirConst::Int(1)),
+                    ],
+                }, at));
+            }
+        }
     }
 
     /// Each pair with a writable side and one element type either is known

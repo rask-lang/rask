@@ -17,6 +17,13 @@ struct Bag {
     n: i64,
 }
 
+extend Bag {
+    func len(mutate self) -> usize {
+        self.items = [9, 9, 9, 9, 9, 9]
+        return self.items.len()
+    }
+}
+
 func main() {
     mut v: Vec<i64> = [1, 2, 3, 4]
     let w: Vec<i64> = [5, 6]
@@ -44,6 +51,17 @@ func main() {
         println("{b.items.len()}")
         // ERROR: `b.items` is lent to `tail` [E1035]
         tail[1] = b.items[0]
+        // ERROR: `Bag.len` isn't the source's `len`; it replaces `b.items` [E1035]
+        println("{b.len()}")
+    }
+
+    // An index the compiler can't pin down lends the whole `vs`.
+    mut vs: Vec<Vec<i64>> = [[1, 2], [3, 4]]
+    let k = 1
+    with vs[k - 1][..1] as first {
+        first[0] = 5
+        // ERROR: `vs[0]` may be the row `first` views [E1035]
+        vs[0][1] = 6
     }
 
     // ERROR: a cut of a `let` Vec can't be written [E0302]

@@ -69,6 +69,13 @@ test "type.arrays/AR8 — bounds compared on entry when not known apart" {
         y[0] = 22
     }
     assert v[0] == 11 && v[1] == 12 && v[2] == 21 && v[4] == 22
+    // An element binding beside a cut that doesn't hold it.
+    let last = 5
+    with v[last] as e, v[..2] as x {
+        e = 66
+        x[1] = 13
+    }
+    assert v[5] == 66 && v[1] == 13
 }
 
 test "type.arrays/AR7 — owned elements, a field source and a fixed array" {

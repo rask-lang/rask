@@ -1312,6 +1312,14 @@ impl<'a> Frame<'a> {
         match &stmt.kind {
             MirStmtKind::ClosureCall { .. } => return out,
             MirStmtKind::ArrayStore { base, .. } => out.push(part(*base)),
+            // Opening `with v[a..b] as part` lends those elements out for
+            // writing, as `mutate v[a..b]` does: a closure still reading `v`
+            // would see the block's writes. Inside, writes go through `part`,
+            // a place of its own (AR9), so the change is counted here.
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } if self.func.writable_views.contains(dst) => {
+                out.push(Region::new(*dst, 0, u32::MAX));
+                out.extend(self.view_target(*v));
+            }
             MirStmtKind::Assign { dst, .. }
                 if self.place_bound.contains_key(dst) || self.func.locals.iter().any(|x| x.id == *dst && x.name.is_some()) =>
             {

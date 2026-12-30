@@ -845,7 +845,14 @@ impl TypeChecker {
         if !self.open_cut_sources.is_empty() {
             match &expr.kind {
                 ExprKind::Ident(_) | ExprKind::Field { .. } => self.check_cut_source_reach(expr),
-                ExprKind::MethodCall { object, method, args, .. } if method == "len" && args.is_empty() => {
+                // Only the source's own `len`: the source is a `Vec`, array
+                // or `[T]`, whose `len` changes nothing. `s.len()` with the
+                // source at `s.items` is whatever `s`'s type says it is.
+                ExprKind::MethodCall { object, method, args, .. }
+                    if method == "len"
+                        && args.is_empty()
+                        && Self::access_path(object).is_some_and(|p| self.open_cut_sources.iter().any(|c| c.path == p)) =>
+                {
                     self.cut_source_exempt.insert(object.id);
                 }
                 _ => {}
@@ -3456,7 +3463,7 @@ impl TypeChecker {
                     });
                 if let Some(object) = cut_from {
                     self.check_mutate_target(&binding.source, false);
-                    if let Some(path) = Self::access_path(object) {
+                    if let Some(path) = Self::cut_source_path(object) {
                         let depth = self.local_depth(&path[0]);
                         if !self.open_cut_sources.iter().any(|c| c.path == path && c.depth == depth) {
                             cut_sources.push(super::OpenCut {
@@ -3538,6 +3545,18 @@ impl TypeChecker {
             with_span: open.span,
             span: expr.span,
         });
+    }
+
+    /// The place a `with` cut's source is held as. An index the path can't
+    /// pin down (`vs[k - 1]`) holds the whole collection it indexes.
+    fn cut_source_path(expr: &Expr) -> Option<Vec<String>> {
+        if let Some(path) = Self::access_path(expr) {
+            return Some(path);
+        }
+        match &expr.kind {
+            ExprKind::Index { object, .. } => Self::cut_source_path(object),
+            _ => None,
+        }
     }
 
     #[inline(never)]
