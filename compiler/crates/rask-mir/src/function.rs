@@ -735,6 +735,11 @@ pub struct MirFunction {
     /// this is how the task check knows that emptying one frees racks
     /// (#3009).
     pub rack_locals: std::collections::BTreeSet<LocalId>,
+    /// Locals whose checked type is or holds a link or a rack, so a task and
+    /// the code beside it may not both reach one (`side_bound`). A
+    /// `Map<string, Link<T>>` is a bare `map` in MIR; this says it reaches
+    /// nodes.
+    pub graph_locals: std::collections::BTreeSet<LocalId>,
     /// Variables declared `let`. A rack held by one is read-only: writing
     /// one of its nodes through a link needs `mut` (mem.racks).
     pub let_locals: std::collections::BTreeSet<LocalId>,

@@ -1245,15 +1245,11 @@ impl TypeChecker {
 
             /// A self place, or a local that views one.
             fn self_storage(&self, e: &Expr) -> bool {
-                match &e.kind {
-                    ExprKind::Ident(_) => self
-                        .checker
-                        .resolved
-                        .resolutions
-                        .get(&e.id)
-                        .is_some_and(|s| self.views.contains(s)),
-                    _ => self.moves_self_place(e),
-                }
+                // `self` is an identifier too, and no view: unguarded, this
+                // arm made `return self` a borrow (#3074).
+                let view = matches!(&e.kind, ExprKind::Ident(_))
+                    && self.checker.resolved.resolutions.get(&e.id).is_some_and(|s| self.views.contains(s));
+                view || self.moves_self_place(e)
             }
 
             /// Does returning `e` hand out self storage? Looks through the

@@ -103,7 +103,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
 }
 
 /// The closures that may run when `closure` does: itself, and every closure
-/// it captured, at any depth. A task handed `pulse` may call it.
+/// it captured, at any depth. A task handed `pulse` may call it. A name
+/// that may hold one of several closures stands for all of them.
 pub(super) fn footprint_closures(frame: &Frame, closure: LocalId) -> Vec<LocalId> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -112,9 +113,13 @@ pub(super) fn footprint_closures(frame: &Frame, closure: LocalId) -> Vec<LocalId
         if !seen.insert(c) {
             continue;
         }
+        if let Some(choices) = frame.fn_choices.get(&c) {
+            work.extend(choices.iter().copied());
+            continue;
+        }
         let Some(&(_, captures)) = frame.closure_fn.get(&c) else { continue };
         out.push(c);
-        work.extend(captures.iter().map(|c| c.local_id).filter(|l| frame.closure_fn.contains_key(l)));
+        work.extend(captures.iter().map(|c| c.local_id).filter(|l| frame.closure_fn.contains_key(l) || frame.fn_choices.contains_key(l)));
     }
     out
 }
@@ -221,6 +226,28 @@ pub(super) struct FnValues {
     pub opaque: HashSet<LocalId>,
     /// A fresh call's answer and each copy of it, to that answer.
     pub fresh: HashMap<LocalId, LocalId>,
+    /// A fresh call's answer whose arguments aren't all plain values but
+    /// hold no function value bare (`m.keys()`), and each copy of it, to
+    /// those arguments. The closure was built from them and runs nothing
+    /// else, so it reaches what they reach and no more (#3034).
+    pub made_of: HashMap<LocalId, Vec<LocalId>>,
+}
+
+impl FnValues {
+    /// `l`, and what the fresh closure it holds was built from, at any depth.
+    pub fn parts(&self, l: LocalId) -> Vec<LocalId> {
+        let mut out = vec![l];
+        let mut i = 0;
+        while i < out.len() {
+            for &a in self.made_of.get(&out[i]).into_iter().flatten() {
+                if !out.contains(&a) {
+                    out.push(a);
+                }
+            }
+            i += 1;
+        }
+        out
+    }
 }
 
 pub(super) fn fn_values(func: &MirFunction, fresh: &HashSet<FuncId>) -> FnValues {
@@ -232,6 +259,7 @@ pub(super) fn fn_values(func: &MirFunction, fresh: &HashSet<FuncId>) -> FnValues
     let mut copies: Vec<(LocalId, LocalId)> = Vec::new();
     let mut opaque = HashSet::new();
     let mut made_here: Vec<LocalId> = Vec::new();
+    let mut made_of: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         let Some(d) = uses::stmt_def(stmt).filter(|d| is_fn(*d)) else { continue };
         match &stmt.kind {
@@ -240,6 +268,16 @@ pub(super) fn fn_values(func: &MirFunction, fresh: &HashSet<FuncId>) -> FnValues
                 if matches!(f.callee, Callee::Func(id) if fresh.contains(&id)) && args.iter().all(plain) =>
             {
                 made_here.push(d)
+            }
+            // A fresh body calls no function value it reads out of its
+            // arguments, only ones passed bare, so those keep the answer
+            // opaque (`twice(f)`). So does a `Local` box: the closure holds
+            // it, and only one thread may.
+            MirStmtKind::Call { func: f, args, .. }
+                if matches!(f.callee, Callee::Func(id) if fresh.contains(&id))
+                    && !args.iter().filter_map(uses::operand_local).any(|l| func.local_boxes.contains(&l) || is_fn(l)) =>
+            {
+                made_of.insert(d, args.iter().filter_map(uses::operand_local).collect());
             }
             MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(s)), .. } => copies.push((d, *s)),
             MirStmtKind::Call { func: f, args, .. } if f.shape.is_some_and(|sh| sh.copies_receiver()) => {
@@ -257,7 +295,7 @@ pub(super) fn fn_values(func: &MirFunction, fresh: &HashSet<FuncId>) -> FnValues
     }
     let mut fresh_of: HashMap<LocalId, LocalId> = made_here.iter().map(|&d| (d, d)).collect();
     loop {
-        let before = (opaque.len(), fresh_of.len());
+        let before = (opaque.len(), fresh_of.len(), made_of.len());
         for &(d, s) in &copies {
             if opaque.contains(&s) {
                 opaque.insert(d);
@@ -265,9 +303,12 @@ pub(super) fn fn_values(func: &MirFunction, fresh: &HashSet<FuncId>) -> FnValues
             if let Some(&root) = fresh_of.get(&s) {
                 fresh_of.entry(d).or_insert(root);
             }
+            if let Some(parts) = made_of.get(&s).cloned() {
+                made_of.entry(d).or_insert(parts);
+            }
         }
-        if (opaque.len(), fresh_of.len()) == before {
-            return FnValues { opaque, fresh: fresh_of };
+        if (opaque.len(), fresh_of.len(), made_of.len()) == before {
+            return FnValues { opaque, fresh: fresh_of, made_of };
         }
     }
 }
@@ -339,9 +380,12 @@ pub(super) fn fresh_and_opaque(fns: &[MirFunction]) -> (HashSet<FuncId>, HashMap
 }
 
 /// Every `return` hands back a closure made in this body (or a copy of
-/// one), capturing no box, whose own body uses no unreadable function value.
+/// one), capturing no box, whose own body uses no unreadable function value,
+/// from a function that takes no `mutate` parameter.
 fn builds_what_it_answers(f: &MirFunction, opaque_use: &HashMap<FuncId, crate::Span>) -> bool {
-    if !matches!(f.ret_ty, MirType::FuncPtr(_)) || f.blocks.is_empty() {
+    // A `mutate` parameter is the caller's slot: a closure capturing it
+    // writes the caller's value, so two closures from two calls share it.
+    if !matches!(f.ret_ty, MirType::FuncPtr(_)) || f.blocks.is_empty() || f.param_modes.contains(&rask_ast::ty::ParamMode::Mutate) {
         return false;
     }
     let mut defs: HashMap<LocalId, Vec<&MirStmtKind>> = HashMap::new();
@@ -421,7 +465,7 @@ pub(super) fn bound_sides(frame: &Frame, program: &Program) -> Vec<Finding> {
     let func = frame.func;
     let values = fn_values(func, &program.fresh_closures);
     let opaque = &values.opaque;
-    let reaches = |l: LocalId| func.local_ty(l).is_some_and(|t| program.edges.reaches(t));
+    let reaches = |l: LocalId| func.graph_locals.contains(&l) || func.rack_locals.contains(&l) || func.local_ty(l).is_some_and(|t| program.edges.reaches(t));
     let mut found = Vec::new();
     for task in &func.borrowing_tasks {
         if !frame.closure_fn.contains_key(&task.closure) {
@@ -432,12 +476,13 @@ pub(super) fn bound_sides(frame: &Frame, program: &Program) -> Vec<Finding> {
         let task_graph = footprint_closures(frame, task.closure)
             .into_iter()
             .flat_map(|c| frame.closure_fn[&c].1.iter().map(|cap| cap.local_id))
+            .flat_map(|l| values.parts(l))
             .find(|l| reaches(*l));
         if mine.is_none() && task_graph.is_none() && mine_fresh.is_empty() {
             continue;
         }
         for stmt in beside(frame, task.handle) {
-            let used = uses::stmt_uses(stmt);
+            let used: Vec<LocalId> = uses::stmt_uses(stmt).into_iter().flat_map(|l| values.parts(l)).collect();
             // Releasing a closure runs none of it; calling it or handing it
             // on reaches what it captured (#2220).
             let releases = matches!(

@@ -4364,6 +4364,7 @@ impl TypeChecker {
                         self.note_bound_obligations(&pairs, bounds, span);
                     }
                     self.pending_call_type_args.push((call_id, pairs.clone()));
+                    self.note_call_type_args(func.id, &pairs);
                     // A `@lanewise` function's parameters are checked against
                     // a variable of their own, settled in `check_call`.
                     if let [(name, param)] = pairs.as_slice() {
@@ -4381,6 +4382,8 @@ impl TypeChecker {
 
         let outer_callee = self.callee_ident.replace(func.id);
         let func_ty = self.infer_expr(func);
+        // Taken by `gradual_reference` when the callee is checked per call.
+        self.gradual.call_type_args.remove(&func.id);
         self.callee_ident = outer_callee;
 
         // Substitute type param names with fresh vars in the function signature.

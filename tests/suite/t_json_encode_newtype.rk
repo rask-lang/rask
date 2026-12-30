@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `json.encode` on a newtype with no `encode` of its own writes what it
+// wraps, using the wrapped type's `encode` when it has one.
+//
+// Native skipped the wrapped type's `encode` (#2972): `type WrapPort =
+// Port` encoded as `{"v":2}` instead of Port's own `"p2"`.
+
+import json
+
+struct Port {
+    v: i64
+}
+
+Port implements Encode {
+    func encode(self) -> string {
+        return "p{self.v}"
+    }
+}
+
+type WrapPort = Port
+
+struct Cfg {
+    w: WrapPort
+}
+
+test "a newtype uses the wrapped type's encode" {
+    assert json.encode(WrapPort(Port(v: 2))) == "\"p2\""
+}
+
+test "a newtype field uses the wrapped type's encode" {
+    assert json.encode(Cfg(w: WrapPort(Port(v: 3)))) == "\{\"w\":\"p3\"\}"
+}
