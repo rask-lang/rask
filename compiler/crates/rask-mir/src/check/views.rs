@@ -297,6 +297,8 @@ pub struct Program {
     pub link_kills: HashMap<FuncId, dead_links::Kill>,
     /// Per function, the `take` link parameters whose node it deletes.
     pub take_kills: dead_links::TakeKills,
+    /// Functions whose every return is a link to a node they inserted.
+    pub fresh_links: HashSet<FuncId>,
     pub capture_writes: deleting::CaptureWrites,
     /// Where each function sends the closures handed to it: back to its
     /// caller, or through a `mutate` parameter.
@@ -384,7 +386,8 @@ impl Program {
         }
         let rack_flow = rack_flow::rack_flow_of(fns, &rack_params, &deleting, modes);
         let take_kills = dead_links::take_kills_of(&frames, modes, &edges);
-        let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow, took: &take_kills };
+        let fresh_links = deleting::fresh_links_of(&frames);
+        let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow, took: &take_kills, fresh: &fresh_links };
         let capture_writes: deleting::CaptureWrites = fns
             .iter()
             .map(|f| (f.id, deleting::capture_writes(f)))
@@ -407,6 +410,7 @@ impl Program {
             rack_flow,
             link_kills,
             take_kills,
+            fresh_links,
             capture_writes,
             pointer_returns,
             pointer_keeps,

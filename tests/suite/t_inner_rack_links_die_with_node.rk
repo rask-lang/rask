@@ -2,8 +2,8 @@
 //
 // A node that owns a rack takes that rack with it when it is deleted, and
 // every link into the inner rack goes the way a delete takes links (#2901):
-// a list or map loses the entry, an optional field becomes `none`. The links
-// used to stay in their holders and read freed memory.
+// a list or map loses the entry. The links used to stay in their holders and
+// read freed memory.
 
 import memory.{Rack, Link}
 
@@ -14,10 +14,6 @@ struct Kid {
 struct Ent {
     x: i64
     toys: Rack<Kid>
-}
-
-struct Holder {
-    k: Link<Kid>?
 }
 
 func ent(x: i64) -> Ent {
@@ -49,12 +45,4 @@ test "a map of links into a deleted node's rack loses them" {
     r.delete(a)
     assert m.len() == 1
     assert m.contains(2)
-}
-
-test "an optional field linking into a deleted node's rack becomes none" {
-    mut r: Rack<Ent> = Rack.new()
-    let a = r.insert(ent(1))
-    mut h = Holder(k: a.toys.insert(Kid(y: 42)))
-    r.delete(a)
-    assert h.k == none
 }

@@ -15,10 +15,11 @@ struct Ent {
     x: i64
     kids: Rack<Ent>
     toys: Rack<Kid>
+    bags: Vec<Rack<Kid>>
 }
 
 func ent(x: i64) -> Ent {
-    return Ent(x: x, kids: Rack.new(), toys: Rack.new())
+    return Ent(x: x, kids: Rack.new(), toys: Rack.new(), bags: Vec.new())
 }
 
 func pull(mutate r: Rack<Ent>, take l: Link<Ent>) -> Ent {
@@ -46,7 +47,7 @@ func a_rack_moved_into_the_node() {
     mut r: Rack<Ent> = Rack.new()
     mut t: Rack<Kid> = Rack.new()
     let k = t.insert(Kid(y: 42))
-    let a = r.insert(Ent(x: 1, kids: Rack.new(), toys: t))
+    let a = r.insert(Ent(x: 1, kids: Rack.new(), toys: t, bags: Vec.new()))
     r.delete(a)
     println("{k.y}") // ERROR: E0328
 }
@@ -60,6 +61,35 @@ func taken_and_inserted_elsewhere() {
     let c = r2.insert(n)
     r2.delete(c)
     println("{b.y}") // ERROR: E0328
+}
+
+func in_a_vector_in_the_node() {
+    mut r: Rack<Ent> = Rack.new()
+    mut v: Vec<Rack<Kid>> = Vec.new()
+    v.push(Rack.new())
+    let a = r.insert(Ent(x: 1, kids: Rack.new(), toys: Rack.new(), bags: v))
+    let k = a.bags[0].insert(Kid(y: 5))
+    r.delete(a)
+    println("{k.y}") // ERROR: E0328
+}
+
+func cleared() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let k = a.toys.insert(Kid(y: 5))
+    r.clear()
+    println("{k.y}") // ERROR: E0328
+}
+
+func burn(take r: Rack<Ent>) {
+}
+
+func given_away() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let k = a.toys.insert(Kid(y: 5))
+    burn(r)
+    println("{k.y}") // ERROR: E0328
 }
 
 // Taking a node keeps its racks: the links into them still name live nodes.
@@ -90,12 +120,52 @@ func another_node_s_racks_are_fine() {
     println("{k.y}")
 }
 
+// A node inserted here is never the node a parameter names.
+func spawn_and_drop(mutate r: Rack<Ent>, mutate home: Link<Ent>) -> i64 {
+    let k = home.toys.insert(Kid(y: 7))
+    let tmp = r.insert(ent(3))
+    r.delete(tmp)
+    return k.y
+}
+
+// Unless the parameter was pointed at the new node first.
+func swap_in(mutate r: Rack<Ent>, mutate home: Link<Ent>) -> i64 {
+    let tmp = r.insert(ent(3))
+    home = tmp
+    let k = home.toys.insert(Kid(y: 7))
+    r.delete(tmp)
+    return k.y // ERROR: E0328
+}
+
+// Each call of a helper returning a fresh insert is its own node.
+func fresh(mutate r: Rack<Ent>, x: i64) -> Link<Ent> {
+    let l = r.insert(ent(x))
+    return l
+}
+
+func a_fresh_node_from_a_helper_is_its_own() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = fresh(mutate r, 1)
+    let b = fresh(mutate r, 2)
+    let k = b.toys.insert(Kid(y: 5))
+    r.delete(a)
+    println("{k.y} {b.x}")
+}
+
 func main() {
     through_a_field()
     two_racks_down()
     a_rack_moved_into_the_node()
     taken_and_inserted_elsewhere()
+    in_a_vector_in_the_node()
+    cleared()
+    given_away()
     taken_keeps_its_racks()
     taken_by_a_helper_keeps_its_racks()
     another_node_s_racks_are_fine()
+    mut r: Rack<Ent> = Rack.new()
+    mut home = r.insert(ent(9))
+    println("{spawn_and_drop(mutate r, mutate home)}")
+    println("{swap_in(mutate r, mutate home)}")
+    a_fresh_node_from_a_helper_is_its_own()
 }
