@@ -168,6 +168,11 @@ pub struct EffectReport {
     pub effects: EffectMap,
     pub warnings: Vec<EffectWarning>,
     pub calls: CallGraph,
+    /// The calls that can park the thread: the function each reaches, or a
+    /// function handed to it by name, can block (`Effects::can_block`). Only
+    /// functions known by name count, so a call through a closure value is
+    /// never in it.
+    pub pausing_calls: std::collections::HashSet<rask_ast::NodeId>,
 }
 
 /// CC2 through a type parameter (comp.effects/INF1). Per generic function, the
@@ -226,7 +231,7 @@ pub fn infer_effects(
         targets,
         warn_prints,
     );
-    EffectReport { effects: inferred.effects, warnings, calls: inferred.calls }
+    EffectReport { effects: inferred.effects, warnings, calls: inferred.calls, pausing_calls: inferred.pausing_calls }
 }
 
 /// The effect-map key of every function the declarations hold, the way

@@ -22,6 +22,7 @@ use rask_ast::stmt::{Stmt, StmtKind};
 use rask_ast::ty::ParamMode;
 use rask_ast::visit::{visit_body, Visit};
 use rask_ast::NodeId;
+use rask_resolve::SymbolId;
 use rask_types::{Type, TypeDef};
 
 use crate::{CopyVerdict, TypeTable, TypedProgram};
@@ -36,11 +37,68 @@ pub type Consumed = HashMap<NodeId, Vec<(Vec<String>, NodeId)>>;
 /// binding stays: `o` in `eat(o!)`, `let b = o ?? fallback`, `eat(p.o!)`.
 pub type Payloads = HashSet<NodeId>;
 
+/// What `find` reports.
+pub struct Moves {
+    /// Reads that hand a binding to a new owner.
+    pub reads: HashSet<NodeId>,
+    pub consumed: Consumed,
+    pub payloads: Payloads,
+    /// Each `match` on a variable or field whose type moves, for
+    /// `taking_matches` once closures' captures are known too.
+    pub matches: Vec<MatchOn>,
+}
+
+/// A `match` on a place whose type moves.
+pub struct MatchOn {
+    pub id: NodeId,
+    /// The variable the scrutinee reads: `m` in `match m` and `match m.state`.
+    pub root: NodeId,
+    /// Each arm's pattern.
+    pub arms: Vec<NodeId>,
+}
+
+/// The matches an arm of which gives away the scrutinee or part of it: a
+/// pattern that names the whole value and hands it on, or a binding whose
+/// value (or a field of it) goes to a new owner (type.enums, `[takes]`).
+/// `carried` are the variables closures take in. A binding that is itself
+/// matched on by a taking match is given away too, so the outer match takes.
+pub fn taking_matches(
+    typed: &TypedProgram,
+    moves: &Moves,
+    carried: impl IntoIterator<Item = SymbolId>,
+) -> HashSet<NodeId> {
+    let mut given: HashSet<u32> =
+        moves.consumed.keys().filter_map(|read| typed.resolutions.get(read)).map(|s| s.0).collect();
+    given.extend(carried.into_iter().map(|s| s.0));
+    let mut taking = HashSet::new();
+    loop {
+        let before = taking.len();
+        for m in &moves.matches {
+            if taking.contains(&m.id) {
+                continue;
+            }
+            let takes = m.arms.iter().any(|pat| {
+                moves.reads.contains(pat)
+                    || typed.pattern_bindings.get(pat).is_some_and(|r| r.clone().any(|s| given.contains(&s)))
+            });
+            if takes {
+                taking.insert(m.id);
+                if let Some(s) = typed.resolutions.get(&m.root) {
+                    given.insert(s.0);
+                }
+            }
+        }
+        if taking.len() == before {
+            return taking;
+        }
+    }
+}
+
 /// Every read in `bodies` that hands its value on, every place given away,
-/// and every payload handed on. Run on the rewritten declarations: placed
-/// arguments are in parameter order there, which is the order `call_modes`
-/// lists.
-pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> (HashSet<NodeId>, Consumed, Payloads) {
+/// every payload handed on, and the matches that take their scrutinee. Run
+/// on the rewritten declarations: placed arguments are in parameter order
+/// there, which is the order `call_modes` lists.
+pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> Moves {
     let mut found = Found {
         typed,
         params: Vec::new(),
@@ -50,6 +108,7 @@ pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> (HashSet<NodeId>, Consu
         consumed: HashMap::new(),
         payloads: HashSet::new(),
         valueless_breaks: HashSet::new(),
+        matches: Vec::new(),
     };
     for decls in bodies {
         for decl in decls.iter() {
@@ -75,7 +134,7 @@ pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> (HashSet<NodeId>, Consu
             }
         }
     }
-    (found.out, found.consumed, found.payloads)
+    Moves { reads: found.out, consumed: found.consumed, payloads: found.payloads, matches: found.matches }
 }
 
 struct Found<'a> {
@@ -92,6 +151,9 @@ struct Found<'a> {
     /// `break v` out of a loop used as a statement: the loop has no value,
     /// so `v` goes nowhere and its variable keeps it (#2416).
     valueless_breaks: HashSet<NodeId>,
+    /// Each `match` on a variable or field whose type moves, with its arms'
+    /// patterns.
+    matches: Vec<MatchOn>,
 }
 
 impl Found<'_> {
@@ -312,6 +374,13 @@ impl<'a> Visit<'a> for Found<'_> {
                 // the moving read; a guarded arm takes it once the guard
                 // has passed.
                 if let ExprKind::Match { arms, .. } = &e.kind {
+                    if matches!(s.kind, ExprKind::Ident(_) | ExprKind::Field { .. }) && self.moves(s) {
+                        let mut root = &**s;
+                        while let ExprKind::Field { object, .. } = &root.kind {
+                            root = &**object;
+                        }
+                        self.matches.push(MatchOn { id: e.id, root: root.id, arms: arms.iter().map(|a| a.pattern.id).collect() });
+                    }
                     let whole: Vec<_> = arms.iter().filter(|a| self.binds_whole(&a.pattern)).map(|a| a.pattern.id).collect();
                     for at in whole {
                         if matches!(s.kind, ExprKind::Ident(_)) {

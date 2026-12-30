@@ -9,12 +9,12 @@
 //! the variables it captured by reference. The other side is each statement
 //! from the spawn up to the one that takes the handle.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{Frame, Program, Reach, Region, Through, Wrote};
 use crate::analysis::uses;
 use crate::check::{keeps_arg, Finding, Loaner, Modes};
-use crate::{BlockId, LocalId, MirFunction, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType};
+use crate::{BlockId, Callee, FuncId, LocalId, MirFunction, MirTerminatorKind, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType};
 
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
@@ -115,14 +115,14 @@ pub(super) fn footprint(frame: &Frame, program: &Program, closure: LocalId) -> (
     let mut reads = Vec::new();
     for c in footprint_closures(frame, closure) {
         let (body, captures) = frame.closure_fn[&c];
-        let through = |via: Through, off: u32, len: u32| match via {
+        let through = |via: Through, block: Option<u32>, off: u32, len: u32| match via {
             Through::Capture(k) => {
-                captures.iter().find(|c| c.by_ref && c.offset == k).map(|c| frame.written(c.local_id, off, len))
+                captures.iter().find(|c| c.by_ref && c.offset == k).map(|c| frame.handed(c.local_id, block, off, len))
             }
             Through::Param(_) => None,
         };
-        writes.extend(program.replaces.get(&body).into_iter().flatten().filter_map(|&(via, off, len, _)| through(via, off, len)));
-        reads.extend(program.reads.get(&body).into_iter().flatten().filter_map(|&(via, off, len)| through(via, off, len)));
+        writes.extend(program.replaces.get(&body).into_iter().flatten().filter_map(|&(via, block, off, len, _)| through(via, block, off, len)));
+        reads.extend(program.reads.get(&body).into_iter().flatten().filter_map(|&(via, block, off, len)| through(via, block, off, len)));
     }
     (writes, reads)
 }
@@ -178,39 +178,181 @@ pub(super) fn beside<'f>(frame: &Frame<'f>, handle: LocalId) -> Vec<&'f MirStmt>
 /// named function (lowered to one), a parameter and a capture are read
 /// where they come from: a parameter at each call (B4), a capture in the
 /// frame that made the closure.
-pub(super) fn opaque_fn_values(func: &MirFunction) -> HashSet<LocalId> {
+///
+/// A call of a `fresh` function that passes only numbers and strings is
+/// read too: its answer is a closure that call just built, holding nothing
+/// another thread could reach (`"ab".chars()`, #2813). Two such calls build
+/// two closures, so only the one call's closure, or a copy of it, on both
+/// sides is the same closure twice (#2926).
+pub(super) struct FnValues {
+    pub opaque: HashSet<LocalId>,
+    /// A fresh call's answer and each copy of it, to that answer.
+    pub fresh: HashMap<LocalId, LocalId>,
+}
+
+pub(super) fn fn_values(func: &MirFunction, fresh: &HashSet<FuncId>) -> FnValues {
     let is_fn = |l: LocalId| matches!(func.local_ty(l), Some(MirType::FuncPtr(_)));
+    let plain = |a: &MirOperand| match a {
+        MirOperand::Local(l) => !func.local_boxes.contains(l) && func.local_ty(*l).is_some_and(plain_value),
+        _ => true,
+    };
     let mut copies: Vec<(LocalId, LocalId)> = Vec::new();
-    let mut out = HashSet::new();
+    let mut opaque = HashSet::new();
+    let mut made_here: Vec<LocalId> = Vec::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         let Some(d) = uses::stmt_def(stmt).filter(|d| is_fn(*d)) else { continue };
         match &stmt.kind {
             MirStmtKind::ClosureCreate { .. } | MirStmtKind::LoadCapture { .. } => {}
+            MirStmtKind::Call { func: f, args, .. }
+                if matches!(f.callee, Callee::Func(id) if fresh.contains(&id)) && args.iter().all(plain) =>
+            {
+                made_here.push(d)
+            }
             MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(s)), .. } => copies.push((d, *s)),
             MirStmtKind::Call { func: f, args, .. } if f.shape.is_some_and(|sh| sh.copies_receiver()) => {
                 match args.first() {
                     Some(MirOperand::Local(s)) => copies.push((d, *s)),
                     _ => {
-                        out.insert(d);
+                        opaque.insert(d);
                     }
                 }
             }
             _ => {
-                out.insert(d);
+                opaque.insert(d);
             }
         }
     }
+    let mut fresh_of: HashMap<LocalId, LocalId> = made_here.iter().map(|&d| (d, d)).collect();
     loop {
-        let before = out.len();
+        let before = (opaque.len(), fresh_of.len());
         for &(d, s) in &copies {
-            if out.contains(&s) {
-                out.insert(d);
+            if opaque.contains(&s) {
+                opaque.insert(d);
+            }
+            if let Some(&root) = fresh_of.get(&s) {
+                fresh_of.entry(d).or_insert(root);
             }
         }
-        if out.len() == before {
-            return out;
+        if (opaque.len(), fresh_of.len()) == before {
+            return FnValues { opaque, fresh: fresh_of };
         }
     }
+}
+
+/// The fresh calls' closures these locals are, or that closures among
+/// them captured at any depth.
+pub(super) fn fresh_named(frame: &Frame, values: &FnValues, locals: impl IntoIterator<Item = LocalId>) -> HashSet<LocalId> {
+    let mut out = HashSet::new();
+    for l in locals {
+        let reached = if frame.closure_fn.contains_key(&l) {
+            footprint_closures(frame, l).into_iter().flat_map(|c| frame.closure_fn[&c].1.iter().map(|cap| cap.local_id)).collect()
+        } else {
+            vec![l]
+        };
+        out.extend(reached.into_iter().filter_map(|r| values.fresh.get(&r).copied()));
+    }
+    out
+}
+
+/// A value with no function value or box anywhere in it: a number or a
+/// string. A closure built from these holds nothing another thread shares.
+fn plain_value(ty: &MirType) -> bool {
+    matches!(
+        ty,
+        MirType::Bool
+            | MirType::I8
+            | MirType::I16
+            | MirType::I32
+            | MirType::I64
+            | MirType::I128
+            | MirType::U8
+            | MirType::U16
+            | MirType::U32
+            | MirType::U64
+            | MirType::U128
+            | MirType::F32
+            | MirType::F64
+            | MirType::Char
+            | MirType::Buffer
+    )
+}
+
+/// The functions that answer only closures they build themselves, from
+/// their parameters, with bodies that use no function value nothing here
+/// can read; and, per function, the first statement that uses one
+/// (`Program::opaque_fn_use`). The two feed each other, so both grow from
+/// nothing until neither changes.
+pub(super) fn fresh_and_opaque(fns: &[MirFunction]) -> (HashSet<FuncId>, HashMap<FuncId, crate::Span>) {
+    let mut fresh = HashSet::new();
+    loop {
+        let opaque_use: HashMap<FuncId, crate::Span> = fns
+            .iter()
+            .filter_map(|f| {
+                let opaque = fn_values(f, &fresh).opaque;
+                let at = f.blocks.iter().flat_map(|b| &b.statements).find(|s| uses::stmt_uses(s).iter().any(|u| opaque.contains(u)))?.span;
+                Some((f.id, at))
+            })
+            .collect();
+        let next: HashSet<FuncId> = fns
+            .iter()
+            .filter(|f| !opaque_use.contains_key(&f.id) && builds_what_it_answers(f, &opaque_use))
+            .map(|f| f.id)
+            .collect();
+        if next == fresh {
+            return (fresh, opaque_use);
+        }
+        fresh = next;
+    }
+}
+
+/// Every `return` hands back a closure made in this body (or a copy of
+/// one), capturing no box, whose own body uses no unreadable function value.
+fn builds_what_it_answers(f: &MirFunction, opaque_use: &HashMap<FuncId, crate::Span>) -> bool {
+    if !matches!(f.ret_ty, MirType::FuncPtr(_)) || f.blocks.is_empty() {
+        return false;
+    }
+    let mut defs: HashMap<LocalId, Vec<&MirStmtKind>> = HashMap::new();
+    for stmt in f.blocks.iter().flat_map(|b| &b.statements) {
+        if let Some(d) = uses::stmt_def(stmt) {
+            defs.entry(d).or_default().push(&stmt.kind);
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut built = |start: LocalId| {
+        let mut work = vec![start];
+        while let Some(l) = work.pop() {
+            if !seen.insert(l) {
+                continue;
+            }
+            if f.params.iter().any(|p| p.id == l) {
+                return false;
+            }
+            let Some(kinds) = defs.get(&l) else { return false };
+            for kind in kinds {
+                match kind {
+                    MirStmtKind::ClosureCreate { func, captures, .. } => {
+                        if opaque_use.contains_key(func) || captures.iter().any(|c| f.local_boxes.contains(&c.local_id)) {
+                            return false;
+                        }
+                    }
+                    MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(s)), .. } => work.push(*s),
+                    _ => return false,
+                }
+            }
+        }
+        true
+    };
+    let mut any = false;
+    for block in &f.blocks {
+        match &block.terminator.kind {
+            MirTerminatorKind::Return { value } | MirTerminatorKind::CleanupReturn { value, .. } => match value {
+                Some(MirOperand::Local(r)) if built(*r) => any = true,
+                _ => return false,
+            },
+            _ => {}
+        }
+    }
+    any
 }
 
 /// What a closure names that only one thread may use, at any depth of
@@ -238,24 +380,27 @@ pub(super) fn closure_bound(frame: &Frame, program: &Program, opaque: &HashSet<L
 
 /// A borrowing task and the code beside it may not both name a `Local`
 /// box, which takes no lock, or a function value nothing here can read,
-/// which may be the same closure on both sides; nor may one side name one
-/// while the other reaches a rack (conc.async/B3). Two sides that only
-/// reach a rack are `graph::check`'s.
+/// which may be the same closure on both sides, or one fresh call's
+/// closure, which is; nor may one side name one while the other reaches a
+/// rack (conc.async/B3). Two sides that only reach a rack are
+/// `graph::check`'s.
 pub(super) fn bound_sides(frame: &Frame, program: &Program) -> Vec<Finding> {
     let func = frame.func;
-    let opaque = opaque_fn_values(func);
+    let values = fn_values(func, &program.fresh_closures);
+    let opaque = &values.opaque;
     let reaches = |l: LocalId| func.local_ty(l).is_some_and(|t| program.edges.reaches(t));
     let mut found = Vec::new();
     for task in &func.borrowing_tasks {
         if !frame.closure_fn.contains_key(&task.closure) {
             continue;
         }
-        let mine = closure_bound(frame, program, &opaque, task.closure);
+        let mine = closure_bound(frame, program, opaque, task.closure);
+        let mine_fresh = fresh_named(frame, &values, [task.closure]);
         let task_graph = footprint_closures(frame, task.closure)
             .into_iter()
             .flat_map(|c| frame.closure_fn[&c].1.iter().map(|cap| cap.local_id))
             .find(|l| reaches(*l));
-        if mine.is_none() && task_graph.is_none() {
+        if mine.is_none() && task_graph.is_none() && mine_fresh.is_empty() {
             continue;
         }
         for stmt in beside(frame, task.handle) {
@@ -266,13 +411,19 @@ pub(super) fn bound_sides(frame: &Frame, program: &Program) -> Vec<Finding> {
                 stmt.kind,
                 MirStmtKind::ClosureDrop { .. } | MirStmtKind::Drop { .. } | MirStmtKind::RcInc { .. } | MirStmtKind::RcDec { .. }
             );
+            let shared_fresh = if releases { None } else { fresh_named(frame, &values, used.iter().copied()).into_iter().find(|f| mine_fresh.contains(f)) };
+            if let Some(f) = shared_fresh {
+                let name = frame.name_of(f).unwrap_or_default();
+                found.push(Finding::SideBound { name: name.clone(), at: stmt.span, other: name, other_at: task.at, function_value: true });
+                break;
+            }
             let theirs = used.iter().find_map(|&l| {
                 if func.local_boxes.contains(&l) {
                     Some((frame.name_of(l).unwrap_or_default(), false))
                 } else if opaque.contains(&l) {
                     Some((frame.name_of(l).unwrap_or_default(), true))
                 } else if frame.closure_fn.contains_key(&l) && !releases {
-                    closure_bound(frame, program, &opaque, l)
+                    closure_bound(frame, program, opaque, l)
                 } else {
                     None
                 }
@@ -348,7 +499,12 @@ pub(super) fn refused_boxes(frame: &Frame) -> Vec<Finding> {
         .iter()
         .map(|b| match &b.why {
             crate::BoxRefused::TaskBound(var) => Finding::TaskBoundBoxed { interface: b.interface.clone(), var: var.clone(), at: b.at },
-            crate::BoxRefused::Linear(ty) => Finding::LinearBoxed { interface: b.interface.clone(), ty: ty.clone(), at: b.at },
+            crate::BoxRefused::Linear { ty, consumer } => Finding::LinearBoxed {
+                interface: b.interface.clone(),
+                ty: ty.clone(),
+                consumer: consumer.clone(),
+                at: b.at,
+            },
         })
         .collect()
 }
