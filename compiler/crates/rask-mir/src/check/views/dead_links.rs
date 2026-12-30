@@ -81,6 +81,9 @@ enum Through {
     /// A value holding a closure that may have captured the link (#2325,
     /// #2333).
     Held(LocalId),
+    /// Handed to a call together with a closure that may delete its node:
+    /// the callee may run the closure while it holds the link (#3102).
+    Handed,
 }
 
 type State = HashMap<LocalId, Death>;
@@ -1867,8 +1870,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         gone
     };
 
-    // The links a statement kills, after it has read its operands.
-    let kills = |stmt: &MirStmt| -> Vec<(LocalId, LinkLoss)> {
+    // The links the closures a statement runs or hands on kill.
+    let closures_kill = |stmt: &MirStmt| -> Vec<(LocalId, LinkLoss)> {
         let mut by_closures: Vec<(LocalId, LinkLoss)> = Vec::new();
         for closure in closures_run(stmt) {
             let Some((body, captures)) = frame.closure_fn.get(&closure) else { continue };
@@ -1890,6 +1893,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 None => Vec::new(),
             });
         }
+        by_closures
+    };
+
+    // The links a statement kills, after it has read its operands.
+    let kills = |stmt: &MirStmt| -> Vec<(LocalId, LinkLoss)> {
+        let by_closures = closures_kill(stmt);
         if matches!(stmt.kind, MirStmtKind::ClosureCall { .. }) {
             return by_closures;
         }
@@ -2014,6 +2023,17 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 stmt.kind,
                 MirStmtKind::ClosureDrop { .. } | MirStmtKind::Drop { .. } | MirStmtKind::RcInc { .. } | MirStmtKind::RcDec { .. }
             );
+            // A callee handed a closure may run it while it holds the
+            // other arguments: a link among them whose node the closure
+            // may delete may be read after the delete (#3102).
+            if let MirStmtKind::Call { args, .. } = &stmt.kind {
+                let handed = closures_kill(stmt);
+                for a in args.iter().filter_map(uses::operand_local).filter(|a| !state.contains_key(a)) {
+                    if let Some(&(_, how)) = handed.iter().find(|(l, _)| *l == a) {
+                        report(a, stmt.span, Death { at: stmt.span, maybe: true, how, through: Some(Through::Handed) }, None);
+                    }
+                }
+            }
             for l in uses::stmt_uses(stmt) {
                 if let Some(&d) = state.get(&l) {
                     if d.through.is_some() && (copied.is_some() || releases) {
@@ -2157,6 +2177,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     (link_name(link), Some(LinkReader::View { name, path }))
                 }
                 Some(Through::Held(link)) => (link_name(link), Some(LinkReader::Holder { name })),
+                Some(Through::Handed) => (name.clone(), Some(LinkReader::Callee { name })),
             };
             found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, how: d.how, reader });
         });
