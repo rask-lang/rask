@@ -120,13 +120,21 @@ impl Facts {
         // A subprocess is the one reach an import doesn't show: `os` is
         // mostly the environment and arguments, so the use is the mark.
         if !is_project_package(result, "os") {
+            let os_names = os_names(&result.decls);
             for (_, f) in &functions {
                 let Some(package) = local(f.span.file_id) else { continue };
+                let Some(names) = os_names.get(&f.span.file_id) else { continue };
                 rask_ast::visit::walk_body(&f.body, &mut |e: &Expr| {
-                    if let ExprKind::Field { object, field, .. } = &e.kind {
-                        if field == "Command" && matches!(&object.kind, ExprKind::Ident(n) if n == "os") {
-                            used(e.span, package.clone(), "process");
+                    let command = match &e.kind {
+                        ExprKind::Field { object, field, .. } => {
+                            field == "Command"
+                                && matches!(&object.kind, ExprKind::Ident(n) if names.module.contains(n))
                         }
+                        ExprKind::Ident(n) => names.glob && n == "Command",
+                        _ => false,
+                    };
+                    if command {
+                        used(e.span, package.clone(), "process");
                     }
                 });
             }
@@ -163,6 +171,37 @@ fn reach_kind(d: &Decl, result: &CheckResult) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+/// How a file can name `os.Command` without importing it by name.
+#[derive(Default)]
+struct OsNames {
+    /// What `os` is called there: `import os`, `import std.os`, `import os as o`.
+    module: Vec<String>,
+    /// `import os.*` binds `Command` itself.
+    glob: bool,
+}
+
+fn os_names(decls: &[Decl]) -> HashMap<u16, OsNames> {
+    let mut by_file: HashMap<u16, OsNames> = HashMap::new();
+    for d in decls {
+        let DeclKind::Import(i) = &d.kind else { continue };
+        let path: Vec<&str> = i.path.iter().map(String::as_str).collect();
+        let path = match path.as_slice() {
+            ["std", rest @ ..] => rest,
+            all => all,
+        };
+        if path != ["os"] {
+            continue;
+        }
+        let names = by_file.entry(d.span.file_id).or_default();
+        if i.is_glob {
+            names.glob = true;
+        } else {
+            names.module.push(i.alias.clone().unwrap_or_else(|| "os".to_string()));
+        }
+    }
+    by_file
 }
 
 /// A project package of that name isn't the stdlib module.

@@ -558,6 +558,36 @@ fn an_added_unsafe_operation_and_subprocess_are_listed() {
     assert!(!run.stdout.contains("api:"), "a loose file has no API: {}", run.stdout);
 }
 
+/// `os` under another name still names `Command`.
+#[test]
+fn a_subprocess_through_an_aliased_os_is_listed() {
+    let dir = scratch();
+    std::fs::write(dir.join("a.rk"), format!("{SPDX}func main() {{\n    println(\"hi\")\n}}\n")).unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-qm", "one"]);
+    let after = "import os as o\n\nfunc main() {\n    let _ = o.Command.new(\"true\").run()\n    println(\"hi\")\n}\n";
+    std::fs::write(dir.join("a.rk"), format!("{SPDX}{after}")).unwrap();
+    let run = rask(&dir, &["annotate", "a.rk", "--diff", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(section(&run.stdout, "reach").contains("a.rk:5  process — o.Command"), "{}", run.stdout);
+}
+
+/// A generator is a method in an `implements claims.Generate` block, and
+/// weakening one loosens every claim that takes the type.
+#[test]
+fn an_edited_generator_is_listed() {
+    let dir = committed_package();
+    let generator = "\nstruct Small {\n    n: i64\n}\n\nSmall implements claims.Generate {\n    func generate(from: claims.Choices) -> Small {\n        return Small(n: from.below(100))\n    }\n}\n";
+    let claims = format!("{SPDX}import claims\n{CLAIMS_BEFORE}{generator}");
+    std::fs::write(dir.join("claims.rk"), &claims).unwrap();
+    git(&dir, &["commit", "-qam", "two"]);
+    std::fs::write(dir.join("claims.rk"), claims.replace("from.below(100)", "1")).unwrap();
+    std::fs::write(dir.join("lib.rk"), format!("{SPDX}{}", LIB_BEFORE.replace("x * 2", "x + x"))).unwrap();
+    let run = rask(&dir, &["annotate", ".", "--diff", "HEAD"]);
+    assert!(section(&run.stdout, "claims").contains("helper Small.generate — edited"), "{}", run.stdout);
+}
+
 /// Without `--diff` there's nothing compared, so the diff keys are absent.
 #[test]
 fn json_without_a_diff_has_no_sections() {

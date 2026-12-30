@@ -561,13 +561,20 @@ fn plan_claims(sources: &[(PathBuf, String)]) -> Result<Plan, Vec<rask_diagnosti
 pub(crate) fn declared_functions(src: &str) -> Vec<(String, rask_ast::Span, bool)> {
     let tokens = rask_lexer::Lexer::new(src).tokenize().tokens;
     let decls = rask_parser::Parser::new(tokens).parse().decls;
-    decls
-        .iter()
-        .filter_map(|d| match &d.kind {
-            DeclKind::Fn(f) => Some((f.name.clone(), f.span, claim_fn(d).is_some())),
-            _ => None,
-        })
-        .collect()
+    let mut out = Vec::new();
+    for d in &decls {
+        match &d.kind {
+            DeclKind::Fn(f) => out.push((f.name.clone(), f.span, claim_fn(d).is_some())),
+            // A generator is a method: `T implements claims.Generate { func generate … }`.
+            DeclKind::Impl(block) => {
+                for m in &block.methods {
+                    out.push((format!("{}.{}", block.target_ty, m.name), m.span, false));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn claim_fn(d: &Decl) -> Option<&FnDecl> {
