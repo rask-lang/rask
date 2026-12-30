@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A vector of racks taken out of a `mutate` parameter's field and never put
+// back dies at the end of the body, and the caller's links into those racks
+// die with it. The parameter has to say `deleting` (#3157). Putting the
+// vector back, or handing it to the caller, frees nothing.
+import memory.Rack
+
+struct Conn { fd: i64 }
+struct Pool { racks: Vec<Rack<Conn>>, spare: Vec<Rack<Conn>> }
+
+func swap_out(mutate p: Pool) {
+    // ERROR: `old` holds the caller's racks and is freed at the end [E0329]
+    mut old = p.racks
+    p.racks = Vec.new()
+    println("{old.len()}")
+}
+
+func put_back(mutate p: Pool) {
+    mut old = p.racks
+    println("{old.len()}")
+    p.racks = old
+}
+
+func to_spare(mutate p: Pool) {
+    let old = p.racks
+    p.racks = p.spare
+    p.spare = old
+}
+
+func hand_out(mutate p: Pool) -> Vec<Rack<Conn>> {
+    let old = p.racks
+    p.racks = Vec.new()
+    return old
+}
+
+func wipe(deleting p: Pool) {
+    mut old = p.racks
+    p.racks = Vec.new()
+    println("{old.len()}")
+}
+
+func main() {
+    mut r: Rack<Conn> = Rack.new()
+    r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    swap_out(mutate p)
+    put_back(mutate p)
+    to_spare(mutate p)
+    let v = hand_out(mutate p)
+    println("{v.len()}")
+    wipe(deleting p)
+}

@@ -87,6 +87,14 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         func.declared_params.iter().any(|d| d.local == l && d.holds_rack)
             && func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Mutate))
     };
+    // The name a temporary goes by once copied to a variable
+    // (`mut old = p.racks` takes into `_3`, then `old = _3`).
+    let named_copy = |d: LocalId| {
+        func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } if *u == d => frame.name_of(*dst),
+            _ => None,
+        })
+    };
     let mut found = Vec::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         let mut report = |param: String, how: UnnamedDelete| {
@@ -134,9 +142,15 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                         None => func.declared_params.iter().any(|p| p.local == place.root && p.holds_rack),
                     }
             };
-            if !f.is_native(crate::runtime_ops::FIELD_TAKE) && (holds_rack(d) || from_racks()) && links.stays_home(links.root(d)) {
-                match frame.name_of(d) {
-                    Some(name) => report(param, UnnamedDelete::Freed(name)),
+            // A field take nothing puts back dies at the end of the body
+            // (#3157). One dropped by hand is reported at the `drop`.
+            let field_take = f.is_native(crate::runtime_ops::FIELD_TAKE);
+            let dropped_by_hand = || {
+                func.blocks.iter().flat_map(|b| &b.statements).any(|s| matches!(s.kind, MirStmtKind::Drop { local } if links.root(local) == links.root(d)))
+            };
+            if (holds_rack(d) || from_racks()) && links.stays_home(links.root(d)) && !(field_take && dropped_by_hand()) {
+                match frame.name_of(d).or_else(|| named_copy(d)) {
+                    Some(name) => report(param, UnnamedDelete::LeftToDie(name)),
                     None => report(param.clone(), UnnamedDelete::Replaced(param)),
                 }
             }

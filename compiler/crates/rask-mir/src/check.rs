@@ -570,6 +570,9 @@ pub enum UnnamedDelete {
     Replaced(String),
     /// A rack taken out of a parameter's field, freed under this name.
     Freed(String),
+    /// A rack taken out of a parameter under this name and never put back
+    /// or handed on, so it is freed when the name goes out of scope.
+    LeftToDie(String),
     /// A rack taken out of a parameter's field, sent to another task.
     Sent(String),
 }
