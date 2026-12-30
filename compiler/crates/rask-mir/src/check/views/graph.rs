@@ -328,13 +328,45 @@ fn ends_rack(frame: &Frame, stmt: &MirStmt, program: &Program, modes: &Modes) ->
         // `racks.clear()`, `racks[0] = Rack.new()`, `racks.pop()`: a call
         // that changes a collection of racks can free one or hand it out.
         // Only adding one (`push`, `insert`) keeps every rack it held (#3009).
-        MirStmtKind::Call { func: f, args, .. } => args
-            .iter()
-            .enumerate()
-            .any(|(k, a)| uses::operand_local(a).is_some_and(|l| holds_racks(frame, l)) && may_drop_racks(f, k, &program.deleting))
-            .then_some("this can free a rack the collection holds"),
+        MirStmtKind::Call { func: f, args, .. } => {
+            if args
+                .iter()
+                .enumerate()
+                .any(|(k, a)| uses::operand_local(a).is_some_and(|l| holds_racks(frame, l)) && may_drop_racks(f, k, &program.deleting))
+            {
+                return Some("this can free a rack the collection holds");
+            }
+            // A closure handed to a callee that calls it runs there.
+            let calls = f.func_id().and_then(|id| program.graph_writes.calls.get(&id));
+            calls
+                .into_iter()
+                .flatten()
+                .filter_map(|&k| args.get(k).and_then(uses::operand_local))
+                .any(|c| closure_frees_rack(frame, program, c))
+                .then_some("this runs a closure that can free a rack")
+        }
+        MirStmtKind::ClosureCall { closure, .. } => {
+            closure_frees_rack(frame, program, *closure).then_some("this runs a closure that can free a rack")
+        }
         _ => None,
     }
+}
+
+/// Does running the closure value `c` free a rack it captured, or delete
+/// from one: write over it (`r = Rack.new()`), empty it, or delete a node
+/// (#3031)? What the body deletes comes from `dead_links::closure_kills`.
+fn closure_frees_rack(frame: &Frame, program: &Program, c: LocalId) -> bool {
+    if !frame.closure_fn.contains_key(&c) {
+        return false;
+    }
+    let func = frame.func;
+    let holds = |l: LocalId| func.rack_locals.contains(&l) || func.local_ty(l).is_some_and(|t| program.edges.holds_rack(t));
+    footprint_closures(frame, c).into_iter().any(|inner| {
+        let (body, captures) = frame.closure_fn[&inner];
+        let written = program.capture_writes.get(&body);
+        captures.iter().any(|x| x.by_ref && holds(x.local_id) && written.is_some_and(|w| w.contains(&x.offset)))
+            || program.link_kills.contains_key(&body)
+    })
 }
 
 /// Does `l`, or the variable it points into (`helper(mutate rs)` passes
