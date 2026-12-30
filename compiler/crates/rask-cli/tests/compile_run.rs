@@ -13190,3 +13190,32 @@ Step(e: Expr.Call("f1", [Expr.Int(99)]), next: Step(e: Expr.Call("f2", [Expr.Cal
         assert!(out.contains(want), "interp={interp}:\n{out}");
     }
 }
+
+/// The same program lowers to the same MIR every time (#3084). The free
+/// planner settled loop-carried copies by walking a hash map, deciding each
+/// name from the ones decided before it, so which field moves where — and
+/// with it the unwind slot numbering — changed between runs of
+/// `examples/package_manager.rk`. Three variants showed up in ten runs, so
+/// six identical ones say little by chance.
+#[test]
+fn mir_is_the_same_on_every_run() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("examples")
+        .join("package_manager.rk");
+    let mir = || {
+        let out = Command::new(rask_binary())
+            .arg("mir")
+            .arg(&example)
+            .output()
+            .expect("failed to run rask");
+        assert!(out.status.success(), "rask mir failed: {}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    };
+    let first = mir();
+    for run in 1..6 {
+        assert!(mir() == first, "run {run} lowered package_manager.rk differently from run 0");
+    }
+}
