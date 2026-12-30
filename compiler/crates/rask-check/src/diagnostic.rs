@@ -2217,6 +2217,17 @@ impl ToDiagnostic for crate::TypeError {
             .with_fix(format!("write `{fix}`: a C function pointer, which an `extern \"C\" func` or a closure that captures nothing fills"))
             .with_why("a Rask closure is a pointer to a block holding its code and its captures, which C would call as if it were code [struct.c-interop/TM2]"),
 
+            OverAlignedCArgument { ty, align, callback, span } => Diagnostic::error(format!(
+                "`{ty}` is aligned to {align} bytes, too much to pass to C by value"
+            ))
+            .with_code("E1040")
+            .with_primary(*span, match callback {
+                Some(cb) => format!("a parameter of the callback `{cb}`"),
+                None => "passed by value".to_string(),
+            })
+            .with_fix(format!("pass a pointer, `*{ty}`, or return it instead: a result aligned past 16 bytes goes in memory the caller lends"))
+            .with_why("C puts an argument aligned past 16 bytes on a stack that's only aligned to 16, and GCC and Clang disagree on where. Rask can't match both [struct.c-interop/TM9]"),
+
             OwningStoreThroughPointer { ty, span } => {
                 Diagnostic::error(format!("a plain store through a pointer can't write a `{ty}`"))
                     .with_code("E1012")

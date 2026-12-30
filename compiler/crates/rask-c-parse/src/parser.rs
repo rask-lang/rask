@@ -43,12 +43,13 @@ fn pointer_depth(ty: &CType) -> usize {
 /// fields, which a field's attribute can't see from here. `long` has none:
 /// it's 4 bytes on Windows and 8 elsewhere, and bindc's output is the same
 /// for both.
-fn natural_align(ty: &CType) -> Option<u64> {
+pub(crate) fn natural_align(ty: &CType) -> Option<u64> {
     Some(match ty {
         CType::Char | CType::SignedChar | CType::UnsignedChar | CType::Bool => 1,
         CType::Short | CType::UnsignedShort => 2,
         CType::Int | CType::UnsignedInt | CType::Float | CType::EnumTag(_) => 4,
-        CType::LongLong | CType::UnsignedLongLong | CType::Double => 8,
+        // `long` is 8 bytes on the LP64 targets Rask builds for, as `c_long` is.
+        CType::Long | CType::UnsignedLong | CType::LongLong | CType::UnsignedLongLong | CType::Double => 8,
         CType::SizeT | CType::SSizeT | CType::IntPtr { .. } | CType::Pointer(_) | CType::FuncPtr { .. } => 8,
         CType::FixedInt { bits, .. } => (*bits as u64 / 8).max(1),
         CType::Const(inner) | CType::Array(inner, _) => return natural_align(inner),

@@ -2363,6 +2363,37 @@ impl TypeChecker {
         }
     }
 
+    /// A field's `@align(N)` only ever raises its alignment, so outside
+    /// `@packed` an N no bigger than the type's own alignment changes
+    /// nothing, and was most likely meant to do something. Under `@packed`
+    /// the field starts from 1, so any N counts. Runs once layouts are
+    /// known; a field of a type parameter's type has none yet, and is let be.
+    fn refuse_idle_field_align(&mut self, s: &StructDecl) {
+        let c_layout = s.attrs.iter().any(|a| a.is("layout") && a.positional().and_then(|v| v.ident()) == Some("C"));
+        if !c_layout || s.attrs.iter().any(|a| a.is("packed")) {
+            return;
+        }
+        for f in &s.fields {
+            let Some(a) = f.attrs.iter().find(|a| a.is("align")) else { continue };
+            if f.attrs.iter().any(|b| b.is("bits")) {
+                continue; // refused at registration
+            }
+            let Ok(Some(n)) = rask_ast::attr::field_align(&f.attrs) else { continue };
+            let Some(ty) = resolve_type_expr(&f.ty, &self.types).ok() else { continue };
+            let in_scope = |n: &str| self.types.is_type_param_in_scope(n);
+            let Some((_, own)) = self.types.size_align(&ty, &in_scope) else { continue };
+            if n <= own {
+                self.errors.push(TypeError::LayoutAttribute {
+                    problem: format!(
+                        "`{}` is already aligned to {own} bytes, so `@align({n})` changes nothing; it only raises a field's alignment",
+                        f.name
+                    ),
+                    span: a.span,
+                });
+            }
+        }
+    }
+
     /// `@packed` and `@align` lay out a struct's fields (type.structs). On
     /// anything else they'd be read by nothing.
     fn refuse_struct_only_layout(&mut self, attrs: &[rask_ast::attr::Attr], what: &str) {
@@ -4508,6 +4539,47 @@ impl TypeChecker {
         }
     }
 
+    /// TM9: a struct aligned past 16 bytes can't be an argument to or from
+    /// C, since compilers disagree on where it goes on a 16-aligned stack.
+    /// `ty` is a parameter's type; a callback type among them has its own
+    /// parameters checked, since C hands those to Rask. A result is fine.
+    fn refuse_over_aligned_c_argument(&mut self, ty: &Type, callback: Option<&Type>, span: Span) {
+        if let Type::RawPtr(inner) = ty {
+            if let Type::Fn { params, .. } = &**inner {
+                for p in params {
+                    self.refuse_over_aligned_c_argument(&p.ty, Some(ty), span);
+                }
+            }
+            return;
+        }
+        if !matches!(ty, Type::Named(_) | Type::Generic { .. }) {
+            return;
+        }
+        let in_scope = |n: &str| self.types.is_type_param_in_scope(n);
+        let Some((_, align)) = self.types.size_align(ty, &in_scope) else { return };
+        if align > 16 {
+            self.errors.push(TypeError::OverAlignedCArgument {
+                ty: self.types.display_type(ty),
+                align,
+                callback: callback.map(|t| self.types.display_type(t)),
+                span,
+            });
+        }
+    }
+
+    /// The parameter and result types of a C signature, for the TM9 check:
+    /// a result's callback type still has parameters C hands over.
+    fn check_c_signature(&mut self, params: &[(Option<Type>, Span)], ret: Option<Type>, span: Span) {
+        for (ty, pspan) in params {
+            if let Some(ty) = ty {
+                self.refuse_over_aligned_c_argument(ty, None, *pspan);
+            }
+        }
+        if let Some(ret @ Type::RawPtr(_)) = ret {
+            self.refuse_over_aligned_c_argument(&ret, None, span);
+        }
+    }
+
     pub(super) fn check_decl(&mut self, decl: &Decl) {
         let params = owner_type_params(&decl.kind, &self.types);
         self.with_type_params(params, |this| this.check_decl_scoped(decl));
@@ -4522,13 +4594,21 @@ impl TypeChecker {
                             self.refuse_closure_crossing_to_c(&ty, p.name_span);
                         }
                     }
-                    if let Some(ty) = f.ret_ty.as_ref().and_then(|t| resolve_type_expr(t, &self.types).ok()) {
-                        self.refuse_closure_crossing_to_c(&ty, f.span);
+                    let ret = f.ret_ty.as_ref().and_then(|t| resolve_type_expr(t, &self.types).ok());
+                    if let Some(ty) = &ret {
+                        self.refuse_closure_crossing_to_c(ty, f.span);
                     }
+                    let params: Vec<_> = f
+                        .params
+                        .iter()
+                        .map(|p| (p.ty.as_ref().and_then(|t| resolve_type_expr(t, &self.types).ok()), p.name_span))
+                        .collect();
+                    self.check_c_signature(&params, ret, f.span);
                 }
                 self.check_fn(f)
             }
             DeclKind::Struct(s) => {
+                self.refuse_idle_field_align(s);
                 // PC2: field types must name declared types (single letters
                 // stay auto-generic, matching function signatures).
                 //
@@ -4857,12 +4937,14 @@ impl TypeChecker {
             // returned 200.
             DeclKind::Extern(e) => {
                 let mut params = Vec::with_capacity(e.params.len());
+                let mut c_params = Vec::with_capacity(e.params.len());
                 for p in &e.params {
                     let Some(ty) = &p.ty else { continue };
                     let ty = self.resolve_written(ty, p.name_span);
                     if let Some(ty) = &ty {
                         self.refuse_closure_crossing_to_c(ty, p.name_span);
                     }
+                    c_params.push((ty.clone(), p.name_span));
                     params.push((p.name.clone(), ty.unwrap_or(Type::Error)));
                 }
                 let ret = match &e.ret_ty {
@@ -4875,6 +4957,7 @@ impl TypeChecker {
                     }
                     None => Type::Unit,
                 };
+                self.check_c_signature(&c_params, Some(ret.clone()), decl.span);
                 self.extern_sigs.insert(decl.id, rask_types::FnSignature { params, ret });
             }
             DeclKind::TypeAlias(a) => {

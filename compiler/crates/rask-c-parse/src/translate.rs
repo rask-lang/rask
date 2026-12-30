@@ -540,6 +540,29 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
         }
     }
 
+    /// The alignment C gives a value of type `ty`, records included, or
+    /// `None` where it can't tell (an opaque or unknown type).
+    fn full_align(&self, ty: &CType, depth: usize) -> Option<u64> {
+        let tag = match self.resolve(ty) {
+            CType::Array(inner, _) | CType::Const(inner) => return self.full_align(&inner, depth),
+            CType::StructTag(t) | CType::UnionTag(t) | CType::Named(t) => t,
+            t => return crate::parser::natural_align(&t),
+        };
+        let &i = self.records.get(tag.as_str())?;
+        let (CDecl::Struct(r) | CDecl::Union(r)) = &self.items[i].decl else { return None };
+        let own = r.layout.align.unwrap_or(1);
+        if r.layout.packed {
+            return Some(own);
+        }
+        if depth > 16 {
+            return None;
+        }
+        r.fields.iter().try_fold(own, |a, f| {
+            let field = self.full_align(&f.ty, depth + 1)?;
+            Some(a.max(field).max(f.align.map_or(1, u64::from)))
+        })
+    }
+
     /// The alignment a record `ty` holds by value asks for, past what a
     /// scalar has: its own attribute's, or the most any field's record
     /// asks. 1 for anything else, which is all a caller needs to tell.
@@ -665,7 +688,10 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
             if let Some(w) = f.bit_width {
                 out.push_str(&format!("@bits({}) ", w));
             }
-            if let Some(n) = f.align {
+            // Outside `@packed`, an `aligned(N)` no bigger than the type's
+            // own alignment changes nothing in C, and Rask refuses one that
+            // does nothing.
+            if let Some(n) = f.align.filter(|&n| s.layout.packed || self.full_align(&f.ty, 0).is_none_or(|a| a < u64::from(n))) {
                 out.push_str(&format!("@align({}) ", n));
             }
             out.push_str(&format!("public {}: {}\n", n, self.ty(&f.ty)));

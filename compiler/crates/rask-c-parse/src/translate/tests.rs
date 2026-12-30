@@ -211,6 +211,20 @@ fn an_aligned_member_becomes_an_aligned_field() {
     has(&out, "// skipped `bf`: its layout: a bitfield aligned to 8 bytes");
 }
 
+/// C ignores an `aligned(N)` no bigger than the member's own alignment, and
+/// Rask refuses a field `@align` that does nothing, so bindc leaves it out:
+/// for a scalar, and for a record whose fields set its alignment.
+#[test]
+fn an_alignment_the_member_already_has_is_left_out() {
+    let out = bind(
+        "struct inner { long a; };
+         struct cov { char c; struct inner x __attribute__((aligned(8))); long l __attribute__((aligned(4))); };
+         struct up { char c; struct inner x __attribute__((aligned(16))); };",
+    );
+    has(&out, "public struct Cov {\n    public c: c_char\n    public x: Inner\n    public l: c_long\n}");
+    has(&out, "public struct Up {\n    public c: c_char\n    @align(16) public x: Inner\n}");
+}
+
 /// A Rask alias is its target exactly, so a typedef aligned differently is
 /// opaque, and a struct holding one by value with it: dropping the
 /// attribute put `Outer.t` at offset 8 where C has 16.
