@@ -2654,9 +2654,33 @@ impl TypeChecker {
             });
         }
 
+        // The method's own parameters are chosen per call, through a bound as
+        // on a concrete receiver: `x.sz<3>()` binds `M` to 3. Left out, the
+        // instance for each `T` never had `M` bound (#3127).
+        let mut written = call_node
+            .and_then(|n| self.written_method_type_args.get(&n).cloned())
+            .unwrap_or_default()
+            .into_iter();
+        let mut own: HashMap<&str, Type> = HashMap::new();
+        for (name, _) in &sig.type_params {
+            let bound = match written.next() {
+                Some(arg) => match self.method_arg_kind(&sig, name, &arg, span) {
+                    Some(err) => {
+                        self.errors.push(err);
+                        Type::Error
+                    }
+                    None => arg,
+                },
+                None => self.ctx.fresh_var(),
+            };
+            own.insert(name.as_str(), bound);
+        }
+        self.note_method_type_args(call_node, &sig, span, &own);
+
         let mut progress = false;
         for (i, ((param_ty, _mode), arg)) in sig.params.iter().zip(args.iter()).enumerate() {
             let substituted = Self::substitute_self_placeholder(param_ty, &receiver);
+            let substituted = Self::substitute_type_params(&substituted, &own);
             // Same direction as above, same one call (#649, #701).
             let node = self.method_arg(call_node, i);
             if self.coerce_arg(&substituted, arg, node, span)? {
@@ -2664,6 +2688,7 @@ impl TypeChecker {
             }
         }
         let substituted_ret = Self::substitute_self_placeholder(&sig.ret, &receiver);
+        let substituted_ret = Self::substitute_type_params(&substituted_ret, &own);
         if self.unify(&substituted_ret, &ret, span)? {
             progress = true;
         }

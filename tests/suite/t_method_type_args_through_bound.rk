@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A method's own type parameters, called through an interface bound, are
+// bound per call as on a concrete receiver. `x.sz<3>()` crashed lowering
+// with "unresolved variable `M`", and `x.pick<string>("hi")` printed a
+// pointer (#3127).
+interface Sizer {
+    func sz<comptime M: usize>(self) -> usize
+}
+
+interface Pick {
+    func pick<U>(self, take u: U) -> U
+}
+
+struct Pt {
+    x: usize
+}
+
+Pt implements Sizer {
+    func sz<comptime M: usize>(self) -> usize {
+        return M + self.x
+    }
+}
+
+Pt implements Pick {
+    func pick<U>(self, take u: U) -> U {
+        return u
+    }
+}
+
+func sized<T: Sizer>(x: T) -> usize {
+    return x.sz<3>() + x.sz<10>()
+}
+
+func picked<T: Pick>(x: T) -> string {
+    let a = x.pick(5)
+    let b = x.pick<string>("hi")
+    return "{a} {b}"
+}
+
+test "a comptime length through a bound" {
+    assert sized(Pt(x: 1)) == 15
+}
+
+test "a written type argument through a bound" {
+    assert picked(Pt(x: 1)) == "5 hi"
+}
