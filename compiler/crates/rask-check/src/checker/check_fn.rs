@@ -109,6 +109,7 @@ impl TypeChecker {
         // receiver's types has it bound, and pushing it again as a parameter
         // of its own hid the binding, so `v: T` stayed `T` while `self.items`
         // was `Vec<i64>` (#2970).
+        let owner = self.types.type_params_in_scope();
         let implied: Vec<String> = rask_ast::type_params::signature_type_param_names(f)
             .into_iter()
             .filter(|n| !declared.contains(n) && !owner.contains(n) && self.types.bound_type_param(n).is_none())
