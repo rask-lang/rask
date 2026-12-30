@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that writes an array element inside a box holds those bytes
+// until its last call: reading them in between is a second name (#2987).
+import memory.Heap
+
+struct Inner { cells: [i64; 3], name: Vec<i64> }
+struct Outer { b: Heap<Inner>, n: i64 }
+
+func known_index() {
+    mut h: Heap<Inner> = Heap(Inner(cells: [0, 0, 0], name: Vec.from([7])))
+    ensure drop(h)
+    let bump = || { h.cells[1] += 1 }
+    bump()
+    // ERROR: `h` is already captured for writing by `bump` [E0878]
+    println("{h.cells[1]}")
+    bump()
+}
+
+func run_time_index(i: i64) {
+    mut h: Heap<Inner> = Heap(Inner(cells: [0, 0, 0], name: Vec.from([7])))
+    ensure drop(h)
+    let bump = || { h.cells[i] += 1 }
+    bump()
+    // ERROR: `h` is already captured for writing by `bump` [E0878]
+    println("{h.cells[0]}")
+    bump()
+}
+
+func box_in_field() {
+    mut o = Outer(b: Heap(Inner(cells: [0, 0, 0], name: Vec.from([7]))), n: 0)
+    let bump = || { o.b.cells[2] += 1 }
+    bump()
+    // ERROR: `o` is already captured for writing by `bump` [E0878]
+    println("{o.b.cells[2]}")
+    bump()
+}
+
+func main() {
+    known_index()
+    run_time_index(1)
+    box_in_field()
+}

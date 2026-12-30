@@ -210,7 +210,7 @@ fn parts_used(frame: &Frame, stmt: &crate::MirStmt, var: LocalId) -> Option<Vec<
 /// The variable `l` is a fixed part of, or `l` itself.
 fn root_of(frame: &Frame, l: LocalId) -> LocalId {
     let p = frame.place(l);
-    if p.dynamic || frame.past(l, p).through() { l } else { p.root }
+    if p.dynamic { l } else { p.root }
 }
 
 /// Whether every use of `d` defines a further fixed part of `var`.
