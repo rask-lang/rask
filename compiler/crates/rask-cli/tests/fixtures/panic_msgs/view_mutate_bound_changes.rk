@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A bound whose call changes `h` mid-argument: `v[h..]` and `v[0..h]` read
+// different `h`s, so the names can't settle the overlap and the run-time
+// check does (AR8).
+func bump(mutate b: i64) -> i64 {
+    b = b + 2
+    return 3
+}
+
+func two(mutate a: [i64], mutate b: [i64]) {
+    a[0] = b[0]
+}
+
+func main() {
+    mut v = Vec.from([1, 2, 3, 4, 5, 6])
+    mut h = 1
+    two(mutate v[h..bump(mutate h)], mutate v[0..h])
+}

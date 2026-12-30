@@ -101,6 +101,7 @@ impl TypeChecker {
                 TypeConstraint::Coalesce { .. }
                     | TypeConstraint::Projection { .. }
                     | TypeConstraint::Lanewise { .. }
+                    | TypeConstraint::GenericReturn { .. }
                     | TypeConstraint::Unwrap { .. }
                     | TypeConstraint::Deref { .. }
                     | TypeConstraint::Not { .. }
@@ -241,7 +242,10 @@ impl TypeChecker {
                 // v.as_sequence()).flatten()` settles `flatten` only there.
                 // Dropped here, `r` took any type at all, and native lowering
                 // found no receiver type for `r.len()` (#2045).
-                c @ TypeConstraint::ElementOf { .. } => self.deferred_shapes.push(c),
+                c @ TypeConstraint::ElementOf { node, .. } => {
+                    self.remember_scope(node);
+                    self.deferred_shapes.push(c)
+                }
                 // The same holds for anything else waiting on that item, or on
                 // any value that settles in the retry: `r[0]`, `x!`, a `?.`
                 // read. Dropped here, `let first = r[0]` had no type (#2045).
@@ -253,6 +257,7 @@ impl TypeChecker {
                 | TypeConstraint::OptionalChain { .. }
                 | TypeConstraint::TakePlace { .. }
                 | TypeConstraint::Lanewise { .. }
+                | TypeConstraint::GenericReturn { .. }
                 | TypeConstraint::Projection { .. }) => {
                     if Self::shape_waits_on(&c).is_some_and(|t| matches!(self.ctx.apply(t), Type::Var(_))) {
                         self.deferred_shapes.push(c);
@@ -431,6 +436,7 @@ impl TypeChecker {
             TypeConstraint::TakePlace { place, .. } => Some(place),
             TypeConstraint::Projection { base, .. } => Some(base),
             TypeConstraint::Lanewise { arg, .. } => Some(arg),
+            TypeConstraint::GenericReturn { ret, .. } => Some(ret),
             TypeConstraint::Coalesce { default, .. } => Some(default),
             _ => None,
         }
@@ -622,10 +628,21 @@ impl TypeChecker {
         // never comes from a default, so the type argument is the argument
         // type itself.
         for c in std::mem::take(&mut self.deferred_shapes) {
-            if let TypeConstraint::Lanewise { param, arg, span, .. } = c {
-                if let Err(e) = self.unify(&param, &arg, span) {
-                    self.errors.push(e);
+            match c {
+                TypeConstraint::Lanewise { param, arg, span, .. } => {
+                    if let Err(e) = self.unify(&param, &arg, span) {
+                        self.errors.push(e);
+                    }
                 }
+                // A generic call whose callee's return nothing settled: the
+                // open return has no parameter names to fill in, so the call
+                // shares it.
+                TypeConstraint::GenericReturn { ret, result, span, .. } => {
+                    if let Err(e) = self.unify(&result, &ret, span) {
+                        self.errors.push(e);
+                    }
+                }
+                _ => {}
             }
         }
         // GT7: a call still unsure which conformance it reaches has nothing
@@ -669,6 +686,7 @@ impl TypeChecker {
             }
             // A wrapper is only as settled as what it wraps.
             Type::RawPtr(inner) => self.names_a_concrete_type(inner),
+            Type::ArrayView(inner) => self.names_a_concrete_type(inner),
             Type::Result { ok, err } => {
                 self.names_a_concrete_type(ok) && self.names_a_concrete_type(err)
             }
@@ -784,6 +802,19 @@ impl TypeChecker {
                     Ok(false)
                 }
                 _ => self.unify(&param, &arg, span),
+            },
+            TypeConstraint::GenericReturn { ret, args, result, span } => match self.ctx.apply(&ret) {
+                // Still open, even in the final pass: the callee's return may
+                // settle only when its per-call copies are checked.
+                Type::Var(_) => {
+                    self.ctx.add_constraint(TypeConstraint::GenericReturn { ret, args, result, span });
+                    Ok(false)
+                }
+                settled => {
+                    let subst: std::collections::HashMap<&str, Type> =
+                        args.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                    self.unify(&result, &Self::substitute_type_params(&settled, &subst), span)
+                }
             },
             TypeConstraint::Projection { base, bound, args, assoc, result, span } => {
                 let base_ty = self.resolve_named(&self.ctx.apply(&base));
@@ -934,7 +965,7 @@ impl TypeChecker {
             }
 
             TypeConstraint::ElementOf { container, elem, node, span } => {
-                self.resolve_element_of(container, elem, node, span)
+                self.in_written_scope(Some(node), |this| this.resolve_element_of(container, elem, node, span))
             }
 
             TypeConstraint::CollectionLiteral { literal, elems, span } => {
@@ -1096,7 +1127,9 @@ impl TypeChecker {
             }
             ContainerElem::NotIterable => Err(TypeError::NotIterable {
                 found: self.nameable(&resolved),
-                shape: if resolved.heap_payload().is_some() {
+                shape: if matches!(&resolved, Type::UnresolvedNamed(_)) {
+                    super::errors::NotIterableShape::TypeParam { source: self.loop_sources.get(&node).cloned() }
+                } else if resolved.heap_payload().is_some() {
                     super::errors::NotIterableShape::Heap { source: self.loop_sources.get(&node).cloned() }
                 } else if self.channel_element_type(&resolved).is_some() {
                     super::errors::NotIterableShape::ChannelEnd
@@ -1256,7 +1289,7 @@ impl TypeChecker {
     /// `x!` yields the success payload of `x`. Both shapes read the same way —
     /// `T?` is a `Result` whose error side is `none` — so the ok side is the
     /// answer for either. Defers while the operand is still a variable.
-    /// ER2: settle an `ensure … else |e|` binding once the body's type is known.
+    /// ER2: settle an `ensure … catch e =>` binding once the body's type is known.
     ///
     /// An infallible body has no error branch and the handler can never run, so
     /// the binding is left as its own free variable rather than reported — ER1
@@ -1956,6 +1989,17 @@ impl TypeChecker {
         if let Some(node) = value_node {
             if let Some(progress) = self.coerce_chain_head(&ret_ty, &resolved_expected, node, span)? {
                 return Ok(progress);
+            }
+        }
+
+        // AR2: where a `[T]` is wanted, a `Vec<T>` or `[T; N]` passes as all
+        // of it. MIR sees the two checked types differ and builds the view.
+        if let Type::ArrayView(want) = self.resolve_named(&resolved_expected) {
+            let got = self.resolve_named(&self.ctx.apply(&ret_ty));
+            if !matches!(got, Type::ArrayView(_)) {
+                if let Some(elem) = self.array_run_elem(&got) {
+                    return self.unify(&want, &elem, span);
+                }
             }
         }
 
@@ -2771,6 +2815,7 @@ impl TypeChecker {
             }
 
             (Type::RawPtr(inner1), Type::RawPtr(inner2)) => self.unify(inner1, inner2, span),
+            (Type::ArrayView(elem1), Type::ArrayView(elem2)) => self.unify(elem1, elem2, span),
 
             // `any Render<?T>` against `any Render<Html>`: the same interface
             // at arguments that unify. Different interfaces fall through to

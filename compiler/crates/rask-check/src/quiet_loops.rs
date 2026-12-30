@@ -413,9 +413,9 @@ fn flatten<'s>(body: &'s [Stmt], out: &mut Vec<&'s Stmt>) {
             | StmtKind::For { body, .. }
             | StmtKind::ComptimeFor { body, .. }
             | StmtKind::Comptime(body) => flatten(body, out),
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 flatten(body, out);
-                if let Some((_, handler)) = else_handler {
+                if let Some((_, handler)) = catch_handler {
                     flatten(handler, out);
                 }
             }

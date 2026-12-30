@@ -1253,6 +1253,7 @@ impl<'a> Monomorphizer<'a> {
             // `Two<*c_int, string>` is its own instance (#2444): a method
             // on it has to be too, or its body expects the shared layout.
             Type::RawPtr(inner) => Some(Type::RawPtr(Box::new(Self::nameable_type(inner, types)?))),
+            Type::ArrayView(elem) => Some(Type::ArrayView(Box::new(Self::nameable_type(elem, types)?))),
             Type::Union(members) => Some(Type::Union(
                 members.iter().map(|m| Self::nameable_type(m, types)).collect::<Option<_>>()?,
             )),
@@ -1572,7 +1573,7 @@ impl<'a> Monomorphizer<'a> {
         }
     }
 
-    fn queue_custom_encodes(&mut self, ty: &Type, seen: &mut HashSet<rask_types::TypeId>) {
+    fn queue_custom_encodes(&mut self, ty: &Type, seen: &mut HashSet<Type>) {
         let Some(typed) = self.typed else { return };
         // A JsonValue held inside the value (a struct field, a `Vec` element,
         // a payload) is written by its Rask encoder, the same one a bare
@@ -1586,7 +1587,7 @@ impl<'a> Monomorphizer<'a> {
         }
         match ty {
             Type::Named(id) => {
-                if !seen.insert(*id) {
+                if !seen.insert(ty.clone()) {
                     return;
                 }
                 // Written through its own `encode`: its fields aren't written,
@@ -1612,6 +1613,13 @@ impl<'a> Monomorphizer<'a> {
                             }
                         }
                     }
+                    // A newtype with no `encode` of its own is written as
+                    // what it wraps (#2972).
+                    Some(rask_types::TypeDef::NominalAlias { .. }) => {
+                        if let Some(wraps) = typed.types.newtype_wraps(ty) {
+                            self.queue_custom_encodes(&wraps, seen);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1621,10 +1629,17 @@ impl<'a> Monomorphizer<'a> {
                 }
             }
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
+                // `type Tree<T> = Vec<Tree<T>>` holds itself.
+                if !seen.insert(ty.clone()) {
+                    return;
+                }
                 for arg in args {
                     if let rask_types::GenericArg::Type(t) = arg {
                         self.queue_custom_encodes(t, seen);
                     }
+                }
+                if let Some(wraps) = typed.types.newtype_wraps(ty) {
+                    self.queue_custom_encodes(&wraps, seen);
                 }
             }
             Type::Result { ok, .. } => self.queue_custom_encodes(ok, seen),
@@ -1814,6 +1829,9 @@ impl<'a> Monomorphizer<'a> {
                             .map(|t| rask_check::TypeTable::substitute_generic_field(t, &subst))
                             .collect()
                     }
+                    // A newtype with no `debug` of its own renders as what
+                    // it wraps.
+                    Some(rask_types::TypeDef::NominalAlias { .. }) => typed.types.newtype_wraps(ty).into_iter().collect(),
                     _ => return,
                 };
                 for t in held {
@@ -2064,11 +2082,11 @@ impl<'a> Monomorphizer<'a> {
                     self.visit_stmt(s);
                 }
             }
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 for s in body {
                     self.visit_stmt(s);
                 }
-                if let Some((_param, handler)) = else_handler {
+                if let Some((_param, handler)) = catch_handler {
                     for s in handler {
                         self.visit_stmt(s);
                     }

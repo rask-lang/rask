@@ -153,14 +153,14 @@ impl Interpreter {
                 }
                 Ok(Value::Map(Arc::new(Mutex::new(out))))
             }
-            // A newtype with its own `encode` is written as what that answers;
-            // otherwise the value it wraps may have one.
+            // A newtype writes itself if it has its own `encode`, and as what
+            // it wraps otherwise, which may have one (#2972).
             Value::Nominal { type_name, inner } => {
                 if self.writes_itself(type_name) {
                     let wire = self.call_rask_method(type_name, "encode", value.clone(), vec![], None)?;
                     return self.written_as(&wire);
                 }
-                Ok(Value::Nominal { type_name: type_name.clone(), inner: Box::new(self.written_as(inner)?) })
+                self.written_as(inner)
             }
             other => Ok(other.clone()),
         }
@@ -898,6 +898,8 @@ fn value_to_json(
                 }
             }
         }
+        // A newtype with no `encode` of its own is written as what it wraps.
+        Value::Nominal { inner, .. } => value_to_json(inner, struct_decls, enums),
         _ => Err(RuntimeError::TypeError(format!(
             "cannot convert {} to JSON",
             value.type_name()
@@ -1205,11 +1207,9 @@ fn json_to_typed(
     }
 
     // A newtype reads as the value it wraps, then wraps it.
-    if let Type::Named(id) = ty {
-        if let Some(rask_types::TypeDef::NominalAlias { underlying, .. }) = cx.interp.types.get(*id) {
-            let inner = json_to_typed(json, &underlying.clone(), path, cx)?;
-            return Ok(cx.interp.wrap_as_newtype(ty, inner));
-        }
+    if let Some(wraps) = cx.interp.types.newtype_wraps(ty) {
+        let inner = json_to_typed(json, &wraps, path, cx)?;
+        return Ok(cx.interp.wrap_as_newtype(ty, inner));
     }
 
     let raw = unwrap_json_value(json);

@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A pop through a copy of a variable that is given more than one value may
+// take a rack put in the vector before it was copied (#2948). `mut w = v`,
+// `mut t = w`, then `w = Vec.new()`: `t` still holds `v`'s vector. A copy
+// made only on one path (`if cond() { w = v }`) or in a loop may hold it.
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+func cond() -> bool {
+    return true
+}
+
+func copy_given_another_vector() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    if cond() {
+        t.pop()
+    }
+    // ERROR: `t` holds the vector `r` was pushed into [E0328]
+    println("{a.fd}")
+}
+
+func copied_on_one_path() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 2))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    if cond() {
+        w = v
+    }
+    if cond() {
+        w.pop()
+    }
+    // ERROR: `w` may hold the vector `r` was pushed into [E0328]
+    println("{a.fd}")
+}
+
+func chosen_by_if() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut t = if cond() { v } else { Vec.new() }
+    if cond() {
+        t.pop()
+    }
+    // ERROR: `t` may hold the vector `r` was pushed into [E0328]
+    println("{a.fd}")
+}
+
+func handed_round_a_loop() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut i = 0
+    while i < 2 {
+        mut t = w
+        if cond() {
+            t.pop()
+        }
+        w = t
+        i = i + 1
+    }
+    // ERROR: the pop in the loop may take `r` [E0328]
+    println("{a.fd}")
+}
+
+func discarded_through_the_copy() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 5))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    if cond() {
+        discard t
+    }
+    // ERROR: discarding `t` frees `v`'s vector and `r` with it [E0328]
+    println("{a.fd}")
+}
+
+func popped_in_a_closure() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 6))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    if cond() {
+        let f = || {
+            let _ = t.pop()
+        }
+        f()
+    }
+    // ERROR: the closure pops `v`'s vector [E0328]
+    println("{a.fd}")
+}
+
+func popped_from_an_inner_vector() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut inner: Vec<Rack<Conn>> = Vec.new()
+    inner.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    outer.push(inner)
+    mut w = outer
+    mut t = w
+    w = Vec.new()
+    if cond() {
+        t[0].pop()
+    }
+    // ERROR: `t[0]` is the vector `r` was pushed into [E0328]
+    println("{a.fd}")
+}
+
+func written_over_at_an_index() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 8))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    if cond() {
+        t[0] = Rack.new()
+    }
+    // ERROR: writing `t[0]` frees `r` [E0328]
+    println("{a.fd}")
+}
+
+func popped_after_a_swap() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 9))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut cur = v
+    mut spare: Vec<Rack<Conn>> = Vec.new()
+    let tmp = cur
+    cur = spare
+    spare = tmp
+    spare.pop()
+    // ERROR: the pop on `spare` frees `r` [E0328]
+    println("{a.fd} {cur.len()}")
+}
+
+func looked_at_before_the_copy() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 10))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    let n = w.len()
+    mut t = w
+    w = Vec.new()
+    mut o: Vec<Vec<Rack<Conn>>> = Vec.new()
+    o.push(t)
+    if cond() {
+        o.pop()
+    }
+    // ERROR: the pop on `o` frees `r` with the vector it held [E0328]
+    println("{a.fd} {n}")
+}
+
+func main() {
+    copy_given_another_vector()
+    copied_on_one_path()
+    chosen_by_if()
+    handed_round_a_loop()
+    discarded_through_the_copy()
+    popped_in_a_closure()
+    popped_from_an_inner_vector()
+    written_over_at_an_index()
+    popped_after_a_swap()
+    looked_at_before_the_copy()
+}

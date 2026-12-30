@@ -19,6 +19,8 @@ pub enum TaskBound {
     Link,
     /// Only ever answered by `side_bound` and `holds_rack`.
     Rack,
+    /// Only ever answered by `holds_view`.
+    View,
     /// A struct, enum or interface declared `@local` (mem.resources/RL1,
     /// type.interfaces/TR17).
     Marked(TypeId),
@@ -39,6 +41,8 @@ enum BoundMode {
     Cut,
     /// Does it hold a `Local` box.
     LocalBoxes,
+    /// Does it hold a `[T]`.
+    Views,
 }
 
 /// MN3/XC3: an `T implements Interface` block, as the conformance table remembers
@@ -700,13 +704,17 @@ impl TypeTable {
             // def name, which has to be unique across the build: a second
             // program type of the name, or one sharing a stdlib type's, gets
             // its symbol (`Cat#57`). The first program type of a name also
-            // answers to it between declarations.
+            // answers to it between declarations, unless the name is a stdlib
+            // type's or the built-in `Heap`: the root program reads this
+            // table, and found a dependency's `struct Heap<T>` for its own
+            // `Heap<i64>` (#2945).
             let other_program = self.type_names.get(&name).is_some_and(|o| !self.stdlib_decls.contains(o));
-            if other_program || self.shadows_stdlib_type(&name, &def) {
+            let shadows = self.shadows_stdlib_type(&name, &def);
+            if other_program || shadows {
                 self.own_symbols.insert(id);
                 self.type_names.insert(Self::symbol_of(&name, id), id);
             }
-            if !other_program {
+            if !other_program && !shadows {
                 self.type_names.insert(name.clone(), id);
             }
             self.package_types.entry(pkg).or_default().insert(name, id);
@@ -725,8 +733,14 @@ impl TypeTable {
     }
 
     /// Does a program declaration of `name` share it with a stdlib type?
+    ///
+    /// The built-in `Heap` counts: it has no declaration, and every pass
+    /// after the checker knows it by the name alone (`Type::heap_payload`).
+    /// A package's `struct Heap<T>` left holding the name was what those
+    /// passes found for the program's own `Heap<i64>` (#2945).
     fn shadows_stdlib_type(&self, name: &str, def: &TypeDef) -> bool {
-        !matches!(def, TypeDef::Primitive { .. }) && self.stdlib_type_names.contains_key(name)
+        !matches!(def, TypeDef::Primitive { .. })
+            && (self.stdlib_type_names.contains_key(name) || name == "Heap")
     }
 
     /// Hand each written name back to the stdlib once checking is done
@@ -736,8 +750,14 @@ impl TypeTable {
     pub(super) fn release_written_names(&mut self) {
         for id in &self.own_symbols {
             let written = self.written_type_name(*id);
-            if let Some(std) = self.stdlib_type_names.get(&written) {
-                self.type_names.insert(written, *std);
+            match self.stdlib_type_names.get(&written) {
+                Some(std) => {
+                    self.type_names.insert(written, *std);
+                }
+                None if written == "Heap" => {
+                    self.type_names.remove(&written);
+                }
+                None => {}
             }
         }
     }
@@ -1017,6 +1037,17 @@ impl TypeTable {
     /// registered.
     pub fn declared_type(&self, decl: NodeId) -> Option<TypeId> {
         self.declared_types.get(&decl).copied()
+    }
+
+    /// The signature filed on `id` for the method declaration `decl`.
+    pub(super) fn method_by_decl_mut(&mut self, id: TypeId, decl: NodeId) -> Option<&mut rask_types::MethodSig> {
+        match self.get_mut(id)? {
+            TypeDef::Struct { methods, .. }
+            | TypeDef::Enum { methods, .. }
+            | TypeDef::NominalAlias { methods, .. }
+            | TypeDef::Primitive { methods, .. } => methods.iter_mut().find(|m| m.decl == Some(decl)),
+            _ => None,
+        }
     }
 
     /// Note that `decl` declares methods on `id`.
@@ -1795,10 +1826,13 @@ impl TypeTable {
         self.stdlib_type_names.get(name).copied()
     }
 
-    /// Whether `name` is a type the program declares itself, in place of the
-    /// stdlib's or a compiler-provided one of that name.
+    /// Whether `name`, read where the code being checked is, means a type the
+    /// program declares, in place of the stdlib's or a compiler-provided one
+    /// of that name. Asked across every package, a dependency's own
+    /// `struct Heap<T>` took the app's `Heap<Big>` away from the built-in box
+    /// (#2945).
     pub fn program_declares(&self, name: &str) -> bool {
-        self.type_names.get(name).is_some_and(|id| self.stdlib_type(name) != Some(*id))
+        self.resolve_name(name).is_some_and(|id| self.stdlib_type(name) != Some(id))
     }
 
     /// The name of the stdlib or compiler-provided generic `ty` instantiates:
@@ -1807,9 +1841,10 @@ impl TypeTable {
     /// took the program's type for the stdlib's (#2872).
     pub fn builtin_generic_name(&self, ty: &Type) -> Option<String> {
         match ty {
+            // By declaration: which package's code asks doesn't change what
+            // the type is.
             Type::Generic { base, .. } => {
-                let name = self.type_name(*base);
-                (self.stdlib_type(&name) == Some(*base) || !self.program_declares(&name)).then_some(name)
+                (self.declared_by(*base) == TypeOwner::Stdlib).then(|| self.type_name(*base))
             }
             Type::UnresolvedGeneric { name, .. } => (!self.program_declares(name)).then(|| name.clone()),
             _ => None,
@@ -3897,6 +3932,12 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Racks).is_some()
     }
 
+    /// Whether a value of this type is or holds a `[T]`, however deep: in a
+    /// field, a `Vec`'s elements or a type argument.
+    pub fn holds_view(&self, ty: &Type) -> bool {
+        self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Views).is_some()
+    }
+
     /// Whether a value of this type has to be walked as it leaves for another
     /// task: for racks to cut (mem.racks/RK24), or for a closure that captured
     /// a link, a `Local` box or a `@local` value (conc.sync/SH7). It holds a
@@ -4096,7 +4137,7 @@ impl TypeTable {
             }
         }
         let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>| match base {
-            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::Cut | BoundMode::LocalBoxes))
+            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::Cut | BoundMode::LocalBoxes | BoundMode::Views))
                 .then_some(TaskBound::Link),
             "Rack" => match mode {
                 BoundMode::Side | BoundMode::Racks | BoundMode::Cut => Some(TaskBound::Rack),
@@ -4106,7 +4147,7 @@ impl TypeTable {
                 BoundMode::Task => args.iter().find_map(|a| match a {
                     GenericArg::Type(t) => self.task_bound_inner(t, &mut Vec::new(), BoundMode::LocalBoxes),
                 }),
-                BoundMode::LocalBoxes => args.iter().find_map(|a| match a {
+                BoundMode::LocalBoxes | BoundMode::Views => args.iter().find_map(|a| match a {
                     GenericArg::Type(t) => self.task_bound_inner(t, seen, mode),
                 }),
             },
@@ -4118,6 +4159,7 @@ impl TypeTable {
             }),
         };
         match ty {
+            Type::ArrayView(_) if mode == BoundMode::Views => Some(TaskBound::View),
             Type::Named(id) => self.def_task_bound(*id, seen, mode),
             Type::UnresolvedNamed(name) => {
                 self.type_names.get(name).and_then(|&id| self.def_task_bound(id, seen, mode))
@@ -4829,6 +4871,22 @@ impl TypeTable {
         }
     }
 
+    /// What a newtype wraps, at the arguments `ty` gives it: `Ids` is
+    /// `Vec<i64>`, `Wrap<string>` is what `Wrap<T>` wraps with `T` as
+    /// `string`. One layer only. `None` when `ty` isn't a newtype.
+    pub fn newtype_wraps(&self, ty: &Type) -> Option<Type> {
+        let (id, args) = match ty {
+            Type::Named(id) => (*id, &[][..]),
+            Type::Generic { base, args } => (*base, &args[..]),
+            _ => return None,
+        };
+        let Some(TypeDef::NominalAlias { type_params, underlying, .. }) = self.get(id) else {
+            return None;
+        };
+        let subst = Self::generic_field_subst(type_params, args);
+        Some(Self::substitute_generic_field(underlying, &subst))
+    }
+
     /// Get the name of a nominal alias, if this type ID is one.
     /// A nominal type's name as written, for a message.
     pub fn get_nominal_name(&self, id: TypeId) -> Option<String> {
@@ -4929,6 +4987,7 @@ impl TypeTable {
                 name: name.clone(),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.named(inner, spelling))),
+            Type::ArrayView(inner) => Type::ArrayView(Box::new(self.named(inner, spelling))),
             Type::InterfaceObject { interface_name, decl, args } => Type::InterfaceObject {
                 // A message names the interface as declared, never by the
                 // `Name#id` symbol a same-named one from another package gets.
@@ -5100,6 +5159,12 @@ impl TypeTable {
     /// Is this name a type parameter of whatever is being checked?
     pub fn is_type_param_in_scope(&self, name: &str) -> bool {
         self.type_param_scope.iter().any(|p| p.bound.is_none() && p.name == name)
+    }
+
+    /// Does an enclosing scope already give this name a meaning: a
+    /// parameter, or one bound to a type (`bind_type_params`)?
+    pub fn names_type_param(&self, name: &str) -> bool {
+        self.type_param_scope.iter().any(|p| p.name == name)
     }
 
     /// Is this name a parameter something encloses by writing it out: the

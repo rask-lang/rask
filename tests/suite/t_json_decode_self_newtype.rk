@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `json.decode` into a newtype that holds itself, at any depth.
+//
+// Native built the decoder's shape for the newtype inline, newtype into what
+// it wraps into the newtype again, so `type Tree = Vec<Tree>` overflowed the
+// compiler's stack (#3112).
+
+import json
+
+type Tree = Vec<Tree>
+
+type Forest<T> = Vec<Forest<T>>
+
+type Dir = Map<string, Dir>
+
+type Ay = Vec<Be>
+
+type Be = Vec<Ay>
+
+struct Labelled {
+    name: string
+    kids: Tree
+}
+
+test "a newtype that holds itself" {
+    let t = try json.decode<Tree>("[[],[[]]]")
+    assert json.encode(t) == "[[],[[]]]"
+}
+
+test "a generic newtype that holds itself" {
+    let f = try json.decode<Forest<i64>>("[[[]],[]]")
+    assert json.encode(f) == "[[[]],[]]"
+}
+
+test "a self-holding newtype through a Map" {
+    let d = try json.decode<Dir>("\{\"a\":\{\"b\":\{\}\}\}")
+    assert json.encode(d) == "\{\"a\":\{\"b\":\{\}\}\}"
+}
+
+test "two newtypes that hold each other" {
+    let a = try json.decode<Ay>("[[[],[[]]]]")
+    assert json.encode(a) == "[[[],[[]]]]"
+}
+
+test "a self-holding newtype in a field" {
+    let l = try json.decode<Labelled>("\{\"name\":\"a\",\"kids\":[[[]]]\}")
+    assert l.name == "a"
+    assert json.encode(l.kids) == "[[[]]]"
+}
+
+test "a wrong value deep inside is an error" {
+    let t = json.decode<Tree>("[[],[[1]]]") catch e => {
+        assert e.message().len() > 0
+        return
+    }
+    assert false
+}

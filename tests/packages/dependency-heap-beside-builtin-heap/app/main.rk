@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// libpkg declares its own `struct Heap<T>`. The app's `Heap` is still the
+// built-in one: as a struct field, a local, and through `clone` (#2945).
+import libpkg
+import memory.Heap
+
+struct Big { a: i64, s: string }
+struct Holder { n: i64, h: Heap<Big> }
+
+func main() {
+    let hold = Holder(n: 1, h: Heap(Big(a: 3, s: "x")))
+    println("{hold.n} {hold.h.a} {hold.h.s}")
+    let h: Heap<i64> = Heap(5)
+    ensure drop(h)
+    let c = h.clone()
+    ensure drop(c)
+    println("{*h} {*c}")
+    let theirs = libpkg.Heap(items: [1, 2], tag: 7)
+    println("{theirs.items.len()} {theirs.tag} {libpkg.twice(21)}")
+}

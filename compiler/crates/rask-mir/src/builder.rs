@@ -62,6 +62,8 @@ impl BlockBuilder {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             field_addrs: Default::default(),
+            array_views: Default::default(),
+            writable_views: Default::default(),
             parts: Default::default(),
             frees: Default::default(),
             hand_drops: Default::default(),
@@ -69,6 +71,7 @@ impl BlockBuilder {
             mixed_joins: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
+            handle_temps: Default::default(),
             branch_results: Default::default(),
             held_joins: Default::default(),
             moving_parts: Default::default(),
@@ -386,6 +389,10 @@ impl BlockBuilder {
         self.function.taking_temps.insert(local);
     }
 
+    pub fn note_handle_temp(&mut self, local: LocalId) {
+        self.function.handle_temps.insert(local);
+    }
+
     pub fn note_branch_result(&mut self, local: LocalId) {
         self.function.branch_results.insert(local);
     }
@@ -486,6 +493,17 @@ impl BlockBuilder {
     /// `local` holds a field read that isn't Copy.
     pub fn note_view(&mut self, local: LocalId, view: crate::View) {
         self.function.views.insert(local, view);
+    }
+
+    /// `local` holds a `[T]`.
+    pub fn note_array_view(&mut self, local: LocalId, source: Option<LocalId>) {
+        let at = self.function.array_views.entry(local).or_default();
+        *at = at.or(source);
+    }
+
+    /// `local` is a `[T]` a `with` binds, which writes its source's elements.
+    pub fn note_writable_view(&mut self, local: LocalId) {
+        self.function.writable_views.insert(local);
     }
 
     /// The function's declaration says its result points into parameter `i`.

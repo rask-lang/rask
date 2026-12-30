@@ -258,7 +258,7 @@ fn assert_operand(v: &Value) -> String {
 /// The caller supplies "assertion failed" / "check failed" — this is only the
 /// detail after it, so a form with no detail can come back empty rather than
 /// repeating the caller's own words back at it (#1098).
-fn format_comparison(interp: &Interpreter, left: &Value, op: &str, right: &Value) -> String {
+fn format_comparison(interp: &mut Interpreter, left: &Value, op: &str, right: &Value) -> String {
     // Same order as the MIR side picks its helper: the string form when both
     // sides are strings, then char when both are chars, then the plain form.
     // A `string?` against a string is neither: it renders as an optional does.
@@ -274,7 +274,11 @@ fn format_comparison(interp: &Interpreter, left: &Value, op: &str, right: &Value
     // A Vec, a struct, an optional: native lowers each side through the same
     // renderer `{:debug}` uses, and so does this.
     if !renders_as_operand(left) || !renders_as_operand(right) {
-        let (l, r) = (interp.debug_format(left), interp.debug_format(right));
+        // A `debug` of the program's own that fails leaves the assertion's
+        // own "assertion failed" to stand alone.
+        let (Ok(l), Ok(r)) = (interp.debug_format(left, None), interp.debug_format(right, None)) else {
+            return String::new();
+        };
         return format!("{} {} {} (left: {}, right: {})", l, op, r, l, r);
     }
     format!("{} {} {} (left: {}, right: {})", left, op, right, left, right)
@@ -1013,13 +1017,17 @@ impl Interpreter {
     /// `val` as a value of `ty`, adding each newtype layer it lacks: an `i64`
     /// answered for `Outer` over `Inner` over `i64` becomes `Outer(Inner(n))`.
     pub(crate) fn wrap_as_newtype(&self, ty: &rask_types::Type, val: Value) -> Value {
-        let rask_types::Type::Named(id) = ty else { return val };
-        let Some(rask_types::TypeDef::NominalAlias { underlying, .. }) = self.types.get(*id) else { return val };
-        let name = self.types.type_name(*id);
+        let id = match ty {
+            rask_types::Type::Named(id) => *id,
+            rask_types::Type::Generic { base, .. } => *base,
+            _ => return val,
+        };
+        let Some(underlying) = self.types.newtype_wraps(ty) else { return val };
+        let name = self.types.type_name(id);
         if matches!(&val, Value::Nominal { type_name, .. } if *type_name == name) {
             return val;
         }
-        let inner = self.wrap_as_newtype(underlying, val);
+        let inner = self.wrap_as_newtype(&underlying, val);
         Value::Nominal { type_name: name, inner: Box::new(inner) }
     }
 
@@ -1196,8 +1204,9 @@ impl Interpreter {
                         StringSegment::Expr(inner, spec) => {
                             let v = self.eval_expr(inner)?;
                             let display = format!("{}", v);
+                            let ty = self.checked_type(inner.id);
                             match spec {
-                                Some(spec) => out.push_str(&self.render_spec(&v, *spec, display)),
+                                Some(spec) => out.push_str(&self.render_spec(&v, ty.as_ref(), *spec, display).map_err(|e| RuntimeDiagnostic::new(e, inner.span))?),
                                 None => out.push_str(&display),
                             }
                         }
@@ -1869,14 +1878,20 @@ impl Interpreter {
                 // Rendering a type whose `to_string` differs per `extend`
                 // block: the value doesn't say which block it fits, its
                 // checked type does (#1777).
-                if method == "to_string" || (method == "__fmt" && arg_vals.len() == 5) {
+                // `{x:debug}` likewise finds a `debug` written for one instance
+                // by the checked type, at every depth.
+                if method == "__fmt" && arg_vals.len() == 5 {
+                    let filed = self.rendered_by(object.id).unwrap_or_else(|| "to_string".to_string());
+                    let ty = self.checked_type(object.id);
+                    return self
+                        .render_with_spec_by(receiver, ty.as_ref(), &arg_vals, &filed)
+                        .map_err(|e| RuntimeDiagnostic::new(e, expr.span));
+                }
+                if method == "to_string" {
                     if let Some(filed) = self.rendered_by(object.id) {
-                        let result = if method == "__fmt" {
-                            self.render_with_spec_by(receiver, &arg_vals, &filed)
-                        } else {
-                            self.call_method(receiver, &filed, arg_vals, None)
-                        };
-                        return result.map_err(|e| RuntimeDiagnostic::new(e, expr.span));
+                        return self
+                            .call_method(receiver, &filed, arg_vals, None)
+                            .map_err(|e| RuntimeDiagnostic::new(e, expr.span));
                     }
                 }
 

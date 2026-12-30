@@ -1189,7 +1189,7 @@ impl TypeChecker {
             return Err(P::ParamCount(sig.params.len()));
         };
         if *mode != rask_ast::ty::ParamMode::Borrow {
-            return Err(P::NotPlain);
+            return Err(P::NotPlain { wire: Some(self.types.display_type(wire)) });
         }
         let Type::Result { ok, err } = &sig.ret else {
             return Err(P::Returns { found: self.types.display_type(&sig.ret) });
@@ -1213,7 +1213,7 @@ impl TypeChecker {
         match sig.self_param {
             rask_types::SelfParam::None => return Err(P::NeedsSelf),
             rask_types::SelfParam::Value => {}
-            _ => return Err(P::NotPlain),
+            _ => return Err(P::NotPlain { wire: None }),
         }
         if !sig.params.is_empty() {
             return Err(P::ParamCount(sig.params.len()));
@@ -4988,6 +4988,7 @@ pub(super) fn for_each_bare_name(ty: &Type, types: &crate::TypeTable, f: &mut dy
         }
         Type::Tuple(elems) | Type::Union(elems) => elems.iter().for_each(|t| for_each_bare_name(t, types, f)),
         Type::RawPtr(inner) => for_each_bare_name(inner, types, f),
+        Type::ArrayView(inner) => for_each_bare_name(inner, types, f),
         Type::Fn { params, ret } => {
             params.iter().for_each(|p| for_each_bare_name(&p.ty, types, f));
             for_each_bare_name(ret, types, f);
@@ -5027,6 +5028,7 @@ pub(super) fn for_each_unresolved_name(ty: &Type, f: &mut impl FnMut(&str)) {
         }
         Type::Array { elem, .. }
         | Type::RawPtr(elem)
+        | Type::ArrayView(elem)
         | Type::SimdVector { elem, .. } => for_each_unresolved_name(elem, f),
         Type::Fn { params, ret } => {
             for p in params {

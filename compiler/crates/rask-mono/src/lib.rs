@@ -894,6 +894,7 @@ fn collect_generic_instances(ty: &Type, out: &mut Vec<(TypeId, Vec<Type>)>) {
             }
         }
         Type::RawPtr(inner) => collect_generic_instances(inner, out),
+        Type::ArrayView(inner) => collect_generic_instances(inner, out),
         Type::Array { elem, .. } => collect_generic_instances(elem, out),
         Type::Result { ok, err } => {
             collect_generic_instances(ok, out);
