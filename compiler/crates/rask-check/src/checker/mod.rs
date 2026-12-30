@@ -1725,6 +1725,7 @@ impl TypeChecker {
             closure_captures: HashMap::new(),
             // Filled by `typecheck` once the bodies are rewritten.
             moving_reads: std::collections::HashSet::new(),
+            taking_matches: std::collections::HashSet::new(),
             moved_captures: HashMap::new(),
             field_reuses: std::collections::HashSet::new(),
             quiet_loops: std::collections::HashSet::new(),
@@ -2131,8 +2132,10 @@ pub fn typecheck(
     let mut bodies = bodies;
     typed.rewrite_checked_nodes(&mut bodies);
     let all: [&[Decl]; 2] = [&decls[..], &bodies[..]];
-    let (moving_reads, consumed, payloads) = crate::moving_reads::find(&typed, &all);
+    let crate::moving_reads::Moves { reads: moving_reads, consumed, payloads, taking_matches } =
+        crate::moving_reads::find(&typed, &all);
     typed.moving_reads = moving_reads;
+    typed.taking_matches = taking_matches;
     let ensures = crate::ensure_cancels::find(&typed, &consumed, &all);
     let closures = crate::closures::find(&typed, &typed.moving_reads, &consumed, &payloads, &ensures.subject_symbols, &all);
     typed.ensure_cancels = ensures.cancels;

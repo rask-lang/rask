@@ -257,7 +257,7 @@ User enum `FileOpen { Opened(File), Failed(IoError) }`:
 
 ```rask
 // ✅ VALID: linear value consumed in each arm
-match file_result {                      // IDE ghost: [consumes]
+match file_result {                      // IDE ghost: [takes]
     Opened(file) => try file.close(),    // file transferred to close()
     Failed(e) => return e
 }
@@ -360,7 +360,7 @@ extend Maybe<T> {
 
     // Explicitly consuming
     func force(take self) -> T {
-        match self {               // IDE ghost: [consumes] (inferred from returning v)
+        match self {               // IDE ghost: [takes] (inferred from returning v)
             Present(v) => v,
             Missing => panic("force on Missing")
         }
@@ -594,7 +594,7 @@ enum Connection {
 
 extend Connection {
     func step(take self) -> Connection {
-        match self {                    // IDE ghost: [consumes]
+        match self {                    // IDE ghost: [takes]
             Idle => Connecting(resolve_address()),
             Connecting(addr) => {
                 let attempt = try_connect(addr)

@@ -790,6 +790,12 @@ pub struct TypedProgram {
     /// whole scrutinee variable is here by its pattern's id: the value
     /// leaves when that arm is entered, not when the scrutinee is read.
     pub moving_reads: std::collections::HashSet<NodeId>,
+    /// The `match` expressions that take a variable or field they match on:
+    /// an arm hands the whole value or a payload binding (or part of one) to
+    /// a new owner, so after the match it's gone or maybe gone (type.enums,
+    /// `[takes]`). A match on a fresh value isn't listed: nothing names it
+    /// afterwards.
+    pub taking_matches: std::collections::HashSet<NodeId>,
     /// The captures each carrying closure takes, each with its first read
     /// in the closure's body.
     pub moved_captures: HashMap<NodeId, Vec<(String, NodeId)>>,

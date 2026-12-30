@@ -36,11 +36,21 @@ pub type Consumed = HashMap<NodeId, Vec<(Vec<String>, NodeId)>>;
 /// binding stays: `o` in `eat(o!)`, `let b = o ?? fallback`, `eat(p.o!)`.
 pub type Payloads = HashSet<NodeId>;
 
+/// What `find` reports.
+pub struct Moves {
+    /// Reads that hand a binding to a new owner.
+    pub reads: HashSet<NodeId>,
+    pub consumed: Consumed,
+    pub payloads: Payloads,
+    /// `match` expressions that take their scrutinee (`TypedProgram::taking_matches`).
+    pub taking_matches: HashSet<NodeId>,
+}
+
 /// Every read in `bodies` that hands its value on, every place given away,
-/// and every payload handed on. Run on the rewritten declarations: placed
-/// arguments are in parameter order there, which is the order `call_modes`
-/// lists.
-pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> (HashSet<NodeId>, Consumed, Payloads) {
+/// every payload handed on, and the matches that take their scrutinee. Run
+/// on the rewritten declarations: placed arguments are in parameter order
+/// there, which is the order `call_modes` lists.
+pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> Moves {
     let mut found = Found {
         typed,
         params: Vec::new(),
@@ -50,6 +60,7 @@ pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> (HashSet<NodeId>, Consu
         consumed: HashMap::new(),
         payloads: HashSet::new(),
         valueless_breaks: HashSet::new(),
+        matches: Vec::new(),
     };
     for decls in bodies {
         for decl in decls.iter() {
@@ -75,7 +86,8 @@ pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> (HashSet<NodeId>, Consu
             }
         }
     }
-    (found.out, found.consumed, found.payloads)
+    let taking_matches = found.taking_matches();
+    Moves { reads: found.out, consumed: found.consumed, payloads: found.payloads, taking_matches }
 }
 
 struct Found<'a> {
@@ -92,9 +104,30 @@ struct Found<'a> {
     /// `break v` out of a loop used as a statement: the loop has no value,
     /// so `v` goes nowhere and its variable keeps it (#2416).
     valueless_breaks: HashSet<NodeId>,
+    /// Each `match` on a variable or field whose type moves, with its arms'
+    /// patterns.
+    matches: Vec<(NodeId, Vec<NodeId>)>,
 }
 
 impl Found<'_> {
+    /// The matches an arm of which gives away the scrutinee or part of it:
+    /// a pattern that names the whole value and hands it on, or a binding
+    /// whose value (or a field of it) goes to a new owner (type.enums,
+    /// `[takes]`).
+    fn taking_matches(&self) -> HashSet<NodeId> {
+        let given: HashSet<_> = self.consumed.keys().filter_map(|read| self.typed.resolutions.get(read)).map(|s| s.0).collect();
+        self.matches
+            .iter()
+            .filter(|(_, arms)| {
+                arms.iter().any(|pat| {
+                    self.out.contains(pat)
+                        || self.typed.pattern_bindings.get(pat).is_some_and(|r| r.clone().any(|s| given.contains(&s)))
+                })
+            })
+            .map(|(m, _)| *m)
+            .collect()
+    }
+
     fn body(&mut self, f: &FnDecl, header: &[String], owner: &[TypeParam]) {
         self.params = header.to_vec();
         self.params.extend(owner.iter().map(|p| p.name.clone()));
@@ -312,6 +345,9 @@ impl<'a> Visit<'a> for Found<'_> {
                 // the moving read; a guarded arm takes it once the guard
                 // has passed.
                 if let ExprKind::Match { arms, .. } = &e.kind {
+                    if matches!(s.kind, ExprKind::Ident(_) | ExprKind::Field { .. }) && self.moves(s) {
+                        self.matches.push((e.id, arms.iter().map(|a| a.pattern.id).collect()));
+                    }
                     let whole: Vec<_> = arms.iter().filter(|a| self.binds_whole(&a.pattern)).map(|a| a.pattern.id).collect();
                     for at in whole {
                         if matches!(s.kind, ExprKind::Ident(_)) {

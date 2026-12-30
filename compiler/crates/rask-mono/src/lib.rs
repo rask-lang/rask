@@ -1409,6 +1409,7 @@ mod tests {
     fn dummy_typed_program() -> TypedProgram {
         TypedProgram {
             moving_reads: std::collections::HashSet::new(),
+            taking_matches: std::collections::HashSet::new(),
             decl_symbols: HashMap::new(),
             moved_captures: std::collections::HashMap::new(),
             symbols: rask_resolve::SymbolTable::new(),

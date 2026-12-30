@@ -29,6 +29,8 @@ pub enum Kind {
     ParamMode,
     /// What a closure that outlives its frame carries in.
     Captures,
+    /// A `match` that takes the value it matches on.
+    MatchMode,
     /// The types an untyped function's copies have.
     InferredSignature,
     /// What a function does beyond computing its result.
@@ -43,6 +45,7 @@ impl Kind {
         match self {
             Kind::ParamMode => "param_mode",
             Kind::Captures => "captures",
+            Kind::MatchMode => "match_mode",
             Kind::InferredSignature => "inferred_signature",
             Kind::Effects => "effects",
             Kind::Pause => "pause",
@@ -293,8 +296,8 @@ pub(crate) fn functions(decls: &[Decl]) -> Vec<(String, &FnDecl)> {
     out
 }
 
-/// Moves at `take` call sites, what carrying closures take in, and calls
-/// that can pause.
+/// Moves at `take` call sites and in `match`es, what carrying closures take
+/// in, and calls that can pause.
 fn body_labels(body: &[Stmt], key: &str, typed: &TypedProgram, pausing: &HashSet<NodeId>, out: &mut Vec<Annotation>) {
     let locked = calls_under_lock(body, typed);
     for_each_call(body, &mut |e| {
@@ -325,6 +328,10 @@ fn body_labels(body: &[Stmt], key: &str, typed: &TypedProgram, pausing: &HashSet
                     }
                 }
             }
+        }
+        // On the scrutinee, so it sits on the `match` line.
+        ExprKind::Match { scrutinee, .. } if typed.taking_matches.contains(&e.id) => {
+            push(scrutinee.span, Kind::MatchMode, "[takes]".into());
         }
         ExprKind::Closure { .. } if typed.escaping_closures.contains(&e.id) => {
             let moved: Vec<&str> =

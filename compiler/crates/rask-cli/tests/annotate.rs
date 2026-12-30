@@ -400,3 +400,21 @@ fn a_pause_with_a_lock_held_is_labelled() {
     assert_eq!(pauses.len(), 1, "{pauses:?}");
     assert_eq!(pauses[0]["tier"], "review");
 }
+
+/// A `match` that hands its scrutinee, or a payload binding, to a new owner
+/// takes it; one that only reads, or matches a fresh value, doesn't.
+#[test]
+fn a_match_that_takes_its_scrutinee_is_labelled() {
+    let dir = scratch();
+    let src = "struct Payload {\n    text: string\n}\n\nenum Msg {\n    Data(Payload)\n    Quiet\n}\n\nfunc consume(take p: Payload) -> i64 {\n    return 1\n}\n\nfunc show(p: Payload) {\n    println(p.text)\n}\n\nfunc look(msg: Msg) {\n    match msg {\n        Msg.Data(value) => show(value),\n        Msg.Quiet => {}\n    }\n}\n\nfunc keep(take msg: Msg) -> i64 {\n    match msg {\n        Msg.Data(value) => return consume(value),\n        Msg.Quiet => {}\n    }\n    return 0\n}\n\nfunc whole(take msg: Msg, mutate out: Vec<Msg>) {\n    match msg {\n        Msg.Quiet => {}\n        other => out.push(other),\n    }\n}\n\nfunc fresh() -> Msg {\n    return Msg.Quiet\n}\n\nextend Msg {\n    func force(take self) -> Payload {\n        match self {\n            Msg.Data(v) => return v,\n            Msg.Quiet => panic(\"quiet\"),\n        }\n    }\n}\n\nfunc main() {\n    look(Msg.Quiet)\n    println(\"{keep(Msg.Quiet)}\")\n    mut v: Vec<Msg> = []\n    whole(Msg.Quiet, mutate v)\n    match fresh() {\n        Msg.Data(value) => println(\"{consume(value)}\"),\n        _ => {}\n    }\n}\n";
+    std::fs::write(dir.join("m.rk"), format!("{SPDX}{src}")).unwrap();
+    let run = rask(&dir, &["annotate", "m.rk"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().filter(|l| l.contains("match ")).collect();
+    let labels: Vec<&str> = lines.iter().map(|l| l.split_once(" « ").map(|(_, r)| r).unwrap_or("")).collect();
+    assert_eq!(labels, ["", "[takes]", "[takes]", "[takes]", ""], "look, keep, whole, force, fresh:\n{}", run.stdout);
+    let doc: serde_json::Value = serde_json::from_str(&rask(&dir, &["annotate", "m.rk", "--json"]).stdout).unwrap();
+    let takes = doc["files"][0]["annotations"].as_array().unwrap().iter().find(|a| a["text"] == "[takes]").unwrap().clone();
+    assert_eq!(takes["kind"], "match_mode");
+    assert_eq!(takes["tier"], "review");
+}
