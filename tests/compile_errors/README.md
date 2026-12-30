@@ -210,6 +210,7 @@ go down.
 | [comptime_for_writes_private_field.rk](comptime_for_writes_private_field.rk) | a struct literal's `comptime for` writing a private field (E0969, E26): the loop writes only fields encoding covers |
 | [comptime_for_hidden_field_without_default.rk](comptime_for_hidden_field_without_default.rk) | a `comptime for` construction of a struct whose private field has no default (E0969, E26/E13a) |
 | [values_that_go_nowhere.rk](values_that_go_nowhere.rk) | `let a = if c: 1` with no `else` (E0947), `?.` on a plain struct, `[0; -1]`, type arguments on a non-generic function (E0885), and `discard` twice |
+| [value_loop_writes.rk](value_loop_writes.rk) | Any write to a collection a plain `for` walks (LP8, E0814, #2941): through a `mutate` helper, an array slot (local or `mutate` parameter), a Vec slot, `vs[0].push`, a field store through an element, even Copy elements. A `for mutate` binding write, an index loop and writing another collection still compile |
 | [assign_to_a_name_that_isnt_a_variable.rk](assign_to_a_name_that_isnt_a_variable.rk) | `f = g` on a function and `Color.Red = …` on a variant (E0916) |
 | [tuple_match_exhaustiveness.rk](tuple_match_exhaustiveness.rk) | A `match` on a tuple missing a combination of its parts (E0340), with the missing one named |
 | [resize_while_walking.rk](resize_while_walking.rk) | `push`/`insert` on a collection a plain `for` is walking, directly or through a lazy chain like `m.keys()` (LP8, E0814). Only `for mutate` was tracked |

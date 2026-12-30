@@ -1249,6 +1249,7 @@ impl TypeChecker {
         self.check_resource_interfaces();
         self.check_type_names_as_values(decls);
         self.collect_gradual_fns(decls);
+        self.collect_uncalled_generics(decls);
 
         // Global scope for module-level bindings (imports, etc.)
         self.push_scope();
@@ -1282,11 +1283,12 @@ impl TypeChecker {
             }
         }
         let bodies: Vec<&Decl> =
-            decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d)).collect();
+            decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d) && !self.is_uncalled_generic(d)).collect();
         for decl in self.inferred_bodies_first(&bodies) {
             self.in_code_at(decl.span, |this| this.check_decl(decl));
         }
         self.check_gradual_copies();
+        self.check_uncalled_generics(decls);
         self.check_pending_derived();
         self.pop_scope();
 
