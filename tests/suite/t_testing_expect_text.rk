@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// std.testing T21/T24: `expect_text(text, "…")` passes when the text is
+// exactly the literal, in every literal form the runner can rewrite, and a
+// mismatch fails the test the way a failed `check` does.
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+test "a plain literal matches" {
+    expect_text(format("{}+{}", 1, 2), "1+2")
+}
+
+test "a debug-formatted value matches" {
+    expect_text(format("{:debug}", Point(x: 3, y: 4)), "Point(x: 3, y: 4)")
+}
+
+test "a multi-line raw literal matches, the form --update writes" {
+    let lines = "one\n\"two\"\n\{three\}"
+    expect_text(lines, r#"one
+"two"
+{three}"#)
+}
+
+test "a triple-quoted literal matches" {
+    expect_text("say \"hi\" twice", """say "hi" twice""")
+}
+
+test "a raw literal matches" {
+    expect_text("a\\b", r"a\b")
+}
+
+test "empty text is a written expectation" {
+    expect_text("", "")
+}
+
+test "a mismatch fails the test" {
+    expect_fail()
+    expect_text("actual", "expected")
+}

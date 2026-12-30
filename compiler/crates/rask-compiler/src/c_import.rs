@@ -58,7 +58,16 @@ pub fn translate_imports(registry: &mut PackageRegistry, cx: &Context) -> Vec<Di
     // replaces the header's (CI4), and so does the stdlib's, which declares a
     // few C functions for its own use (`strlen`, `fread`), and so does the
     // first header package's. The header's name then reaches that one.
-    let stdlib = rask_stdlib::StubRegistry::compilable_decls();
+    // The stdlib's as this build carries it: a C function only an
+    // unimported library declares has no other declaration to defer to, so
+    // the header's is the one. (Taking every stdlib file's would drop the
+    // header's `strlen` for fs.rk's, which a program without fs doesn't
+    // have.) fs.rk declares `strlen -> usize` where the header says `c_size`,
+    // so `c.strlen`'s type still follows whether fs is in the build: #2984.
+    let reach = crate::stdlib_reach(
+        registry.packages().iter().filter(|p| !registry.is_c_header(p.id)).flat_map(|p| p.all_decls()),
+    );
+    let stdlib = rask_stdlib::StubRegistry::compilable_decls(&reach);
     let mut externs: HashSet<String> = HashSet::new();
     for d in registry.packages().iter().flat_map(|p| p.all_decls()).chain(stdlib.iter()) {
         if let DeclKind::Extern(e) = &d.kind {

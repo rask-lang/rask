@@ -1396,6 +1396,7 @@ mod tests {
 
     fn dummy_typed_program() -> TypedProgram {
         TypedProgram {
+            stdlib_reach: rask_stdlib::Reach::everything(),
             moving_reads: std::collections::HashSet::new(),
             taking_matches: std::collections::HashSet::new(),
             decl_symbols: HashMap::new(),

@@ -1584,17 +1584,25 @@ impl<'a> Frame<'a> {
                     }
                 }
             }
-            // A `take self` method through a box keeps the box (#2858).
-            MirStmtKind::InterfaceCall { interface_object, method_name, takes_receiver: true, .. } => {
-                if let Some(v) = self.view_op(&MirOperand::Local(*interface_object)) {
-                    out.push((v, Owner::TakeArg(method_name.clone())));
-                }
-            }
             // `drop(c.v)` frees what `c` still holds, as a `take` argument
             // would keep it.
             MirStmtKind::Drop { local } if self.func.frees.iter().any(|(at, _)| *at == stmt.span) => {
                 if let Some(v) = self.view_op(&MirOperand::Local(*local)) {
                     out.push((v, Owner::TakeArg("drop".to_string())));
+                }
+            }
+            // A method called through a box keeps the box if it takes
+            // `self` (#2858), and each argument of a `take` parameter.
+            MirStmtKind::InterfaceCall { interface_object, method_name, args, taken, takes_receiver, .. } => {
+                if *takes_receiver {
+                    if let Some(v) = self.view_op(&MirOperand::Local(*interface_object)) {
+                        out.push((v, Owner::TakeArg(method_name.clone())));
+                    }
+                }
+                for (a, _) in args.iter().zip(taken).filter(|(_, t)| **t) {
+                    if let Some(v) = self.view_op(a) {
+                        out.push((v, Owner::TakeArg(method_name.clone())));
+                    }
                 }
             }
             MirStmtKind::ClosureCall { closure, args, modes, .. } => {
@@ -1983,9 +1991,16 @@ fn handed_on(frame: &Frame, stmt: &MirStmt, modes: &Modes) -> Vec<(LocalId, Owne
                 }
             }
         }
-        MirStmtKind::InterfaceCall { interface_object, method_name, takes_receiver: true, .. } => {
-            if let Some(l) = plain(&MirOperand::Local(*interface_object)) {
-                out.push((l, Owner::TakeArg(method_name.clone())));
+        MirStmtKind::InterfaceCall { interface_object, method_name, args, taken, takes_receiver, .. } => {
+            if *takes_receiver {
+                if let Some(l) = plain(&MirOperand::Local(*interface_object)) {
+                    out.push((l, Owner::TakeArg(method_name.clone())));
+                }
+            }
+            for (a, _) in args.iter().zip(taken).filter(|(_, t)| **t) {
+                if let Some(l) = plain(a) {
+                    out.push((l, Owner::TakeArg(method_name.clone())));
+                }
             }
         }
         MirStmtKind::ClosureCall { closure, args, modes: ms, .. } => {
@@ -2094,6 +2109,11 @@ fn taker(frame: &Frame, modes: &Modes, t: LocalId) -> Option<Owner> {
         }
         MirStmtKind::Call { func, args, .. } if args.iter().any(|a| uses::operand_local(a) == Some(t)) => {
             Some(Owner::TakeArg(modes.written(func)))
+        }
+        MirStmtKind::InterfaceCall { method_name, args, taken, .. }
+            if args.iter().zip(taken).any(|(a, k)| *k && uses::operand_local(a) == Some(t)) =>
+        {
+            Some(Owner::TakeArg(method_name.clone()))
         }
         _ => None,
     })

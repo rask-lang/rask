@@ -713,7 +713,52 @@ impl<'a> MirContext<'a> {
         false
     }
 
-    fn interfaces_method(&self, mut work: Vec<rask_ast::ty::TypeExpr>, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
+    fn interfaces_method(&self, work: Vec<rask_ast::ty::TypeExpr>, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
+        self.declaring_interface(work, method).map(|(name, sig, _)| (name, sig))
+    }
+
+    /// The type each parameter of `method` has as the interface named
+    /// `interface` declares it, for an argument passed through an `any`
+    /// box. A type naming one of the interface's own type parameters takes
+    /// the box's argument for it (`box_args`, as in `any Gen<i64>`). `None`
+    /// where it names a parameter of an interface further up, which the box
+    /// doesn't carry.
+    pub fn interface_param_tys(
+        &self,
+        interface: &str,
+        method: &str,
+        box_args: &[rask_types::Type],
+    ) -> Vec<Option<rask_types::Type>> {
+        let written = rask_ast::ty::TypeExpr::named(interface);
+        let Some((declarer, sig, generics)) = self.declaring_interface(vec![written], method) else {
+            return Vec::new();
+        };
+        let subst: std::collections::HashMap<&str, rask_types::Type> =
+            if declarer == interface && box_args.len() == generics.len() {
+                generics.iter().map(|g| g.name.as_str()).zip(box_args.iter().cloned()).collect()
+            } else {
+                std::collections::HashMap::new()
+            };
+        let is_param = |n: &str| generics.iter().any(|g| g.name == n);
+        sig.params
+            .iter()
+            .map(|(t, _)| {
+                if !t.mentions_type_param(&is_param) {
+                    return Some(t.clone());
+                }
+                let t = rask_check::TypeChecker::substitute_type_params(t, &subst);
+                (!t.mentions_type_param(&is_param)).then_some(t)
+            })
+            .collect()
+    }
+
+    /// `interfaces_method`, with the type parameters of the interface that
+    /// declares the method.
+    fn declaring_interface(
+        &self,
+        mut work: Vec<rask_ast::ty::TypeExpr>,
+        method: &str,
+    ) -> Option<(String, &'a rask_types::MethodSig, &'a [rask_types::InterfaceTypeParam])> {
         let defs: &'a rask_check::TypeTable = self.type_defs;
         let mut seen = std::collections::HashSet::new();
         while let Some(bound) = work.pop() {
@@ -721,11 +766,11 @@ impl<'a> MirContext<'a> {
             if !seen.insert(id) {
                 continue;
             }
-            let Some(rask_types::TypeDef::Interface { name, methods, super_interfaces, .. }) = defs.get(id) else {
+            let Some(rask_types::TypeDef::Interface { name, methods, super_interfaces, type_params, .. }) = defs.get(id) else {
                 continue;
             };
             if let Some(sig) = methods.iter().find(|m| m.name == method) {
-                return Some((defs.interface_symbol(name, Some(id)), sig));
+                return Some((defs.interface_symbol(name, Some(id)), sig, type_params.as_slice()));
             }
             work.extend(super_interfaces.iter().cloned());
         }
