@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A static call through a generic alias has to say what the alias's
+// parameters are when the alias fixes some of its target's: `Pairs.new()`
+// under `Pairs<T> = Map<string, T>` has nothing to infer `T` into. A wrong
+// count is reported against the alias, as in a type annotation (E0885, #3022).
+// A `self` method called through an alias still needs a value (E0967): it
+// once compiled with nothing behind `self`.
+
+struct Bag<T> {
+    items: Vec<T>
+}
+
+extend Bag<T> {
+    func new() -> Bag<T> {
+        return Bag(items: Vec.new())
+    }
+
+    func size(self) -> usize {
+        return self.items.len()
+    }
+}
+
+type alias Sack<T> = Bag<T>
+type alias Pairs<T> = Map<string, T>
+type alias Words = Bag<string>
+type alias Ints = Vec<i64>
+
+func main() {
+    // ERROR: `Pairs` takes 1 type argument, found 0 [E0885]
+    let a: Map<string, i64> = Pairs.new()
+    // ERROR: `Sack` takes 1 type argument, found 2 [E0885]
+    let b: Bag<i64> = Sack<i64, i64>.new()
+    // ERROR: `Words` takes no type arguments, found 1 [E0885]
+    let c: Bag<string> = Words<i64>.new()
+    // ERROR: `size` takes `self`, called on the type `Bag` [E0967]
+    let d = Sack<i64>.size()
+    // ERROR: `len` takes `self`, called on the type `Vec` [E0967]
+    let e = Ints.len()
+}
