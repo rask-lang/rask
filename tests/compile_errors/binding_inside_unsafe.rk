@@ -6,8 +6,10 @@
 // `q` ends with it. This used to read as "undefined symbol `q`, did you mean
 // `p`?", which sent the reader looking for a typo (#2917).
 
+enum Shape { Circle(f64), Square(f64) }
 struct Inner { b: i64 }
 struct Outer { q: *Inner? }
+struct Holder { s: Shape }
 
 func get(p: *Outer) -> i64 {
     if unsafe p.q? as q {
@@ -27,14 +29,60 @@ func walk(p: *Outer) -> i64 {
     return n
 }
 
-// FIX: parentheses end the `unsafe` before the test
-func fixed(p: *Outer) -> i64 {
-    if (unsafe p.q)? as q { return unsafe q.b }
+// A pattern test: the fix drops the `?`.
+func radius(h: *Holder) -> f64 {
+    if unsafe h.s is Circle(r) {
+        // ERROR: E0233 `r` is bound inside the `unsafe`
+        return r
+    }
+    return 0.0
+}
+
+// The first `unsafe` takes the rest of the chain, the second test included.
+func both(p: *Outer, o: *Outer) -> i64 {
+    if unsafe p.q? as a && unsafe o.q? as b {
+        // ERROR: E0233 `a` is bound inside the `unsafe`
+        // ERROR: E0233 `b` is bound inside the `unsafe`
+        return unsafe a.b + unsafe b.b
+    }
     return -1
+}
+
+func guarded(p: *Outer, k: i64) -> i64 {
+    match k {
+        0 if unsafe p.q? as q => {
+            // ERROR: E0233 `q` is bound inside the `unsafe`
+            return unsafe q.b
+        }
+        _ => { return -1 }
+    }
+}
+
+// Inside an else, the inner condition's `unsafe` is the reason, not the
+// outer test failing.
+func nested(p: *Outer, x: i64?) -> i64 {
+    if x? as q { return q } else {
+        if unsafe p.q? as q {
+            // ERROR: E0233 `q` is bound inside the `unsafe`
+            return unsafe q.b
+        }
+    }
+    return -1
+}
+
+// FIX: parentheses end the `unsafe` before the test
+func fixed(p: *Outer, h: *Holder, k: i64) -> i64 {
+    if (unsafe p.q)? as q { return unsafe q.b }
+    if (unsafe h.s) is Circle(r) { return 1 }
+    match k {
+        0 if (unsafe p.q)? as q => { return unsafe q.b }
+        _ => { return -1 }
+    }
 }
 
 func main() {
     mut i = Inner(b: 7)
     mut o = Outer(q: &i)
-    println("{get(&o)} {walk(&o)} {fixed(&o)}")
+    mut h = Holder(s: Shape.Circle(2.0))
+    println("{get(&o)} {walk(&o)} {radius(&h)} {both(&o, &o)} {guarded(&o, 0)} {nested(&o, none)} {fixed(&o, &h, 0)}")
 }

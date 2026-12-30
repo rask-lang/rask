@@ -232,7 +232,7 @@ pub enum ResolveErrorKind {
     /// `unsafe { e }`, so the `unsafe` takes the whole test and the name ends
     /// with it.
     #[error("`{name}` is bound inside the `unsafe`, so it ends there")]
-    BoundInsideUnsafe { name: String, unsafe_span: Span },
+    BoundInsideUnsafe { name: String, unsafe_span: Span, test: UnsafeTest },
 
     /// Two tests (or two benchmarks) in one file with one name. The name is
     /// how a test is picked: `-f`, the runner's report, sim's replay line.
@@ -313,4 +313,14 @@ pub enum ResolveErrorKind {
         member: String,
         suggestion: Option<String>,
     },
+}
+
+/// The kind of test whose binding an expression-form `unsafe` swallowed,
+/// which decides the fix: `(unsafe …)? as x` or `(unsafe …) is P(x)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsafeTest {
+    /// `e? as x`
+    Present,
+    /// `e is P(x)`
+    Pattern,
 }
