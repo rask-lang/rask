@@ -567,31 +567,37 @@ impl TypeChecker {
         // A generic function's parameters get a fresh variable each, as at
         // any generic call; the copy is made at what they settle to.
         // A method's block parameters come with its receiver instead.
-        let names = match &self.gradual.fns[&sym].kind {
-            DeclKind::Fn(f) if !self.gradual.homes.contains_key(&sym) => own_type_params(f, &[]),
-            _ => Vec::new(),
+        let (names, values) = match &self.gradual.fns[&sym].kind {
+            DeclKind::Fn(f) if !self.gradual.homes.contains_key(&sym) => {
+                let values: Vec<String> = f.type_params.iter().filter(|p| p.is_comptime).map(|p| p.name.clone()).collect();
+                (own_type_params(f, &[]), values)
+            }
+            _ => (Vec::new(), Vec::new()),
         };
-        if !names.is_empty() {
-            let own = match self.gradual.call_type_args.remove(&ident) {
-                // The call noted their bounds itself.
-                Some(pairs) => names
-                    .into_iter()
-                    .map(|n| {
-                        let ty = pairs.iter().find(|(p, _)| *p == n).map(|(_, t)| t.clone());
-                        (n, ty.unwrap_or_else(|| self.ctx.fresh_var()))
-                    })
-                    .collect(),
-                None => {
-                    let own: Vec<(String, Type)> = names.into_iter().map(|n| (n, self.ctx.fresh_var())).collect();
-                    if let Some(bounds) = self.fn_type_param_bounds.get(&sym).cloned() {
-                        self.note_bound_obligations(&own, &bounds, span);
-                    }
-                    own
-                }
+        if !names.is_empty() || !values.is_empty() {
+            let pairs = self.gradual.call_type_args.remove(&ident);
+            let mut at_call = |this: &mut Self, n: String| {
+                let ty = pairs.as_ref().and_then(|p| p.iter().find(|(p, _)| *p == n)).map(|(_, t)| t.clone());
+                (n, ty.unwrap_or_else(|| this.ctx.fresh_var()))
             };
-            let subst: HashMap<&str, Type> = own.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
+            let own: Vec<(String, Type)> = names.into_iter().map(|n| at_call(self, n)).collect();
+            // A `comptime` length takes the call's variable too, so the
+            // argument's length settles it and the call records it; it stays
+            // a parameter of the copy rather than one of its own types
+            // (`[i64; N]` given a `[i64; 4]` passes `N = 4`, #3123).
+            let lengths: Vec<(String, Type)> = values.into_iter().map(|n| at_call(self, n)).collect();
+            if pairs.is_none() {
+                // The call noted their bounds itself.
+                if let Some(bounds) = self.fn_type_param_bounds.get(&sym).cloned() {
+                    self.note_bound_obligations(&own, &bounds, span);
+                }
+            }
+            let subst: HashMap<&str, Type> =
+                own.iter().chain(&lengths).map(|(n, t)| (n.as_str(), t.clone())).collect();
             instance = Self::substitute_type_params(&instance, &subst);
-            self.gradual.own_args.insert(ident, own);
+            if !own.is_empty() {
+                self.gradual.own_args.insert(ident, own);
+            }
         }
         if callee {
             self.gradual.callees.insert(ident, instance.clone());
