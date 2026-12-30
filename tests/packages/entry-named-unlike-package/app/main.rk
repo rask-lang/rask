@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// The entry says `foo`; the package's own rask.toml says `bar`. `import foo`
+// would find nothing and `foo`'s `allow` would grant nothing, so the entry is
+// refused when the dependency loads.
+import bar
+
+func main() {
+    println(bar.who())
+}

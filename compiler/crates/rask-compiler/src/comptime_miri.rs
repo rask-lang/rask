@@ -238,12 +238,20 @@ fn program(decls: &[Decl], typed: &TypedProgram, jobs: &[Job]) -> Vec<Decl> {
     for job in jobs {
         match job {
             Job::Const { .. } => {}
+            // Code that reads a local or parameter isn't lifted: at module
+            // level the name would find nothing, or a module item it shadows
+            // (`const DEBUG` read for a parameter `DEBUG`). Without a const
+            // or function to run, the job reports the read.
+            Job::Value { expr, .. } if reads_run_time_value(typed, expr) => {}
             Job::Value { name, expr } => out.push(konst(name, (*expr).clone())),
             Job::Branch { name, conds, .. } => {
                 for (i, cond) in conds.iter().enumerate() {
-                    out.push(konst(&branch_const(name, i), (*cond).clone()));
+                    if !reads_run_time_value(typed, cond) {
+                        out.push(konst(&branch_const(name, i), (*cond).clone()));
+                    }
                 }
             }
+            Job::Block { stmt, body, .. } if block_runtime_read(typed, stmt, body).is_some() => {}
             Job::Block { name, stmt, body } => {
                 out.push(crate::runners::body_fn(stmt.id, stmt.span, name.clone(), body.to_vec(), entry()));
             }
@@ -298,6 +306,9 @@ impl Run<'_, '_> {
                 self.value(name, expr, DEFAULT_BRANCH_QUOTA, None);
             }
             Job::Branch { name, stmt, conds } => self.branch(name, *stmt, conds),
+            Job::Block { stmt, body, .. } if let Some(read) = block_runtime_read(self.typed, stmt, body) => {
+                self.diags.push(read.error());
+            }
             Job::Block { name, stmt, .. } => match call(self.program, name, DEFAULT_BRANCH_QUOTA) {
                 Ok(()) => {
                     self.folded.statements.insert(stmt.id, FoldedStmt::Ran);
@@ -333,36 +344,8 @@ impl Run<'_, '_> {
     /// variable that only exists at run time (`make(x)` with `x` a
     /// parameter), so it can't be lifted out of its function.
     fn unbuildable(&self, expr: &Expr) -> Diagnostic {
-        let mut found = None;
-        rask_ast::visit::walk_expr_pruned(expr, &mut |e| {
-            if found.is_some() {
-                return false;
-            }
-            let ExprKind::Ident(ident) = &e.kind else { return true };
-            let local = self
-                .typed
-                .resolutions
-                .get(&e.id)
-                .and_then(|sym| self.typed.symbols.get(*sym))
-                .filter(|sym| matches!(sym.kind, rask_resolve::SymbolKind::Variable { .. } | rask_resolve::SymbolKind::Parameter { .. }))
-                // A `let` inside the compile-time code itself is fine.
-                .filter(|sym| sym.span.file_id != expr.span.file_id || sym.span.start < expr.span.start || sym.span.end > expr.span.end);
-            if let Some(sym) = local {
-                found = Some((ident.clone(), e.span, sym.span));
-            }
-            true
-        });
-        match found {
-            Some((ident, at, declared)) => Diagnostic::error(format!(
-                "can't compute this at compile time: `{ident}` only has a value at run time"
-            ))
-            .with_code("E0383")
-            .with_primary(at, format!("`{ident}` is read here"))
-            .with_secondary(declared, format!("`{ident}` is declared here"))
-            .with_why(
-                "a `comptime` value is computed while compiling, so everything it reads must be known then (ctrl.comptime/CT2)",
-            )
-            .with_fix("pass a value known while compiling (a literal or a module const), or compute this at run time"),
+        match runtime_read(self.typed, expr.span, |mut f| rask_ast::visit::walk_expr_pruned(expr, &mut f)) {
+            Some(read) => read.error(),
             None => cant_build("its code can't be built to run on its own", expr.span),
         }
     }
@@ -627,6 +610,65 @@ fn reached_todo(message: Option<&str>, trace: &[rask_miri::Frame], span: Span) -
 }
 
 /// Compile-time code that couldn't be made into something to run.
+/// A name compile-time code reads that only has a value at run time: a
+/// local or parameter declared outside that code.
+struct RuntimeRead {
+    ident: String,
+    at: Span,
+    declared: Span,
+}
+
+impl RuntimeRead {
+    fn error(&self) -> Diagnostic {
+        let ident = &self.ident;
+        Diagnostic::error(format!("can't compute this at compile time: `{ident}` only has a value at run time"))
+            .with_code("E0383")
+            .with_primary(self.at, format!("`{ident}` is read here"))
+            .with_secondary(self.declared, format!("`{ident}` is declared here"))
+            .with_why(
+                "a `comptime` value is computed while compiling, so everything it reads must be known then (ctrl.comptime/CT2)",
+            )
+            .with_fix("pass a value known while compiling (a literal or a module const), or compute this at run time")
+    }
+}
+
+/// The first run-time value the compile-time code spanning `code` reads,
+/// found by resolution, so a parameter named like a module const counts.
+/// `walk` visits the code's expressions.
+fn runtime_read<'a>(
+    typed: &TypedProgram,
+    code: Span,
+    walk: impl FnOnce(&mut dyn FnMut(&'a Expr) -> bool),
+) -> Option<RuntimeRead> {
+    let mut found = None;
+    walk(&mut |e: &'a Expr| {
+        if found.is_some() {
+            return false;
+        }
+        let ExprKind::Ident(ident) = &e.kind else { return true };
+        let local = typed
+            .resolutions
+            .get(&e.id)
+            .and_then(|sym| typed.symbols.get(*sym))
+            .filter(|sym| matches!(sym.kind, rask_resolve::SymbolKind::Variable { .. } | rask_resolve::SymbolKind::Parameter { .. }))
+            // A `let` inside the compile-time code itself is fine.
+            .filter(|sym| sym.span.file_id != code.file_id || sym.span.start < code.start || sym.span.end > code.end);
+        if let Some(sym) = local {
+            found = Some(RuntimeRead { ident: ident.clone(), at: e.span, declared: sym.span });
+        }
+        true
+    });
+    found
+}
+
+fn reads_run_time_value(typed: &TypedProgram, expr: &Expr) -> bool {
+    runtime_read(typed, expr.span, |mut f| rask_ast::visit::walk_expr_pruned(expr, &mut f)).is_some()
+}
+
+fn block_runtime_read(typed: &TypedProgram, stmt: &Stmt, body: &[Stmt]) -> Option<RuntimeRead> {
+    runtime_read(typed, stmt.span, |mut f| rask_ast::visit::walk_body_pruned(body, &mut f))
+}
+
 fn cant_build(why: &str, span: Span) -> Diagnostic {
     Diagnostic::error(format!("can't compute this at compile time: {why}"))
         .with_code("E0383")

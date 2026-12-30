@@ -87,14 +87,26 @@ pub struct PackageRegistry {
     /// Root deps this build skipped, and the scope that would have linked
     /// them. An import of one gets to say *why* the package isn't here.
     unlinked_scopes: HashMap<String, String>,
-    /// Files holding a translated C header (`import c`). They belong to no
-    /// package: their names are qualified apart already, and any package
-    /// that imports the header reaches them.
-    translated_headers: HashSet<u16>,
+    /// Translated C headers (`import c`, struct.c-interop/CI1), each a
+    /// package of its own, by what was translated: the headers and what's
+    /// hidden. Two imports of the same headers share one package, so its
+    /// types are one set of types.
+    c_headers: HashMap<CHeaderKey, PackageId>,
+    /// What each package's `import c` alias names.
+    c_imports: HashMap<(PackageId, String), PackageId>,
+    /// Per header package, the C functions it leaves to another declaration
+    /// of the same C symbol (CI4): the name the header gave it, and the symbol.
+    c_overrides: HashMap<PackageId, HashMap<String, String>>,
+    /// Per header package, what the translator skipped, and why.
+    c_skipped: HashMap<PackageId, HashMap<String, String>>,
     /// Text to use in place of a file's contents on disk, by canonical path:
     /// a candidate edit checked without writing it (`rask lint --fix`).
     sources: HashMap<PathBuf, String>,
 }
+
+/// What one translated C header package holds: the headers, canonical, and
+/// the names `hiding` leaves out.
+pub type CHeaderKey = (Vec<PathBuf>, Vec<String>);
 
 /// Error that can occur during package discovery.
 #[derive(Debug)]
@@ -125,6 +137,10 @@ pub enum PackageError {
     /// `rask.toml` didn't load: every problem the manifest loader found,
     /// one per line.
     Manifest { file: PathBuf, message: String },
+    /// A dependency entry named differently from the package it points at.
+    /// `import` uses the package's own name, so the entry's would bind
+    /// nothing (struct.build/D3).
+    EntryName { entry: String, name: String, dir: PathBuf },
     /// Multiple errors across files.
     Multiple(Vec<PackageError>),
 }
@@ -163,6 +179,14 @@ impl std::fmt::Display for PackageError {
             }
             PackageError::Manifest { file, message } => {
                 write!(f, "{}:\n{}", file.display(), message)
+            }
+            PackageError::EntryName { entry, name, dir } => {
+                write!(
+                    f,
+                    "dependency `{entry}` points at {}, whose rask.toml names it `{name}`: \
+                     name the entry `{name}`, the name `import` uses",
+                    dir.display()
+                )
             }
             PackageError::Multiple(errors) => {
                 for (i, e) in errors.iter().enumerate() {
@@ -304,13 +328,15 @@ fn parse_rk_sources(
         let file_id = *next_file_id;
         let mut lexer = rask_lexer::Lexer::new_with_file_id(&source, file_id);
         let lex_result = lexer.tokenize();
-        if !lex_result.is_ok() {
+        // Parse past a lex error, so one file's mistakes come out together:
+        // a bad number literal used to hide every parse error after it.
+        let lexed = lex_result.is_ok();
+        if !lexed {
             file_errors.push(PackageError::Lex {
-                file: file_path,
-                source,
+                file: file_path.clone(),
+                source: source.clone(),
                 errors: lex_result.errors,
             });
-            continue;
         }
 
         let mut parser =
@@ -323,6 +349,9 @@ fn parse_rk_sources(
                 source,
                 errors: parse_result.errors,
             });
+            continue;
+        }
+        if !lexed {
             continue;
         }
 
@@ -497,14 +526,78 @@ impl PackageRegistry {
         }
     }
 
-    /// File `file_id` holds a translated C header.
-    pub fn record_translated_header(&mut self, file_id: u16) {
-        self.translated_headers.insert(file_id);
+    /// The package a translation of `key` already made.
+    pub fn c_header(&self, key: &CHeaderKey) -> Option<PackageId> {
+        self.c_headers.get(key).copied()
     }
 
-    /// The files holding translated C headers.
-    pub fn translated_headers(&self) -> &HashSet<u16> {
-        &self.translated_headers
+    /// Register a translated C header as a package named `name`, each
+    /// header's Rask text one file of it.
+    pub fn add_c_header(&mut self, key: CHeaderKey, name: &str, files: Vec<SourceFile>) -> PackageId {
+        let root_dir = key.0.first().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default();
+        let id = PackageId(self.packages.len() as u32);
+        self.packages.push(Package {
+            id,
+            name: name.to_string(),
+            path: Vec::new(),
+            root_dir,
+            files,
+            imports: Vec::new(),
+            manifest: None,
+            build_decls: Vec::new(),
+            is_external: false,
+            registry_source: None,
+        });
+        self.c_headers.insert(key, id);
+        id
+    }
+
+    /// Whether package `id` is a translated C header.
+    pub fn is_c_header(&self, id: PackageId) -> bool {
+        self.c_headers.values().any(|h| *h == id)
+    }
+
+    /// `importer`'s `import c … as alias` names header package `header`.
+    pub fn bind_c_import(&mut self, importer: PackageId, alias: String, header: PackageId) {
+        self.c_imports.insert((importer, alias), header);
+        if let Some(pkg) = self.get_mut(importer) {
+            if !pkg.imports.contains(&header) {
+                pkg.imports.push(header);
+            }
+        }
+    }
+
+    /// The header package `importer`'s alias names.
+    pub fn c_import(&self, importer: PackageId, alias: &str) -> Option<PackageId> {
+        self.c_imports.get(&(importer, alias.to_string())).copied()
+    }
+
+    /// Header package `header` leaves its `name` to another declaration of
+    /// C symbol `symbol` (CI4).
+    pub fn override_c_function(&mut self, header: PackageId, name: String, symbol: String) {
+        self.c_overrides.entry(header).or_default().insert(name, symbol);
+    }
+
+    /// Every header package's C functions declared elsewhere (CI4).
+    pub fn c_overrides(&self) -> &HashMap<PackageId, HashMap<String, String>> {
+        &self.c_overrides
+    }
+
+    /// What the translator skipped in header package `header`, and why.
+    pub fn record_c_skipped(&mut self, header: PackageId, skipped: HashMap<String, String>) {
+        self.c_skipped.entry(header).or_default().extend(skipped);
+    }
+
+    /// Per header package, what its translation skipped, and why.
+    pub fn c_skipped(&self) -> &HashMap<PackageId, HashMap<String, String>> {
+        &self.c_skipped
+    }
+
+    /// Claim the next file id, for a file no discovery read.
+    pub fn take_file_id(&mut self) -> u16 {
+        let id = self.next_file_id;
+        self.next_file_id += 1;
+        id
     }
 
     /// Root deps this build didn't link, and the scope that would have.
@@ -680,13 +773,21 @@ impl PackageRegistry {
         dir: &Path,
         dep_name: &str,
     ) -> Result<PackageId, PackageError> {
-        // Check if already discovered under either the dep name or the manifest name
-        if let Some(&id) = self.name_to_id.get(dep_name) {
-            return Ok(id);
-        }
-
         let canonical = dir.canonicalize()
             .unwrap_or_else(|_| dir.to_path_buf());
+
+        // Already discovered under this name. Another entry may point the same
+        // name at a different directory; that one's manifest must still agree,
+        // whichever entry was read first.
+        if let Some(&id) = self.name_to_id.get(dep_name) {
+            if self.packages[id.0 as usize].root_dir != canonical {
+                let (manifest, _) = read_package_dir(&canonical)?;
+                if let Some(name) = manifest.map(|m| m.name).filter(|n| n != dep_name) {
+                    return Err(PackageError::EntryName { entry: dep_name.to_string(), name, dir: canonical });
+                }
+            }
+            return Ok(id);
+        }
 
         // Cycle detection
         if !self.discovering.insert(canonical.clone()) {
@@ -701,13 +802,9 @@ impl PackageRegistry {
         let pkg_name = manifest.as_ref()
             .map(|m| m.name.clone())
             .unwrap_or_else(|| dep_name.to_string());
-
-        // Check again with the resolved name (build.rk may declare a different name)
         if pkg_name != dep_name {
-            if let Some(&id) = self.name_to_id.get(&pkg_name) {
-                self.discovering.remove(&canonical);
-                return Ok(id);
-            }
+            self.discovering.remove(&canonical);
+            return Err(PackageError::EntryName { entry: dep_name.to_string(), name: pkg_name, dir: canonical });
         }
 
         let (files, subdirs) = collect_rk_files(&canonical)?;
@@ -843,6 +940,9 @@ impl PackageRegistry {
         let pkg_name = manifest.as_ref()
             .map(|m| m.name.clone())
             .unwrap_or_else(|| name.to_string());
+        if pkg_name != name {
+            return Err(PackageError::EntryName { entry: name.to_string(), name: pkg_name, dir: cache_dir.to_path_buf() });
+        }
 
         let (files, _subdirs) = collect_rk_files(cache_dir)?;
         let source_files =
@@ -879,15 +979,15 @@ impl PackageRegistry {
         Ok(self.register_package(package, pkg_path))
     }
 
-    /// Add a package manually (for testing).
     /// Register a package whose sources the caller holds in memory, importing
-    /// `imports` (packages already registered). How the toolchain checks Rask
-    /// it ships inside its own binary, like the manifest loader and the
-    /// schema library under it. An external package gets its declarations
-    /// qualified, as a fetched dependency does.
+    /// `imports` (packages already registered), with `root_dir` as its folder.
+    /// How the toolchain checks Rask it ships inside its own binary, like the
+    /// manifest loader and the schema library under it, and how loose files
+    /// are compiled. An external package is checked as a fetched dependency is.
     pub fn add_source_package(
         &mut self,
         name: &str,
+        root_dir: PathBuf,
         sources: Vec<(PathBuf, String)>,
         imports: Vec<PackageId>,
         is_external: bool,
@@ -897,7 +997,7 @@ impl PackageRegistry {
             id: PackageId(0),
             name: name.to_string(),
             path: vec![name.to_string()],
-            root_dir: PathBuf::from(format!("<{name}>")),
+            root_dir,
             files,
             imports,
             manifest: None,
@@ -1093,6 +1193,9 @@ pub struct ImportIndex {
     key_of: HashMap<PackageId, String>,
     /// The dependency each dependency package belongs to, by name.
     dependency_of: HashMap<PackageId, String>,
+    /// The dependencies each dependency's manifest declares, by name: all
+    /// it may import besides itself (struct.build/D3b).
+    declared: HashMap<String, HashSet<String>>,
     root: Option<PackageId>,
     root_name: String,
 }
@@ -1106,6 +1209,12 @@ impl ImportIndex {
             if pkg.id == root {
                 continue;
             }
+            // A header package is reached through its `import c` alias only,
+            // never by a path; its key names it in messages and link symbols.
+            if registry.is_c_header(pkg.id) {
+                index.key_of.insert(pkg.id, pkg.name.clone());
+                continue;
+            }
             // A dependency by its name, a sub-package under it: `liba`, `liba.inner`.
             let key = if !pkg.is_external && pkg.path.len() > root_path.len() && pkg.path.starts_with(&root_path) {
                 pkg.path[root_path.len()..].join(".")
@@ -1116,6 +1225,11 @@ impl ImportIndex {
             };
             if let Some(dep) = registry.dependency(pkg.id) {
                 index.dependency_of.insert(pkg.id, dep.to_string());
+                if registry.dependency_root(pkg.id) == Some(pkg.id) {
+                    // A dependency links no scoped dependencies of its own.
+                    let declared = pkg.manifest.iter().flat_map(|m| &m.deps).filter(|d| d.scope.is_none());
+                    index.declared.insert(dep.to_string(), declared.map(|d| d.name.clone()).collect());
+                }
             }
             index.by_key.insert(key.clone(), pkg.id);
             index.key_of.insert(pkg.id, key);
@@ -1139,12 +1253,9 @@ impl ImportIndex {
             let segments = &path[..n];
             let written = segments.join(".");
             if let Some(dep) = importer_dep {
-                let own = [format!("{dep}.{written}"), format!("{}.{written}", importer_key.unwrap_or(dep))];
-                return own
-                    .into_iter()
-                    .chain(std::iter::once(written))
-                    .find_map(|k| self.by_key.get(&k).filter(|id| self.dependency_of.contains_key(id)))
-                    .map(|id| (*id, n));
+                return self.dependency_candidates(dep, importer_key, written)
+                    .find(|id| self.reaches(dep, *id))
+                    .map(|id| (id, n));
             }
             let mut candidates = vec![written.clone()];
             if n > 1 && segments[0] == self.root_name {
@@ -1154,6 +1265,41 @@ impl ImportIndex {
                 candidates.push(format!("{}.{}", k, written));
             }
             candidates.into_iter().find_map(|k| self.by_key.get(&k).map(|id| (*id, n)))
+        })
+    }
+
+    /// The dependency `path` names from inside a dependency whose manifest
+    /// doesn't declare it, when `package` finds nothing for that reason:
+    /// liba's `import libb`, where only the app lists libb.
+    pub fn undeclared(&self, path: &[String], importer: Option<PackageId>) -> Option<&str> {
+        let importer_key = importer.filter(|i| Some(*i) != self.root).and_then(|i| self.key(i));
+        let dep = importer.and_then(|i| self.dependency_of.get(&i))?;
+        (1..=path.len()).rev().find_map(|n| {
+            self.dependency_candidates(dep, importer_key, path[..n].join("."))
+                .find(|id| self.dependency_of.contains_key(id) && !self.reaches(dep, *id))
+                .and_then(|id| self.dependency_of.get(&id))
+                .map(String::as_str)
+        })
+    }
+
+    /// What a path written inside dependency `dep` may name, in order: its
+    /// own sub-packages, then another dependency.
+    fn dependency_candidates<'a>(
+        &'a self,
+        dep: &str,
+        importer_key: Option<&str>,
+        written: String,
+    ) -> impl Iterator<Item = PackageId> + 'a {
+        [format!("{dep}.{written}"), format!("{}.{written}", importer_key.unwrap_or(dep)), written]
+            .into_iter()
+            .filter_map(|k| self.by_key.get(&k).copied())
+    }
+
+    /// Whether code in dependency `from` may import package `id`: one of its
+    /// own, or part of a dependency its manifest declares.
+    fn reaches(&self, from: &str, id: PackageId) -> bool {
+        self.dependency_of.get(&id).is_some_and(|d| {
+            d == from || self.declared.get(from).is_some_and(|names| names.contains(d))
         })
     }
 }
@@ -1211,6 +1357,12 @@ impl PackageRegistry {
             // both means the same either way.
             let mut globbed: Vec<(String, (PackageId, String))> = Vec::new();
             for decl in p.all_decls() {
+                if let DeclKind::CImport(c) = &decl.kind {
+                    if let Some(header) = self.c_import(p.id, &c.alias) {
+                        imports.entry(p.id).or_default().packages.insert(c.alias.clone(), header);
+                    }
+                    continue;
+                }
                 let DeclKind::Import(import) = &decl.kind else { continue };
                 let path = &import.path;
                 let Some((pkg, len)) = index.package(path, Some(p.id)) else { continue };
