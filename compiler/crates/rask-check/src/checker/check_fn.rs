@@ -377,9 +377,26 @@ impl TypeChecker {
             // can write, and both backends ran it wrong. With the whole
             // return open, `none` alone makes it a `T?` (`return x` after
             // `try v.get(0)`).
+            //
+            // A recursive call propagates the function's own error, still
+            // open: it adds nothing. Left in, the union held the variable it
+            // was being unified with, the unify failed without a word, and the
+            // error side came out `<error>`, which E0419 then let callers drop.
+            let own_err = match &resolved_ret {
+                Type::Result { err, .. } => match self.ctx.apply(err) {
+                    v @ Type::Var(_) => Some(v),
+                    _ => None,
+                },
+                _ => None,
+            };
             let mut errors = Vec::new();
+            let mut absence_refused = false;
             for (ty, span) in std::mem::take(&mut self.inferred_errors) {
+                if own_err.as_ref().is_some_and(|v| self.ctx.apply(&ty) == *v) {
+                    continue;
+                }
                 if success_pinned && self.ctx.apply(&ty) == Type::None {
+                    absence_refused = true;
                     self.errors.push(TypeError::TryAbsenceIntoResult {
                         return_ty: resolved_ret.clone(),
                         span,
@@ -388,7 +405,11 @@ impl TypeChecker {
                     errors.push(ty);
                 }
             }
-            let error_union = if errors.is_empty() {
+            // Only recursive calls propagated: no error of its own to name,
+            // so the error side is left for whatever else pins it.
+            let error_union = if errors.is_empty() && own_err.is_some() && !absence_refused {
+                own_err.clone().expect("checked")
+            } else if errors.is_empty() {
                 Type::Error
             } else {
                 Type::union_named(errors, |id| Some(self.types.type_name(id)))
