@@ -10530,6 +10530,13 @@ impl<'a> MirLowerer<'a> {
             Some(_) => true,
             None => false,
         };
+        // On a `@runtime_scalar` type (`Duration`, `Instant`) the builtin pair
+        // is the scalar's wrapping instruction: time.md says nanosecond
+        // arithmetic wraps rather than traps.
+        let wraps = builtin && match self.ctx.lookup_raw_type(object.id).as_deref() {
+            Some(rask_types::Type::Named(id)) => self.ctx.type_defs.get(*id).is_some_and(|d| d.runtime_scalar().is_some()),
+            _ => false,
+        };
         // `a + b` desugars to `a.add(b)`, so a method call here may be either.
         // Whether it is the machine instruction is a question about the
         // receiver's type: if that type declares a method of this name with a
@@ -10625,6 +10632,13 @@ impl<'a> MirLowerer<'a> {
         // Skip for SIMD types and raw pointers — they use method dispatch.
         if !skip_binop {
         if let Some(mir_binop) = operator_method_to_binop(method) {
+            use crate::operand::BinOp;
+            let mir_binop = match mir_binop {
+                BinOp::Add if wraps => BinOp::WrappingAdd,
+                BinOp::Sub if wraps => BinOp::WrappingSub,
+                BinOp::Mul if wraps => BinOp::WrappingMul,
+                op => op,
+            };
             if args.len() == 1 {
                 let (rhs, rhs_ty) = self.lower_expr(&args[0].expr)?;
                 // `a == v` is `a.eq(v)` after desugaring, so the optional/bare

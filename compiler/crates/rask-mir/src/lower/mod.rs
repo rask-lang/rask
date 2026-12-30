@@ -1485,8 +1485,13 @@ impl<'a> MirContext<'a> {
     }
 
     fn struct_or_handle(&self, idx: u32, sl: &StructLayout) -> MirType {
-        if sl.fields.is_empty() && sl.key.as_ref().is_some_and(|k| self.type_defs.declared_by_stdlib(k.id)) {
-            return MirType::I64;
+        if let Some(key) = sl.key.as_ref().filter(|k| sl.fields.is_empty() && self.type_defs.declared_by_stdlib(k.id)) {
+            // `@runtime_scalar(u64)` says which integer; a stub with no
+            // fields and no scalar named is a word.
+            return match self.type_defs.get(key.id).and_then(|d| d.runtime_scalar()) {
+                Some(scalar) => self.type_to_mir(&scalar),
+                None => MirType::I64,
+            };
         }
         MirType::Struct(StructLayoutId::new(idx, sl.size, sl.align))
     }
