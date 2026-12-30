@@ -2,7 +2,11 @@
 // Ways a rack gets freed that E0328 used to miss: removed inside a closure
 // (#2713), the vector holding it replaced on a later loop pass, moved into
 // a struct that is dropped, or replaced through a vector element (#2734),
-// and taken by a pop on a nested vector or a remove at its own index.
+// taken by a pop on a nested vector or a remove at its own index, popped
+// on a later loop pass, moved between a closure's captures and removed,
+// taken from a nested vector after the outer one shifted, replaced
+// through an element after a swap, or replaced on a later loop pass after
+// a push into a field.
 import memory.Rack
 
 struct Conn { fd: i64 }
@@ -110,6 +114,82 @@ func removed_at_its_own_index() {
     println("{a.fd}")
 }
 
+func popped_on_a_later_pass() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    v.push(Rack.new())
+    for i in 0..2 {
+        let back = v.pop()!
+        discard back
+    }
+    // ERROR: the second pass popped this rack [E0328]
+    println("{a.fd}")
+}
+
+func moved_between_captures() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.spare.push(r)
+    let f = || {
+        p.racks.push(p.spare.pop()!)
+        p.racks.remove(0)
+        return
+    }
+    f()
+    // ERROR: the closure moved the rack to racks and removed it there [E0328]
+    println("{a.fd}")
+}
+
+func popped_after_the_outer_shifted() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut inner: Vec<Rack<Conn>> = Vec.new()
+    inner.push(r)
+    inner.push(Rack.new())
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    outer.push(inner)
+    outer[0].pop()
+    outer.insert(0, Vec.new())
+    let g = outer[1].pop()
+    discard g
+    // ERROR: outer[1] is the old outer[0], whose last rack is this one [E0328]
+    println("{a.fd}")
+}
+
+func replaced_after_a_swap() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut ps: Vec<Pool> = Vec.new()
+    ps.push(Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    ps.push(Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    ps[0].racks.push(r)
+    ps.swap(0, 1)
+    ps[1].racks = Vec.new()
+    // ERROR: the swap moved the rack's pool to index 1 [E0328]
+    println("{a.fd}")
+}
+
+func field_replaced_on_a_later_pass() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    for i in 0..2 {
+        if i == 1 {
+            p.racks = Vec.new()
+        }
+        if v.len() > 0 {
+            p.racks.push(v.pop()!)
+        }
+    }
+    // ERROR: the second pass replaced racks after the first pushed the rack [E0328]
+    println("{a.fd}")
+}
+
 func main() {
     in_closure()
     in_closure_through_field()
@@ -118,4 +198,9 @@ func main() {
     replaced_through_an_element()
     popped_from_a_nested_vector()
     removed_at_its_own_index()
+    popped_on_a_later_pass()
+    moved_between_captures()
+    popped_after_the_outer_shifted()
+    replaced_after_a_swap()
+    field_replaced_on_a_later_pass()
 }
