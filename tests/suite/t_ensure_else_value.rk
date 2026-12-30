@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `ensure … catch e =>` handler looks at the value the cleanup block ends
+// with (ctrl.ensure/ER2), whatever expression gives it: an `if` or a `match`
+// whose arms each fail differently (#2918). The block runs its own nested
+// `ensure` as it ends, before the handler sees that value (#2919).
+import sync.Atomic
+
+const HANDLED: Atomic<i64> = Atomic<i64>.new(0)
+const ORDER: Atomic<i64> = Atomic<i64>.new(0)
+
+struct Oops {
+    code: i64,
+    why: string,
+}
+
+extend Oops {
+    public func message(self) -> string {
+        return self.why
+    }
+}
+
+func close(n: i64) -> i64 or Oops {
+    if n > 100 {
+        return Oops(code: n, why: "gone {n}")
+    }
+    return n
+}
+
+func by_if(n: i64) {
+    ensure {
+        if n > 0 { close(n) } else { close(n + 200) }
+    } catch e => {
+        HANDLED.fetch_add(e.code)
+    }
+}
+
+func by_match(k: i64) {
+    ensure {
+        match k {
+            0 => close(150),
+            1 => close(5),
+            _ => close(k),
+        }
+    } catch e => {
+        HANDLED.fetch_add(e.code)
+        if e.why == "gone 150" {
+            HANDLED.fetch_add(1000)
+        }
+    }
+}
+
+func by_write(n: i64) {
+    ensure {
+        mut r = close(1)
+        r = close(n)
+    } catch e => {
+        HANDLED.fetch_add(e.code)
+    }
+}
+
+func step(d: i64) {
+    ORDER.store(ORDER.load() * 10 + d)
+}
+
+func nested(n: i64) {
+    ensure {
+        ensure step(1)
+        close(n)
+    } catch e => {
+        step(2)
+    }
+}
+
+func not_fallible() {
+    ensure {
+        let r = close(500) catch _ => 0
+        println("cleanup ends in a print {r}")
+    } catch e => {
+        HANDLED.fetch_add(1000000)
+    }
+}
+
+test "an if at the end of the cleanup reaches the handler" {
+    HANDLED.store(0)
+    by_if(101)
+    assert HANDLED.load() == 101
+    by_if(-1)
+    assert HANDLED.load() == 300
+    by_if(3)
+    assert HANDLED.load() == 300
+}
+
+test "a match at the end of the cleanup reaches the handler" {
+    HANDLED.store(0)
+    by_match(0)
+    assert HANDLED.load() == 1150
+    by_match(1)
+    assert HANDLED.load() == 1150
+    by_match(200)
+    assert HANDLED.load() == 1350
+}
+
+test "a write to a variable at the end of the cleanup reaches the handler" {
+    HANDLED.store(0)
+    by_write(120)
+    assert HANDLED.load() == 120
+    by_write(7)
+    assert HANDLED.load() == 120
+}
+
+test "the cleanup's own ensure runs before the handler" {
+    ORDER.store(0)
+    nested(101)
+    assert ORDER.load() == 12
+    ORDER.store(0)
+    nested(1)
+    assert ORDER.load() == 1
+}
+
+test "a cleanup that ends in something that can't fail never runs the handler" {
+    HANDLED.store(0)
+    not_fallible()
+    assert HANDLED.load() == 0
+}

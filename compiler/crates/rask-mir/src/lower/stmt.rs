@@ -5081,15 +5081,17 @@ impl<'a> MirLowerer<'a> {
             Some(StmtKind::Assign { op: None, .. }) => self.last_stmt_value.take(),
             _ => None,
         };
-        if result.is_ok() {
-            if let Some((param_name, handler_body)) = catch_handler {
-                result = self.lower_ensure_catch_handler(tail, param_name, handler_body);
-            }
-        }
+        // The body is a block: its own `ensure`s run as it ends, before the
+        // handler looks at its value (#2919).
         if result.is_ok() && self.builder.current_block_unterminated() {
             self.emit_scope_cleanup(depth);
         }
         self.ensure_stack.truncate(depth);
+        if result.is_ok() && self.builder.current_block_unterminated() {
+            if let Some((param_name, handler_body)) = catch_handler {
+                result = self.lower_ensure_catch_handler(tail, param_name, handler_body);
+            }
+        }
         self.builder.close_scope();
         self.locals = saved_locals;
         self.comptime_strings = saved_strings;

@@ -620,10 +620,24 @@ impl TypeChecker {
                 Self::report_try_in(body, &|span| TypeError::TryInEnsure { region: "inside an `ensure` body", span }, &mut self.errors);
                 let mut body_ty = None;
                 let outer_floor = self.ensure_floor.replace(self.loop_forms.len());
-                for s in body {
-                    self.check_stmt(s);
-                    if let Some(e) = Self::ensure_body_value(&s.kind) {
-                        body_ty = self.node_types.get(&e.id).cloned();
+                for (i, s) in body.iter().enumerate() {
+                    let last = i + 1 == body.len();
+                    match &s.kind {
+                        // With a handler, the body's last expression is the
+                        // value it looks at: an `if` or a `match` there is
+                        // typed from its arms, as any block's tail is, not
+                        // thrown away as a statement (#2918).
+                        StmtKind::Expr(e) if last && catch_handler.is_some() => {
+                            body_ty = Some(self.infer_expr(e));
+                            self.check_bare_sync_access(e);
+                            self.clear_expression_borrows();
+                        }
+                        _ => {
+                            self.check_stmt(s);
+                            if last {
+                                body_ty = Self::ensure_body_value(&s.kind).and_then(|e| self.node_types.get(&e.id).cloned());
+                            }
+                        }
                     }
                 }
                 if let Some((name, handler)) = catch_handler {
@@ -1295,20 +1309,16 @@ impl TypeChecker {
         self.is_shared_box(&self.ctx.apply(ty)).then(|| "Shared".to_string())
     }
 
-    /// The expression an `ensure` body statement leaves as its result — whatever
-    /// the `else` handler binds the error branch of. A binding counts: writing
+    /// The expression an `ensure` body's last statement leaves as its result —
+    /// whatever the `catch` handler binds the error branch of. A binding, or a
+    /// plain assignment, counts: writing
     /// `let n = s.close()` can fail in exactly the way a bare `s.close()` can,
     /// and taking only bare expressions left the handler's parameter untyped.
     fn ensure_body_value(kind: &StmtKind) -> Option<&Expr> {
         use rask_ast::stmt::StmtKind as SK;
         match kind {
-            SK::Expr(e)
-            | SK::Let { init: e, .. }
-            | SK::Mut { init: e, .. }
-            | SK::LetTuple { init: e, .. }
-            | SK::MutTuple { init: e, .. }
-            | SK::LetPattern { init: e, .. }
-            | SK::Assign { value: e, .. } => Some(e),
+            SK::Expr(e) | SK::Let { init: e, .. } | SK::Mut { init: e, .. } => Some(e),
+            SK::Assign { value: e, op: None, .. } => Some(e),
             _ => None,
         }
     }

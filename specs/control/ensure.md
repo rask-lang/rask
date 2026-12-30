@@ -128,7 +128,7 @@ Cleanup actions may fail. Errors are ignored by default; opt-in handling with a 
 | Rule | Description |
 |------|-------------|
 | **ER1: Default ignore** | If ensure body returns an error, error silently ignored. This is a deliberate exception to the family rule that a discarded error is always marked (`type.errors/ER14`): scope exit has nowhere to send an error mid-unwind, and requiring `catch _ =>` on every ensure would tax all cleanup to mark the rare interesting case. The drop lives here, in ensure's documented semantics — not in an innocent-looking expression |
-| **ER2: Opt-in catch clause** | `ensure expr catch e => handler` passes error to handler |
+| **ER2: Opt-in catch clause** | `ensure expr catch e => handler` passes error to handler. The error is that of the body's value: a block body's last expression (an `if` or `match` there included), or what its closing `let`, `mut` or plain assignment stores. An `ensure` nested in the body runs as the body ends, before the handler (EN1) |
 | **ER3: Infallible handler** | The `catch` handler must not use `try`—nowhere to propagate |
 | **ER4: try forbidden** | Cannot use `try` inside ensure body |
 | **ER5: Multi-failure independent** | When multiple ensures run (LIFO), each runs regardless of whether previous ensures failed. Errors are independent — each is ignored (ER1) or handled by its own `catch` clause (ER2). The function's return value is unaffected by ensure failures |
