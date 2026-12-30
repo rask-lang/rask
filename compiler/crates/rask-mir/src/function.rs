@@ -410,8 +410,10 @@ pub enum BoxRefused {
     /// It can't cross tasks, and a plain `any I` may (type.interfaces/TR17).
     TaskBound(TaskBoundVar),
     /// It has to be consumed, and the box's release would drop it
-    /// unconsumed (type.interfaces/TR19). The type as written.
-    Linear(String),
+    /// unconsumed (type.interfaces/TR19). The type as written, and a `take
+    /// self` method of the interface, which `@resource` would make the box's
+    /// consumer (TR20).
+    Linear { ty: String, consumer: Option<String> },
 }
 
 /// A task spawned with copies of its captures: its block outlives the

@@ -27,6 +27,8 @@ struct Connection {
 }
 ```
 
+`@resource` on an interface makes its box linear instead: `any I` must be consumed through one of `I`'s `take self` methods, whatever type it holds (`type.interfaces/TR20`).
+
 ## Consumption Rules
 
 `@resource` values follow the linearity rules `mem.linear/L1–L8`. This table restates them in `@resource` context with the rule identifiers they're cited by in other specs:
