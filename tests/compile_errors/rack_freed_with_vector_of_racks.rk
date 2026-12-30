@@ -28,6 +28,28 @@ func make_via(take w: Vec<Rack<Conn>>) -> Pool {
     return make(w)
 }
 
+func keepit(take v: Vec<Rack<Conn>>) -> Vec<Rack<Conn>> {
+    return v
+}
+
+func swapped(take p: Pool) -> Pool {
+    let t = p.racks
+    p.racks = p.spare
+    p.spare = t
+    return p
+}
+
+func swap_fields(mutate p: Pool) {
+    let t = p.racks
+    p.racks = p.spare
+    p.spare = t
+}
+
+func swapped_by_call(take p: Pool) -> Pool {
+    swap_fields(mutate p)
+    return p
+}
+
 func make_outer(take w: Vec<Rack<Conn>>) -> Outer {
     return Outer(n: 0, p: Pool(n: 0, racks: w, spare: Vec.new()))
 }
@@ -184,8 +206,19 @@ func nested_other_field() -> i64 {
     return a.fd
 }
 
-// Moved out and kept before the field is written over.
-func kept_then_written_over() -> i64 {
+// Moved out, then put back before the field is written over.
+func handed_back_then_written_over() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = make(w)
+    p.racks = keepit(p.racks)
+    p.racks = Vec.new()
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func popped_back_then_written_over() -> i64 {
     mut r: Rack<Conn> = Rack.new()
     let a = r.insert(Conn(fd: 7))
     mut w: Vec<Rack<Conn>> = Vec.new()
@@ -193,9 +226,30 @@ func kept_then_written_over() -> i64 {
     mut p = make(w)
     mut keep: Vec<Vec<Rack<Conn>>> = Vec.new()
     keep.push(p.racks)
+    p.racks = keep.pop()!
     p.racks = Vec.new()
-    println("{keep.len()}")
-    return a.fd
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+// A function that rearranges the fields of the struct it hands back.
+func swapped_then_spare_written_over() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = swapped(make(w))
+    p.spare = Vec.new()
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func swapped_by_call_then_spare_written_over() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = swapped_by_call(make(w))
+    p.spare = Vec.new()
+    return a.fd                     // ERROR: rack that was freed [E0328]
 }
 
 func main() {

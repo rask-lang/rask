@@ -154,6 +154,8 @@ struct Out {
     /// The parameter itself, and what a callee handed back unchanged.
     same: BTreeSet<LocalId>,
     returned: BTreeSet<LocalId>,
+    /// Something wrote into one of `same`, so it may come back rearranged.
+    same_written: bool,
     /// A `for` body's `return out` moved it out whole.
     moved_out: bool,
 }
@@ -165,7 +167,7 @@ impl Out {
             return Back::Anywhere;
         }
         if self.same.contains(&v) {
-            return if self.stored.contains_key(&v) { Back::Anywhere } else { Back::Itself };
+            return if self.same_written || self.stored.contains_key(&v) { Back::Anywhere } else { Back::Itself };
         }
         self.stored.get(&v).map_or(Back::Anywhere, |r| Back::At(r.clone()))
     }
@@ -214,6 +216,7 @@ fn follow(func: &MirFunction, param: LocalId, flow: &RackFlow, deleting: &HashMa
             }
         }
     }
+    out.same_written = func.blocks.iter().flat_map(|b| &b.statements).any(|s| writes_into(func, s, &out.same, modes));
     // A local that took it only by stores holds it at those ranges; the
     // parameter itself is the argument; one that took it any other way,
     // or a `for` body's move out, anywhere.
@@ -223,6 +226,26 @@ fn follow(func: &MirFunction, param: LocalId, flow: &RackFlow, deleting: &HashMa
     }
     out.back = back;
     out
+}
+
+/// Does `stmt` write into one of `locals`: a store into it, a pointer
+/// derived from it, or a call that may change it in place?
+fn writes_into(func: &MirFunction, stmt: &MirStmt, locals: &BTreeSet<LocalId>, modes: &Modes) -> bool {
+    let named = |op: &crate::MirOperand| uses::operand_local(op).is_some_and(|l| locals.contains(&l));
+    match &stmt.kind {
+        MirStmtKind::Store { addr, .. } | MirStmtKind::ArrayStore { base: addr, .. } => locals.contains(addr),
+        MirStmtKind::Assign { dst, rvalue } => {
+            matches!(func.local_ty(*dst), Some(MirType::Ptr | MirType::RawPtr)) && locals.iter().any(|&l| uses::rvalue_reads(rvalue, l))
+        }
+        MirStmtKind::Call { func: f, args, .. } => args.iter().enumerate().any(|(i, a)| {
+            named(a) && !keeps_arg(modes, f, i) && !(f.shape.is_none() && modes.of(f).is_some_and(|m| m.get(i) == Some(&ParamMode::Borrow)))
+        }),
+        MirStmtKind::ClosureCall { args, modes: arg_modes, .. } => {
+            args.iter().zip(arg_modes).any(|(a, m)| named(a) && *m == ParamMode::Mutate)
+        }
+        MirStmtKind::InterfaceCall { interface_object, args, .. } => locals.contains(interface_object) || args.iter().any(named),
+        _ => false,
+    }
 }
 
 /// A rack held along any edge into a block may be held there.
