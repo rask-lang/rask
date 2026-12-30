@@ -709,6 +709,34 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         (!on_way.is_empty()).then_some(false)
     };
 
+    // The variables whose vector the variable `l`, read at `at`, may hold
+    // there, each with where it was read: copies followed back through
+    // variables given more than one value. After `mut w = v`, `mut t = w`,
+    // `w = Vec.new()`, `t` holds what `v` held when `w = v` ran (#2948);
+    // after `if c { w = v }`, `w` may hold it. A write is what `l` holds at
+    // `at` unless another surely comes between them.
+    let held_from = |l: LocalId, at: (usize, usize)| -> Vec<(LocalId, (usize, usize))> {
+        let mut out = Vec::new();
+        let mut seen: HashSet<(LocalId, (usize, usize))> = HashSet::new();
+        let mut todo = vec![(l, at)];
+        while let Some((l, at)) = todo.pop() {
+            if seen.len() > 64 || !seen.insert((l, at)) {
+                continue;
+            }
+            let defs = defs_of.get(&l).map(Vec::as_slice).unwrap_or(&[]);
+            for &d in defs {
+                if !reaches(d, at) || defs.iter().any(|&e| e != d && comes_before(d, e) && surely_before(e, at)) {
+                    continue;
+                }
+                if let MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(u)), .. } = &func.blocks[d.0].statements[d.1].kind {
+                    out.push((*u, d));
+                    todo.push((*u, d));
+                }
+            }
+        }
+        out
+    };
+
     // The element a call took out of a container (`v[0] = r2` hands back
     // the old `v[0]`), with the index or key it was taken at, if the call
     // names one (`pop` doesn't), where, and for a container inside an
@@ -1158,6 +1186,19 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let took_by = |d: LocalId, took: &HashMap<LocalId, HashMap<LocalId, LinkLoss>>| -> HashMap<LocalId, LinkLoss> {
         let Some(&(recv, at, taken, elem)) = taken_out.get(&d) else { return HashMap::new() };
         let both_sure = |a: LinkLoss, b: LinkLoss| if a == LinkLoss::RackFreed { b } else { LinkLoss::ElementFreed };
+        // The vectors the one taken from may be through copies the spot
+        // doesn't follow: a rack put in one of them before it was copied
+        // out may be the element taken.
+        let copied: Vec<(LocalId, (usize, usize))> = match &func.blocks[taken.0].statements[taken.1].kind {
+            MirStmtKind::Call { args, .. } if recv.exact() => match args.first().and_then(uses::operand_local).map(|r| frame.place(r)) {
+                Some(p) if !p.dynamic => held_from(p.root, taken),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let through_copy = |c: Spot, put: (usize, usize)| {
+            c.exact() && copied.iter().any(|&(u, read)| c.same(Spot { at: Region { root: known.root(u), ..recv.at }, ..recv }) && reaches(put, read))
+        };
         // How the rack `r` sits in `recv` while the element is taken: at
         // this index or key for sure, or maybe. Through what holds it too:
         // `inner.push(r)` then `outer.push(inner)`, or an element taken
@@ -1181,9 +1222,15 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
             put_in
                 .iter()
-                .filter(|&&(_, c, put, _, _)| c.same(recv) && comes_before(put, taken) && renewed_between(put, taken) != Some(true))
+                .filter(|&&(_, c, put, _, _)| {
+                    (c.same(recv) || through_copy(c, put)) && comes_before(put, taken) && renewed_between(put, taken) != Some(true)
+                })
                 .filter_map(|&(v, c, put, index, put_elem)| {
                     let held = holders.get(&v).or_else(|| holders.get(&came_from(v))).copied()?;
+                    // Which vector a copy holds isn't followed: the rack may be taken.
+                    if !c.same(recv) {
+                        return Some(both_sure(held, LinkLoss::ElementFreed));
+                    }
                     let how = match (c.nested, recv.nested) {
                         // Into a container in one element, out of one in
                         // another (`outer[0].push(r)`, `outer[1].pop()`),

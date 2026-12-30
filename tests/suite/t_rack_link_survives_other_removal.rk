@@ -4,7 +4,9 @@
 // dropping any removed rack killed links into every rack in the vector
 // (#2714), and a pop on a vector inside another vector was taken to maybe
 // pop the linked rack (#2715), and a replace and pop on another element
-// under an `if` lost track of which element held it (#2868).
+// under an `if` lost track of which element held it (#2868). A pop on a
+// variable given a new vector after its old one was copied away pops the
+// new one (#2948).
 
 import memory.Rack
 
@@ -102,4 +104,20 @@ test "replacing another element's vector field" {
     ps[1].racks.push(r)
     ps[0].racks = Vec.new()
     assert a.fd == 7
+}
+
+test "popping the new vector of a variable whose old one was copied away" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 9))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    w.push(Rack.new())
+    if w.len() > 0 {
+        w.pop()
+    }
+    assert a.fd == 9
+    assert t.len() == 1
 }

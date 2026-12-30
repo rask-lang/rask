@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A pop through a copy of a variable that is given more than one value may
+// take a rack put in the vector before it was copied (#2948). `mut w = v`,
+// `mut t = w`, then `w = Vec.new()`: `t` still holds `v`'s vector. A copy
+// made only on one path (`if cond() { w = v }`) or in a loop may hold it.
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+func cond() -> bool {
+    return true
+}
+
+func copy_given_another_vector() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    if cond() {
+        t.pop()
+    }
+    // ERROR: `t` holds the vector `r` was pushed into [E0328]
+    println("{a.fd}")
+}
+
+func copied_on_one_path() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 2))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    if cond() {
+        w = v
+    }
+    if cond() {
+        w.pop()
+    }
+    // ERROR: `w` may hold the vector `r` was pushed into [E0328]
+    println("{a.fd}")
+}
+
+func chosen_by_if() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut t = if cond() { v } else { Vec.new() }
+    if cond() {
+        t.pop()
+    }
+    // ERROR: `t` may hold the vector `r` was pushed into [E0328]
+    println("{a.fd}")
+}
+
+func handed_round_a_loop() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut i = 0
+    while i < 2 {
+        mut t = w
+        if cond() {
+            t.pop()
+        }
+        w = t
+        i = i + 1
+    }
+    // ERROR: the pop in the loop may take `r` [E0328]
+    println("{a.fd}")
+}
+
+func main() {
+    copy_given_another_vector()
+    copied_on_one_path()
+    chosen_by_if()
+    handed_round_a_loop()
+}
