@@ -49,7 +49,7 @@ pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSit
 pub use parse_type::resolve_type_expr;
 
 pub use generics::{bind_header_patterns, header_pattern_names};
-pub use declarations::header_type_params;
+pub use declarations::{block_type_param_bounds, header_type_params};
 
 use borrow::ActiveBorrow;
 
@@ -324,8 +324,8 @@ pub struct TypeChecker {
     /// The `eq`/`hash` pairs written for wrapper types, and their symbols.
     pub(super) wrapper_fns: Vec<derive::WrapperFns>,
     pub(super) wrapper_symbols: HashMap<String, rask_resolve::SymbolId>,
-    /// The generic `clone` functions written for a `T or E` over a generic
-    /// type's own parameters (`generic_result_clone`).
+    /// The generic `clone` functions written for a wrapper naming type
+    /// parameters (`generic_wrapper_clone`).
     pub(super) generic_wrapper_clones: Vec<(Type, String)>,
     /// `TypedProgram::derived_generic_methods`.
     pub(super) derived_generic_methods: std::collections::HashSet<String>,
@@ -586,6 +586,10 @@ pub struct TypeChecker {
     /// ER16a: the step that took the `try`, with the error type it propagates.
     /// Set while a chain is being inferred, taken by the `try` node.
     pub(super) try_chain_unwrapped: Option<(NodeId, Type)>,
+    /// `return try x` with `x` still open: the success type the return
+    /// expects, for `x` to take if nothing else settles it (#961). Settled in
+    /// `solve_constraints`, after everything else has had its say.
+    pub(super) open_try_returns: Vec<(Type, Type, rask_ast::Span)>,
     /// ER16a: `try` node → the chain step it attaches to, when that isn't the
     /// operand itself. Lowering reads this to put the branch in the same place
     /// the checker did.
@@ -997,6 +1001,7 @@ impl TypeChecker {
             flat_try_sites: std::collections::HashSet::new(),
             try_chain_steps: std::collections::HashSet::new(),
             try_chain_unwrapped: None,
+            open_try_returns: Vec::new(),
             try_chain_placement: HashMap::new(),
             else_binding_types: HashMap::new(),
             coalesce_index_operands: std::collections::HashSet::new(),

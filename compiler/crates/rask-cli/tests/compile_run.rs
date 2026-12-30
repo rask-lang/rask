@@ -957,6 +957,16 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// A generic written out per instance reports a mistake every instance
+/// makes once, naming the instances (#2812).
+#[test]
+fn a_template_error_is_reported_once() {
+    let (failed, out) = compile_error_output("template_error_reported_once.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[").count(), 1, "{out}");
+    assert!(out.contains("`used<Pt>`, `used<i64>`, `used<bool>`"), "{out}");
+}
+
 /// A keyword where a name goes says so, spelled as written (#1582).
 #[test]
 fn a_keyword_as_a_name_says_it_is_a_keyword() {
@@ -3207,6 +3217,15 @@ fn polymorphic_recursion_stops_at_the_depth_limit() {
 fn derived_eq_on_a_growing_type_stops_at_the_limit() {
     for backend in ["--native", "--interp"] {
         let (_stdout, stderr, code) = run_capture(backend, "derived_eq_type_grows.rk");
+        assert_ne!(code, 0, "{backend}: {stderr}");
+        assert!(stderr.contains("E0927"), "{backend}: {stderr}");
+    }
+}
+
+#[test]
+fn derived_clone_through_a_newtype_stops_at_the_limit() {
+    for backend in ["--native", "--interp"] {
+        let (_stdout, stderr, code) = run_capture(backend, "derived_clone_through_newtype_grows.rk");
         assert_ne!(code, 0, "{backend}: {stderr}");
         assert!(stderr.contains("E0927"), "{backend}: {stderr}");
     }
@@ -5991,6 +6010,15 @@ fn an_enum_payload_mismatch_names_the_declared_type() {
         output.contains("expected `Vec<i32>`, found `string`"),
         "same for a collection payload:\n{output}"
     );
+}
+
+/// #2405: an open integer literal is the slot `v.push("x")` fills, so it is
+/// the expectation.
+#[test]
+fn a_literal_slot_is_the_expectation() {
+    let (failed, output) = compile_error_output("literal_slot_mismatch_direction.rk");
+    assert!(failed, "a string is not an integer:\n{output}");
+    assert!(output.contains("expected `i64`, found `string`"), "the vector's element is the expectation:\n{output}");
 }
 
 /// #950: `catch e =>` bound a value that type-checked against anything, so

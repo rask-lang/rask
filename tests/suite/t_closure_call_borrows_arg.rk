@@ -8,11 +8,11 @@
 
 import sequence.Sequence
 
-func count(p: Vec<i64>) -> u64 {
+func count(p: Vec<i64>) -> usize {
     return p.len()
 }
 
-func pass_on(p: Vec<i64>, f: func(Vec<i64>) -> u64) -> u64 {
+func pass_on(p: Vec<i64>, f: func(Vec<i64>) -> usize) -> usize {
     return f(p)
 }
 
@@ -25,7 +25,7 @@ test "a closure literal borrows its argument" {
 
 test "a named function as a value borrows its argument" {
     let v: Vec<i64> = [1, 2, 3]
-    let f: func(Vec<i64>) -> u64 = count
+    let f: func(Vec<i64>) -> usize = count
     assert f(v) == 3
     assert v.len() == 3
 }
@@ -49,10 +49,10 @@ test "a vector of strings lent to a closure" {
 // closure body that takes one argument. None of these keeps it (#1469).
 test "a closure taken out of a vector borrows its argument" {
     let g = |p: Vec<i64>| p.len()
-    mut fs: Vec<func(Vec<i64>) -> u64> = Vec.new()
+    mut fs: Vec<func(Vec<i64>) -> usize> = Vec.new()
     fs.push(count)
     fs.push(g)
-    mut total: u64 = 0
+    mut total: usize = 0
     for h in fs {
         let v: Vec<i64> = [1, 2]
         total += h(v)
@@ -62,7 +62,7 @@ test "a closure taken out of a vector borrows its argument" {
 }
 
 test "a closure indexed out of a vector borrows its argument" {
-    mut fs: Vec<func(Vec<string>) -> u64> = Vec.new()
+    mut fs: Vec<func(Vec<string>) -> usize> = Vec.new()
     fs.push(|p: Vec<string>| p.len())
     let names: Vec<string> = ["a", "b", "c"]
     assert fs[0](names) == 3

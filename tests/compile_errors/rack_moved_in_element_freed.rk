@@ -18,10 +18,25 @@
 // local counts as a constant only while nothing takes its address. A key
 // that is provably another leaves the link good, as does a write before
 // the rack went in.
+//
+// A vector made with `Vec.new()` and only pushed to and popped since has a
+// known length, so a pushed rack's index is known from the front too. A
+// rack pushed into a vector in a field, or into a struct later moved into
+// a vector, is followed there, and replacing the field or the struct frees
+// it (#2666).
 import memory.Rack
 import random
 
 struct Conn { fd: i64 }
+
+struct Pool { n: i64, racks: Vec<Rack<Conn>>, spare: Vec<Rack<Conn>> }
+struct Outer { k: i64, inner: Pool }
+
+extend Pool {
+    func grow(mutate self) {
+        self.racks.push(Rack.new())
+    }
+}
 
 func grow(n: i64, mutate v: Vec<Rack<Conn>>) {
     mut x: Rack<Conn> = Rack.new()
@@ -49,7 +64,7 @@ func pushed() {
     if v.len() > 0 {
         v[0] = Rack.new()
     }
-    // ERROR: `a` may point into a rack that was freed [E0328]
+    // ERROR: `a` points into a rack that was freed [E0328]
     println("{a.fd}")
 }
 
@@ -73,7 +88,7 @@ func nested() {
     mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
     outer.push(inner)
     outer[0] = Vec.new()
-    // ERROR: `a` may point into a rack that was freed [E0328]
+    // ERROR: `a` points into a rack that was freed [E0328]
     println("{a.fd} {outer.len()}")
 }
 
@@ -269,7 +284,7 @@ func put_back() {
     if v.len() > 0 {
         v[0] = Rack.new()
     }
-    // ERROR: `a` may point into a rack that was freed [E0328]
+    // ERROR: `a` points into a rack that was freed [E0328]
     println("{a.fd}")
 }
 
@@ -331,7 +346,347 @@ func left_alone() {
     println("{f.fd} {y.len()}")
 }
 
+// A vector in a field is followed like one in its own variable (#2666).
+func in_field() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    if p.racks.len() > 0 {
+        p.racks.remove_unordered(0)
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+// A method with a Rask body gets the field's address.
+func try_pushed_in_field() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    if p.racks.try_push(r) is GrowError {
+        println("full")
+    }
+    if p.racks.len() > 0 {
+        p.racks.remove(0)
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+// A method on the struct may push to the field: the pop may take another
+// rack, and the write then frees this one.
+func field_grown_by_method() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p.grow()
+    let back = p.racks.pop()
+    if p.racks.len() > 0 {
+        p.racks[0] = Rack.new()
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd} {back != none}")
+}
+
+// Taken out of the vector inside an element of another.
+func inside_element() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut inner: Vec<Rack<Conn>> = Vec.new()
+    inner.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    outer.push(inner)
+    if outer.len() > 0 {
+        outer[0].remove_unordered(0)
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+// Taken out, then moved into a vector that is dropped with it.
+func moved_into_dropped() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    if v.len() > 0 {
+        let back = v.remove_unordered(0)
+        mut w: Vec<Rack<Conn>> = Vec.new()
+        w.push(back)
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+// Another field, or a rack popped straight back out of the field.
+func field_left_alone() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.spare.push(Rack.new())
+    p.racks.push(r)
+    p.n += 1
+    if p.spare.len() > 0 {
+        p.spare.remove_unordered(0)
+    }
+    println("{a.fd} {p.n}")
+
+    mut r2: Rack<Conn> = Rack.new()
+    let b = r2.insert(Conn(fd: 2))
+    mut q = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    q.racks.push(r2)
+    let back = q.racks.pop()
+    if q.racks.len() > 0 {
+        q.racks[0] = Rack.new()
+    }
+    println("{b.fd} {back != none}")
+}
+
+// Moved on into a second vector, then taken out of that one.
+func moved_on_then_popped() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    if v.len() > 0 {
+        let back = v.remove_unordered(0)
+        w.push(back)
+    }
+    if w.len() > 0 {
+        w.pop()
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd} {w.len()}")
+}
+
+// Moved on into a vector in a field, then taken out of that.
+func moved_on_into_field() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    if v.len() > 0 {
+        p.spare.push(v.remove_unordered(0))
+    }
+    if p.spare.len() > 0 {
+        p.spare.remove_unordered(0)
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+// Moved on into a vector that is then replaced.
+func moved_on_then_replaced() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    if v.len() > 0 {
+        w.push(v.remove_unordered(0))
+    }
+    w = Vec.new()
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd} {w.len()}")
+}
+
+// Moved into a map that is dropped with it. `m.insert` hands back the
+// value it replaced, which is never the one going in.
+func moved_into_dropped_map() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    if v.len() > 0 {
+        let back = v.remove_unordered(0)
+        mut m: Map<i64, Rack<Conn>> = Map.new()
+        m.insert(1, back)
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+// In the field of a struct that sits in a vector.
+func field_of_element() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut ps: Vec<Pool> = Vec.new()
+    ps.push(Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    ps[0].racks.push(r)
+    if ps.len() > 0 {
+        ps[0].racks.remove_unordered(0)
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+// Pushed into a field, then the struct moved into a vector.
+func struct_moved_into_vector() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut outer: Vec<Pool> = Vec.new()
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    outer.push(p)
+    if outer.len() > 0 {
+        outer[0].racks.remove_unordered(0)
+    }
+    // ERROR: `a` may point into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+// The field, or the whole struct, written over.
+func field_replaced() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p.racks = Vec.new()
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+func struct_replaced() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd} {p.n}")
+}
+
+// Using the struct some other way after the replace doesn't hide it:
+// reading another field, lending it to a function, pushing to a sibling
+// field first, or the vector sitting one struct deeper.
+func field_replaced_then_read() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p.racks = Vec.new()
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd}")
+    println("{p.n}")
+}
+
+func show(p: Pool) {
+    println("{p.n}")
+}
+
+func field_replaced_then_lent() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p.racks = Vec.new()
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd}")
+    show(p)
+}
+
+func sibling_pushed() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p.spare.push(Rack.new())
+    p.racks = Vec.new()
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd}")
+}
+
+func nested_replaced() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut o = Outer(k: 0, inner: Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    o.inner.racks.push(r)
+    o = Outer(k: 0, inner: Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd} {o.k}")
+}
+
+// Taken back out before the struct is replaced; kept in a map that
+// outlives the block; taken from another element; moved on after the
+// other rack, which `remove(0)` took; popped out and kept while the
+// other one is moved on and dropped.
+func taken_back_first() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    let back = p.racks.pop()!
+    p = Pool(n: 0, racks: Vec.new(), spare: Vec.new())
+    println("{a.fd} {p.n}")
+    discard back
+
+    mut r2: Rack<Conn> = Rack.new()
+    let b = r2.insert(Conn(fd: 2))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r2)
+    mut m: Map<i64, Rack<Conn>> = Map.new()
+    if v.len() > 0 {
+        m.insert(1, v.pop()!)
+    }
+    println("{b.fd} {m.len()}")
+
+    mut r3: Rack<Conn> = Rack.new()
+    let c = r3.insert(Conn(fd: 3))
+    mut inner: Vec<Rack<Conn>> = Vec.new()
+    inner.push(r3)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    outer.push(inner)
+    outer.push(Vec.new())
+    outer[1].push(Rack.new())
+    if outer.len() > 1 {
+        outer[1].pop()
+    }
+    println("{c.fd} {outer.len()}")
+
+    mut r4: Rack<Conn> = Rack.new()
+    let d = r4.insert(Conn(fd: 4))
+    mut u: Vec<Rack<Conn>> = Vec.new()
+    u.push(Rack.new())
+    u.push(r4)
+    if u.len() > 0 {
+        let first = u.remove(0)
+        mut w: Vec<Rack<Conn>> = Vec.new()
+        w.push(first)
+    }
+    println("{d.fd} {u.len()}")
+
+    mut r5: Rack<Conn> = Rack.new()
+    let e = r5.insert(Conn(fd: 5))
+    mut u2: Vec<Rack<Conn>> = Vec.new()
+    u2.push(Rack.new())
+    u2.push(r5)
+    let mine = u2.pop()!
+    mut w2: Vec<Rack<Conn>> = Vec.new()
+    w2.push(u2.pop()!)
+    discard w2
+    println("{e.fd} {mine.len()}")
+}
+
 func main() {
+    moved_on_then_popped()
+    moved_on_into_field()
+    moved_on_then_replaced()
+    moved_into_dropped_map()
+    field_of_element()
+    struct_moved_into_vector()
+    field_replaced()
+    struct_replaced()
+    taken_back_first()
+    in_field()
+    try_pushed_in_field()
+    field_grown_by_method()
+    inside_element()
+    moved_into_dropped()
+    field_left_alone()
     pushed()
     inserted()
     nested()

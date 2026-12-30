@@ -137,13 +137,13 @@ func via_let_returned(src: Bag) -> Vec<i64> {
     return tmp
 }
 
-func into_closure(src: Bag) -> func() -> u64 {
+func into_closure(src: Bag) -> func() -> usize {
     let tmp = src.items
     // ERROR: a closure that outlives its frame carries `tmp` (CM2) [E0909]
     return || tmp.len()
 }
 
-func local_into_closure() -> func() -> u64 {
+func local_into_closure() -> func() -> usize {
     let a = Bag(items: [1], count: 1)
     let tmp = a.items
     // ERROR: the closure would carry `a.items` twice, once in `tmp` and once in `a` [E0959]
@@ -151,7 +151,7 @@ func local_into_closure() -> func() -> u64 {
 }
 
 // Legal: the closure carries a copy of its own.
-func cloned_into_closure(src: Bag) -> func() -> u64 {
+func cloned_into_closure(src: Bag) -> func() -> usize {
     let tmp = src.items.clone()
     return || tmp.len()
 }
