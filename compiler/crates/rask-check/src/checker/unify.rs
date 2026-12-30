@@ -1096,7 +1096,13 @@ impl TypeChecker {
             }
             ContainerElem::NotIterable => Err(TypeError::NotIterable {
                 found: self.nameable(&resolved),
-                channel_end: self.channel_element_type(&resolved).is_some(),
+                shape: if resolved.heap_payload().is_some() {
+                    super::errors::NotIterableShape::Heap
+                } else if self.channel_element_type(&resolved).is_some() {
+                    super::errors::NotIterableShape::ChannelEnd
+                } else {
+                    super::errors::NotIterableShape::Value
+                },
                 span,
             }),
         }
