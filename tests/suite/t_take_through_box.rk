@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `take` parameter of a method called through an `any I` box consumes the
+// argument: the method owns it and the caller doesn't free it again.
+
+import sync.Atomic
+
+const CLOSES: Atomic<i64> = Atomic<i64>.new(0)
+
+@resource
+struct Res {
+    n: i64
+}
+
+extend Res {
+    func close(take self) -> i64 {
+        CLOSES.fetch_add(1)
+        return self.n
+    }
+}
+
+interface Eater {
+    func eat(self, take r: Res) -> i64
+}
+
+struct Pig {
+    k: i64
+}
+
+Pig implements Eater {
+    public func eat(self, take r: Res) -> i64 {
+        return r.close() + self.k
+    }
+}
+
+interface Keep {
+    func keep(mutate self, take s: Vec<i64>) -> void
+    func size(self) -> i64
+    func total(self) -> i64
+}
+
+struct Bag {
+    items: Vec<Vec<i64>>
+}
+
+Bag implements Keep {
+    public func keep(mutate self, take s: Vec<i64>) -> void {
+        self.items.push(s)
+    }
+    public func size(self) -> i64 {
+        return self.items.len().to<i64>()!
+    }
+    public func total(self) -> i64 {
+        mut t = 0
+        for v in self.items {
+            for x in v {
+                t += x
+            }
+        }
+        return t
+    }
+}
+
+test "a resource taken through a box is closed once, by the method" {
+    let e = Pig(k: 1) as any Eater
+    let r = Res(n: 41)
+    assert e.eat(r) == 42
+    assert CLOSES.load() == 1
+}
+
+test "a Vec taken through a box is kept, not freed by the caller" {
+    mut b = Bag(items: Vec.new()) as any Keep
+    for i in 0..3 {
+        let s: Vec<i64> = [i, i + 1]
+        b.keep(s)
+    }
+    assert b.size() == 3
+    assert b.total() == 9
+}
