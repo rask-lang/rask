@@ -1298,10 +1298,15 @@ impl<'a> Frame<'a> {
             MirStmtKind::Call { func, args, .. } if func.func_id().is_some_and(|id| bodies.contains(&id)) => {
                 self.read_through(reads, func.func_id().expect("checked above"), args, 0, &[])
             }
-            MirStmtKind::ClosureCall { closure, args, .. } => match self.closure_fn.get(closure) {
-                Some((f, caps)) if bodies.contains(f) => self.read_through(reads, *f, args, 1, caps),
-                _ => locals(args),
-            },
+            // Calling a function value reads it, even one this frame knows:
+            // a task may replace `c` and free the closure being called.
+            MirStmtKind::ClosureCall { closure, args, .. } => {
+                let through = match self.closure_fn.get(closure) {
+                    Some((f, caps)) if bodies.contains(f) => self.read_through(reads, *f, args, 1, caps),
+                    _ => locals(args),
+                };
+                through.into_iter().chain([whole(*closure)]).collect()
+            }
             MirStmtKind::Store { value, .. } => locals(std::slice::from_ref(value)),
             MirStmtKind::Assign { dst, .. } if self.places.contains_key(dst) => Vec::new(),
             // Asking whether `h.o` is present reads its tag, not the
