@@ -38,10 +38,64 @@ test "a generic newtype finds an equal key" {
     assert !m.contains(Box(["a"]))
 }
 
+// Long enough that the strings live on the heap: short ones sit inline, and
+// comparing raw bytes would find them by luck.
+func long(s: string) -> string {
+    return "{s}, a name long enough to need its own allocation"
+}
+
 test "a newtype over a struct finds an equal key" {
     mut m: Map<Person, i64> = Map.new()
-    m.insert(Person(Name(first: "Ada", last: "Lovelace")), 5)
-    assert m[Person(Name(first: "Ada", last: "Lovelace"))] == 5
+    m.insert(Person(Name(first: long("Ada"), last: long("Lovelace"))), 5)
+    assert m[Person(Name(first: long("Ada"), last: long("Lovelace")))] == 5
+}
+
+type Pair = (string, Vec<i64>) implements Equal, Hashable
+type Maybe = Vec<i64>? implements Equal, Hashable
+
+test "a newtype over a tuple or optional finds an equal key" {
+    mut m: Map<Pair, i64> = Map.new()
+    m.insert(Pair((long("k"), [1])), 1)
+    assert m.contains(Pair((long("k"), [1])))
+    assert !m.contains(Pair((long("k"), [2])))
+    let one: Vec<i64>? = [1, 2]
+    let other: Vec<i64>? = [1, 2]
+    mut o: Set<Maybe> = Set.new()
+    o.insert(Maybe(one))
+    o.insert(Maybe(other))
+    o.insert(Maybe(none))
+    assert o.len() == 2
+}
+
+// The map asks the newtype's own `eq` and `hash` when it writes them, the
+// same ones `==` uses.
+type Total = Vec<i64>
+
+Total implements Equal {
+    func eq(self, other: Total) -> bool {
+        return sum(self.value) == sum(other.value)
+    }
+}
+
+Total implements Hashable {
+    func hash(self) -> u64 {
+        return sum(self.value).hash()
+    }
+}
+
+func sum(v: Vec<i64>) -> i64 {
+    mut n = 0
+    for x in v {
+        n += x
+    }
+    return n
+}
+
+test "a newtype's own eq and hash key the map" {
+    assert Total([1, 2]) == Total([3])
+    mut m: Map<Total, i64> = Map.new()
+    m.insert(Total([1, 2]), 1)
+    assert m.contains(Total([3]))
 }
 
 test "a set of newtypes keeps one of each" {

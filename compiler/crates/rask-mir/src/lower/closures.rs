@@ -267,7 +267,7 @@ impl<'a> MirLowerer<'a> {
     /// Monomorphization chose the functions and queued them (#1391); this only
     /// adapts them to the runtime's callback shape. The runtime hands a key's
     /// *address* and its size, and wants `int` back from `eq`. A struct, enum,
-    /// tuple or wrapper is passed by address anyway, so its address is the
+    /// tuple, string or wrapper is passed by address anyway, so its address is the
     /// argument; a `Vec` key is a handle, loaded out of the slot.
     pub(super) fn map_key_fn_addrs(
         &mut self,
@@ -300,20 +300,25 @@ impl<'a> MirLowerer<'a> {
         );
         self.closure_counter += 1;
         // Everything codegen passes by address: the slot holds the value, so
-        // the slot's address is the argument.
-        let by_address = matches!(
-            key_ty,
-            MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Option(_) | MirType::Result { .. }
-        );
+        // the slot's address is the argument. A private list here left out
+        // `string`, so a newtype over one with its own `eq` read the string's
+        // inline bytes as a pointer.
+        let by_address = key_ty.passed_by_address();
         let ret_ty = if is_eq { MirType::I32 } else { MirType::U64 };
         let id = self.ctx.fresh_func();
         let mut wb = BlockBuilder::new(id, name, ret_ty.clone());
+        // Every parameter before any temporary: a temporary allocated between
+        // two parameters took the second one's local number.
+        let param_ty = if by_address { key_ty.clone() } else { MirType::Ptr };
+        let params: Vec<_> = (0..(if is_eq { 2 } else { 1 }))
+            .map(|i| wb.add_param(format!("__k{i}"), param_ty.clone(), rask_ast::ty::ParamMode::Borrow))
+            .collect();
+        wb.add_param("__size".to_string(), MirType::I64, rask_ast::ty::ParamMode::Borrow);
         let mut args = Vec::new();
-        for i in 0..(if is_eq { 2 } else { 1 }) {
+        for slot in params {
             if by_address {
-                args.push(MirOperand::Local(wb.add_param(format!("__k{i}"), key_ty.clone(), rask_ast::ty::ParamMode::Borrow)));
+                args.push(MirOperand::Local(slot));
             } else {
-                let slot = wb.add_param(format!("__k{i}"), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
                 let key = wb.alloc_temp(key_ty.clone());
                 wb.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: key,
@@ -322,7 +327,6 @@ impl<'a> MirLowerer<'a> {
                 args.push(MirOperand::Local(key));
             }
         }
-        wb.add_param("__size".to_string(), MirType::I64, rask_ast::ty::ParamMode::Borrow);
         let answer = wb.alloc_temp(if is_eq { MirType::Bool } else { MirType::U64 });
         wb.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(answer),
