@@ -244,6 +244,9 @@ fn writes_into(func: &MirFunction, stmt: &MirStmt, locals: &BTreeSet<LocalId>, m
             args.iter().zip(arg_modes).any(|(a, m)| named(a) && *m == ParamMode::Mutate)
         }
         MirStmtKind::InterfaceCall { interface_object, args, .. } => locals.contains(interface_object) || args.iter().any(named),
+        // A closure holding the variable's address can write it whenever it
+        // runs, here or in whatever it's handed to.
+        MirStmtKind::ClosureCreate { captures, .. } => captures.iter().any(|c| c.by_ref && locals.contains(&c.local_id)),
         _ => false,
     }
 }

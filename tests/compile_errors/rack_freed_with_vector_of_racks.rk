@@ -50,6 +50,13 @@ func swapped_by_call(take p: Pool) -> Pool {
     return p
 }
 
+// The swap runs inside a closure that holds `p`'s address.
+func swapped_in_closure(take p: Pool) -> Pool {
+    let f = || { swap_fields(mutate p) }
+    f()
+    return p
+}
+
 func make_outer(take w: Vec<Rack<Conn>>) -> Outer {
     return Outer(n: 0, p: Pool(n: 0, racks: w, spare: Vec.new()))
 }
@@ -254,4 +261,14 @@ func swapped_by_call_then_spare_written_over() -> i64 {
 
 func main() {
     println("{popped_from_outer()}")
+}
+
+func swapped_in_closure_then_spare_written_over() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = swapped_in_closure(make(w))
+    p.spare = Vec.new()
+    return a.fd                     // ERROR: rack that was freed [E0328]
 }
