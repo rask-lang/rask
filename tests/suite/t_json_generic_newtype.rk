@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A generic newtype through json, and one held by value in a generic struct.
+//
+// The checker read the newtype's underlying type without its arguments, so
+// `json.decode<Ids<i64>>` said `Ids` couldn't be decoded (E0388). Native
+// had no layout for a generic newtype at all: a `Wr<string>` field got a
+// one-word slot for a 32-byte value (#3120).
+
+import json
+
+type Ids<T> = Vec<T>
+
+struct Pt2<T> {
+    v: T
+    kids: RT<T>
+}
+
+type RT<T> = Vec<Pt2<T>>
+
+struct Hold<T> {
+    kids: RT<T>
+}
+
+struct Pt<T> {
+    a: T
+    b: T
+}
+
+type Wr<T> = Pt<T>
+
+struct Boxed<T> {
+    w: Wr<T>
+    after: i64
+}
+
+test "a generic newtype over Vec" {
+    let i = try json.decode<Ids<i64>>("[1,2]")
+    assert i.value.len() == 2
+    assert json.encode(i) == "[1,2]"
+}
+
+test "a generic newtype that holds a struct holding it" {
+    let src = "[\{\"v\":\"a\",\"kids\":[\{\"v\":\"b\",\"kids\":[]\}]\}]"
+    let a = try json.decode<RT<string>>(src)
+    assert a.value[0].kids.value[0].v == "b"
+    assert json.encode(a) == src
+}
+
+test "a generic newtype as a field" {
+    let h = try json.decode<Hold<string>>("\{\"kids\":[\{\"v\":\"a\",\"kids\":[]\}]\}")
+    assert h.kids.value[0].v == "a"
+}
+
+test "a generic newtype held by value keeps its size" {
+    let b = Boxed(w: Wr(Pt(a: "xx", b: "yy")), after: 7)
+    assert b.w.value.a == "xx"
+    assert b.w.value.b == "yy"
+    assert b.after == 7
+    let v: Vec<Wr<string>> = [Wr(Pt(a: "p", b: "q"))]
+    assert v[0].value.b == "q"
+}

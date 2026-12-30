@@ -269,6 +269,9 @@ pub enum LinkReader {
     /// field or vector element it was stored in, or what a call the link
     /// went into handed back.
     Holder { name: String },
+    /// A call handed the link together with a closure that may delete its
+    /// node: the callee may run the closure, then read the link.
+    Callee { name: String },
 }
 
 /// Why a delete that named one link revoked another, when it can be said.
@@ -972,7 +975,7 @@ impl Frame<'_> {
 
     /// `l` is a variable the program wrote.
     fn named(&self, l: LocalId) -> bool {
-        self.func.locals.iter().any(|x| x.id == l && x.name.is_some())
+        self.func.locals.get(l).is_some_and(|x| x.name.is_some())
     }
 
     /// `op` holds a part a pattern read out of a value this frame only
@@ -1146,7 +1149,7 @@ impl Frame<'_> {
     /// A temporary that is built, handed to closure calls and dropped, never
     /// kept: what it holds is passed on, not given away.
     fn only_passed_on(&self, t: LocalId) -> bool {
-        if self.func.locals.iter().any(|x| x.id == t && x.name.is_some()) {
+        if self.func.locals.get(t).is_some_and(|x| x.name.is_some()) {
             return false;
         }
         self.func.blocks.iter().all(|b| {
@@ -1249,7 +1252,7 @@ impl Frame<'_> {
                 }
                 continue;
             }
-            let heap = self.func.locals.iter().any(|x| x.id == l && matches!(x.ty, MirType::Heap(_)));
+            let heap = self.func.locals.get(l).is_some_and(|x| matches!(x.ty, MirType::Heap(_)));
             let on_try = on_try.then(|| self.acquired_at(l)).flatten();
             let opaque = self.func.linear_locals.get(&l).and_then(|o| o.opaque.clone());
             let borrows = borrowing.contains(&l);
@@ -1324,8 +1327,8 @@ impl Frame<'_> {
     /// fields are some variant's payload.
     fn is_variant_value(&self, op: &MirOperand) -> bool {
         let Some(l) = uses::operand_local(op) else { return false };
-        self.func.locals.iter().chain(&self.func.params).any(|x| {
-            x.id == l && matches!(x.ty, MirType::Option(_) | MirType::Result { .. } | MirType::Enum(_))
+        self.func.local(l).is_some_and(|x| {
+            matches!(x.ty, MirType::Option(_) | MirType::Result { .. } | MirType::Enum(_))
         })
     }
 
@@ -1389,7 +1392,7 @@ impl Frame<'_> {
     fn keeps(&self, l: LocalId) -> bool {
         self.joins.contains(&l)
             || self.func.taking_temps.contains(&l)
-            || self.func.locals.iter().any(|x| x.id == l && x.name.is_some())
+            || self.func.locals.get(l).is_some_and(|x| x.name.is_some())
     }
 
     /// Whether the call takes the value of argument `i`, `arg`. A call
@@ -2359,7 +2362,7 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
     let mut root = HashMap::new();
     let mut addresses = std::collections::HashSet::new();
     let named = |l: LocalId| {
-        func.locals.iter().any(|x| x.id == l && x.name.is_some()) || joins.contains(&l) || func.taking_temps.contains(&l)
+        func.locals.get(l).is_some_and(|x| x.name.is_some()) || joins.contains(&l) || func.taking_temps.contains(&l)
     };
     loop {
         let mut grew = false;
@@ -2453,7 +2456,7 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
     }
     // `let es = match v { T(es) => es, … }; return es`: once the value has
     // a name, the `let` is where it changes hands, not the return.
-    let has_name = |l: &LocalId| func.locals.iter().any(|x| x.id == *l && x.name.is_some());
+    let has_name = |l: &LocalId| func.locals.get(*l).is_some_and(|x| x.name.is_some());
     // An inlined closure's result local is where its `return` goes.
     frame.returned.extend(func.inlined_params.iter().map(|q| q.result));
     for b in &func.blocks {
@@ -2575,7 +2578,7 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
                 MirStmtKind::Assign { rvalue: MirRValue::Field { base: MirOperand::Local(b), .. }, .. }
                     if {
                         let r = frame.root.get(b).copied().unwrap_or(*b);
-                        func.locals.iter().any(|x| x.id == r && matches!(x.ty, MirType::Heap(_)))
+                        func.locals.get(r).is_some_and(|x| matches!(x.ty, MirType::Heap(_)))
                     } =>
                 {
                     continue;
@@ -3252,7 +3255,7 @@ fn commit_windows(frame: &Frame, index: &HashMap<BlockId, usize>, entry: &[Optio
                 .keys()
                 .copied()
                 .filter(|l| owes(state.get(l).copied()) != Owes::No && !covered.contains(l))
-                .filter(|l| func.locals.iter().chain(&func.params).any(|x| x.id == *l && x.name.is_some()))
+                .filter(|l| func.local(*l).is_some_and(|x| x.name.is_some()))
                 .collect(),
         )
     };

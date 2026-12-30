@@ -725,8 +725,15 @@ impl<'a> MirLowerer<'a> {
                 _ => None,
             },
         ).unwrap_or_else(|| crate::fallback::unknown_type("lower/errors:fallback_payload"));
+        // The handler decides the shape: `catch _ => none` keeps an option,
+        // `catch e => fallback(…)` a result with the fallback's error type
+        // (#3080). The checker typed the node as the handler's shape, so take
+        // that; an option is the guess only when it left the node open.
         let ok_ty = if keeps_shape {
-            MirType::Option(Box::new(payload_ty.clone()))
+            match self.ctx.lookup_node_type(node) {
+                Some(t @ (MirType::Option(_) | MirType::Result { .. })) => t,
+                _ => MirType::Option(Box::new(payload_ty.clone())),
+            }
         } else {
             payload_ty.clone()
         };

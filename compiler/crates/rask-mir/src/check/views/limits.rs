@@ -147,7 +147,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
     let ty_of = |l: LocalId| func.local(l).map(|x| &x.ty);
     // A closure, or a struct, enum, tuple or optional with one inside.
     let holds_fn = |l: LocalId| ty_of(l).is_some_and(|t| program.edges.holds_fn(t));
-    let named = |l: LocalId| func.locals.iter().chain(&func.params).any(|x| x.id == l && x.name.is_some());
+    let named = |l: LocalId| func.local(l).is_some_and(|x| x.name.is_some());
     // The variable a local reads or points into, when it has a name.
     let root = |l: LocalId| {
         let r = frame.region(l).map(|r| r.root).unwrap_or_else(|| frame.place(l).root);

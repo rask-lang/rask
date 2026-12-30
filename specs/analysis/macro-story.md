@@ -19,7 +19,7 @@ Rask still leave unscratched?
 | `vec![1, 2, 3]` | Literal sugar | `Vec.from([1, 2, 3])` | ✅ decided, accepted loss |
 | `cfg!` / `#[cfg]` | Conditional compilation | `comptime if cfg.os == ...` (CT59) | ✅ covered |
 | `#[derive(Serialize)]` | Struct-walking codegen | `comptime for` + `reflect.fields<T>()` + `value.(name)` | ✅ covered |
-| `regex!` / sqlx queries | Validate a literal at compile time | `const RE = comptime Regex.parse("...")` — comptime panic is a compile error (CT46) | ✅ covered, pattern undocumented |
+| `regex!` / sqlx queries | Validate a literal at compile time | `const HOME = comptime url.parse("...")!` — an error at comptime is a compile error (CT47) | ✅ covered |
 | `assert_eq!`, `dbg!` | Print the *expression*, not just its value | none | ❌ gap 1 |
 | `#[track_caller]` | Report the caller's file:line | none | ❌ gap 1 |
 | custom `#[derive]` with `#[serde(...)]`-style knobs | User-defined metadata on types/fields | Compiler-known annotations only (`@rename`, `@default`, ...) | ❌ gap 2 |
@@ -330,12 +330,14 @@ documenting as a pattern:
 
 <!-- test: skip -->
 ```rask
-const RE = comptime Regex.parse("[a-z]+@[a-z]+")   // bad pattern = compile error, with position
-const Q  = comptime sql.check(@embed_file("schema.sql"), "SELECT id FROM users WHERE ...")
+const RE = comptime Regex.parse("[a-z]+@[a-z]+")!  // bad pattern = compile error quoting why
+const Q  = comptime sql.check(@embed_file("schema.sql"), "SELECT id FROM users WHERE ...")!
 ```
 
-Parse/validate in an ordinary function, call it under `comptime`, embed the result. A panic
-becomes a compile error pointing at the literal (CT46). The only candidate addition is a
+Parse/validate in an ordinary function, call it under `comptime` with `!`, embed the result.
+An error or a panic becomes a compile error at the call, quoting the message (CT46, CT47);
+`comptime url.parse("...")!` works today. There is no per-type validation hook: the
+`comptime` at the call site is what says the check happens while compiling. The only candidate addition is a
 lint, not a feature: "argument is a literal and the callee is comptime-evaluable — consider
 `comptime`" (Information Without Enforcement).
 

@@ -552,7 +552,10 @@ fn stop_text(stop: &Stop) -> String {
 /// A run that didn't finish. The value doesn't exist, and nothing stands in
 /// for it.
 fn eval_error(stop: &Stop, span: Span) -> Diagnostic {
-    if let Stop::Panic { message, trace } = stop {
+    if let Stop::Panic { message, trace, forced } = stop {
+        if let Some(what) = forced {
+            return forced_error(what, trace, span);
+        }
         if let Some(rest) = message.strip_prefix(rask_mir::TODO_PANIC) {
             return reached_todo(rest.strip_prefix(": "), trace, span);
         }
@@ -575,6 +578,39 @@ fn eval_error(stop: &Stop, span: Span) -> Diagnostic {
         .with_why(why)
 }
 
+/// `!` met an error, or `none`, while computing a value: a parser handed a
+/// bad literal, say. The build stops on the error's own message, the way run
+/// time would have panicked with it (ctrl.comptime/CT47). The `!` may sit in
+/// a function the block calls, so it gets its own label, with the calls that
+/// led there.
+fn forced_error(what: &rask_miri::Forced, trace: &[rask_miri::Frame], span: Span) -> Diagnostic {
+    let (title, label, why) = match what {
+        rask_miri::Forced::Error(Some(m)) => (
+            format!("the value computed here is an error: {m}"),
+            "`!` found an error here",
+            "under `comptime`, `!` on an error stops the build with the error's message; \
+             the program would have panicked with it at run time (ctrl.comptime/CT47)",
+        ),
+        rask_miri::Forced::Error(None) => (
+            "the value computed here is an error".to_string(),
+            "`!` found an error here",
+            "under `comptime`, `!` on an error stops the build; \
+             the program would have panicked at run time (ctrl.comptime/CT47)",
+        ),
+        rask_miri::Forced::Absent => (
+            "the value computed here is `none`".to_string(),
+            "`!` found `none` here",
+            "under `comptime`, `!` on `none` stops the build; \
+             the program would have panicked at run time (ctrl.comptime/CT47)",
+        ),
+    };
+    let mut d = Diagnostic::error(title).with_code("E0383").with_primary(span, "computed here");
+    if let Some(at) = trace.first().and_then(|f| f.at) {
+        d = d.with_secondary(at, label);
+    }
+    with_calls(d, trace, span).with_why(why)
+}
+
 /// A `todo()` met while computing a value: name the function that holds it,
 /// point at the `todo()`, and at each call that led there. The block asking
 /// for the value is the primary label, since that is what failed to compute;
@@ -584,14 +620,7 @@ fn reached_todo(message: Option<&str>, trace: &[rask_miri::Frame], span: Span) -
         Some(m) => format!("todo(\"{m}\")"),
         None => "todo()".to_string(),
     };
-    let name = |f: &rask_miri::Frame| f.function.clone();
-    // The run's own entry is the `comptime` block; anything else is a
-    // function the program wrote.
-    let written = |f: &rask_miri::Frame| {
-        let n = name(f);
-        !n.starts_with("__rask_ct_") && !n.starts_with("__rask_const_init__")
-    };
-    let holder = trace.first().filter(|f| written(f)).map(name);
+    let holder = trace.first().filter(|f| written(f)).map(|f| f.function.clone());
     let mut d = Diagnostic::error(format!(
         "can't compute this at compile time: {} reached `{todo}`",
         holder.as_ref().map_or("the `comptime` block".to_string(), |f| format!("`{f}`")),
@@ -601,18 +630,30 @@ fn reached_todo(message: Option<&str>, trace: &[rask_miri::Frame], span: Span) -
     if let Some(at) = trace.first().filter(|f| written(f)).and_then(|f| f.at) {
         d = d.with_secondary(at, "`todo()` reached here");
     }
-    // Innermost call first. A few say how it got there; a deep recursion
-    // needs no more. A call inside the block is the block's own.
-    let inside = |s: Span| s.file_id == span.file_id && span.start <= s.start && s.end <= span.end;
-    let calls = trace.windows(2).filter_map(|w| Some((name(&w[0]), w[1].at?))).filter(|(_, at)| !inside(*at));
-    for (callee, at) in calls.take(4) {
-        d = d.with_secondary(at, format!("`{callee}` is called here"));
-    }
-    d.with_why("a `comptime` value is computed while compiling, so the code it reaches has to be written")
+    with_calls(d, trace, span)
+        .with_why("a `comptime` value is computed while compiling, so the code it reaches has to be written")
         .with_fix(match holder {
             Some(f) => format!("write `{f}`, or compute this value at run time instead of in `comptime`"),
             None => "write the value, or compute it at run time instead of in `comptime`".to_string(),
         })
+}
+
+/// Whether a frame is a function the program wrote. The run's own entry is
+/// the `comptime` block.
+fn written(f: &rask_miri::Frame) -> bool {
+    !f.function.starts_with("__rask_ct_") && !f.function.starts_with("__rask_const_init__")
+}
+
+/// Labels the calls that led from the `comptime` block (`span`) down to
+/// where the run stopped, innermost first. A few say how it got there; a deep
+/// recursion needs no more. A call inside the block is the block's own.
+fn with_calls(mut d: Diagnostic, trace: &[rask_miri::Frame], span: Span) -> Diagnostic {
+    let inside = |s: Span| s.file_id == span.file_id && span.start <= s.start && s.end <= span.end;
+    let calls = trace.windows(2).filter_map(|w| Some((w[0].function.clone(), w[1].at?))).filter(|(_, at)| !inside(*at));
+    for (callee, at) in calls.take(4) {
+        d = d.with_secondary(at, format!("`{callee}` is called here"));
+    }
+    d
 }
 
 /// Compile-time code that couldn't be made into something to run.
@@ -688,7 +729,7 @@ fn cant_build(why: &str, span: Span) -> Diagnostic {
 /// call in the test's body it came out of; anything else means it can't run
 /// while compiling.
 fn test_failed(name: &str, body_fn: &str, stop: &Stop, test_span: Span) -> Diagnostic {
-    if let Stop::Panic { message, trace } = stop {
+    if let Stop::Panic { message, trace, .. } = stop {
         let span = trace.iter().find(|f| f.function == body_fn).and_then(|f| f.at).unwrap_or(test_span);
         return Diagnostic::error(format!("comptime test \"{name}\" failed"))
             .with_code("E0848")

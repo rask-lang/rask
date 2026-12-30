@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `try` at a constant has no caller to leave to, even when the value is
+// computed under `comptime`; `!` is the spelling that turns the error into a
+// compile error (ctrl.comptime/CT47, #309). The help says so.
+import url
+
+// ERROR: `try` has nowhere to send the error [E0317]
+const HOME = try comptime url.parse("https://example.com/")
+
+func main() {
+    println(HOME.host)
+}
