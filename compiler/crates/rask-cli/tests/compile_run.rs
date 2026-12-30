@@ -12370,3 +12370,28 @@ fn whole_vector_ops_reach_codegen_whole() {
     assert!(mir.contains("lanes<I32 x 4>(Binary(BitAnd)"), "{mir}");
     assert!(!mir.contains("Binary(Add)"), "a checked `+` became a LaneOp:\n{mir}");
 }
+
+/// mem.racks/RK16: a `for n in rack` whose body can't delete walks the
+/// rack's links without registering the snapshot with the rack. Registering
+/// writes to the rack, so two tasks reading one rack corrupted it, and a
+/// read-only loop cost seven times as much (#2871). The race doesn't show up
+/// reliably in a test; the MIR does.
+#[test]
+fn a_read_only_rack_loop_registers_nothing() {
+    let out = Command::new(rask_binary())
+        .arg("mir")
+        .arg(fixture("read_only_rack_loop_mir.rk"))
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask mir");
+    let mir = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{mir}{}", String::from_utf8_lossy(&out.stderr));
+    let body = |name: &str| {
+        let start = mir.find(&format!(" {name}(")).unwrap_or_else(|| panic!("no `{name}` in:\n{mir}"));
+        let rest = &mir[start..];
+        rest[..rest[1..].find("\nfunc ").map_or(rest.len(), |i| i + 1)].to_string()
+    };
+    assert!(!body("walk").contains("rask_link_register_vec"), "{}", body("walk"));
+    // `prune`'s loop may be inlined into `main`; it registers wherever it is.
+    assert!(mir.contains("rask_link_register_vec"), "the deleting loop registered nothing:\n{mir}");
+}

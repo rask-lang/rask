@@ -176,6 +176,11 @@ impl<'a> MirLowerer<'a> {
         mutable
     }
 
+    /// Whether the checker typed `expr` as a rack.
+    pub(super) fn is_rack(&self, expr: &Expr) -> bool {
+        self.ctx.lookup_raw_type(expr.id).is_some_and(|t| self.ctx.lang_of(&t) == Some(rask_types::LangItem::Rack))
+    }
+
     /// Whether an expression can be iterated directly — a Vec or an array.
     ///
     /// Deliberately narrow: `setup_iter_chain_loop` indexes the source with
@@ -977,6 +982,22 @@ impl<'a> MirLowerer<'a> {
         terminal_fns: &[&Expr],
     ) -> Result<IterLoopSetup, LoweringError> {
         let (source_op, source_ty) = self.lower_expr(chain.source)?;
+        // A rack is walked over a snapshot of its links, the vector
+        // `rack.nodes()` hands back.
+        let rack = self.is_rack(chain.source);
+        let (source_op, source_ty) = if rack {
+            let links = self.builder.alloc_temp(MirType::Container(crate::types::ContainerKind::Vec));
+            let mut func = FunctionRef::native("Rack_nodes".to_string());
+            func.shape = rask_stdlib::mir_metadata::declared_shape("Rack_nodes").or(func.shape);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(links),
+                func,
+                args: vec![source_op],
+            }));
+            (MirOperand::Local(links), MirType::Container(crate::types::ContainerKind::Vec))
+        } else {
+            (source_op, source_ty)
+        };
         let (array_len, array_elem_size) = match &source_ty {
             MirType::Array { elem, len } => (Some(*len), Some(rask_layout::size_of(elem.as_ref(), self.ctx.target()))),
             _ => (None, None),
@@ -1136,7 +1157,11 @@ impl<'a> MirLowerer<'a> {
             end_op = MirOperand::Local(end_local);
         }
 
-        let elem_ty = self.extract_iterator_elem_type(chain.source)
+        let rack_link = || match self.ctx.lookup_raw_type(chain.source.id).map(|t| self.ctx.type_to_mir(&t)) {
+            Some(MirType::Container(crate::types::ContainerKind::Rack(Some(node)))) => Some(MirType::Link(node)),
+            _ => None,
+        };
+        let elem_ty = if rack { rack_link() } else { self.extract_iterator_elem_type(chain.source) }
             .or_else(|| self.collection_elem_of_expr(chain.source))
             .unwrap_or_else(|| crate::fallback::unknown_type("lower/iterators:chain_elem"));
 
@@ -1159,7 +1184,7 @@ impl<'a> MirLowerer<'a> {
                 // its entry naming a freed node. A field was registered where
                 // it was stored; anything else is registered here, which for a
                 // vector already registered costs a probe per entry.
-                if !matches!(chain.source.kind, ExprKind::Field { .. }) {
+                if rack || !matches!(chain.source.kind, ExprKind::Field { .. }) {
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                         dst: None,
                         func: FunctionRef::runtime("rask_link_register_vec".to_string()),
@@ -1168,7 +1193,7 @@ impl<'a> MirLowerer<'a> {
                 }
                 // A temporary is nobody's once the loop is done, though its
                 // free may come later; its records go with the loop.
-                let temporary = !matches!(chain.source.kind, ExprKind::Field { .. } | ExprKind::Ident(_));
+                let temporary = rack || !matches!(chain.source.kind, ExprKind::Field { .. } | ExprKind::Ident(_));
                 let depth = self.ensure_stack.len();
                 let cursor = self.builder.alloc_temp(MirType::Tuple(vec![
                     MirType::I64, MirType::I64, MirType::I64, MirType::Ptr,
