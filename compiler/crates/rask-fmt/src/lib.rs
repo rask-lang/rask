@@ -15,6 +15,17 @@ pub enum FormatError {
     Parse(Vec<rask_parser::ParseError>),
 }
 
+/// An expression as the formatter writes it, on one line: what `rask fmt`
+/// would turn `1+2` into, so text kept from it (a default in `rask.api`)
+/// doesn't change when the file is reformatted.
+pub fn format_expr(source: &str, expr: &rask_ast::expr::Expr) -> String {
+    let config = FormatConfig::default();
+    let mut printer = printer::Printer::new(source, comment::CommentList::new(Vec::new()), &config);
+    printer.expr(expr);
+    let text = printer.finish();
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 /// Format Rask source code with default configuration.
 ///
 /// Falls back to the original text when the source doesn't parse. Only for
