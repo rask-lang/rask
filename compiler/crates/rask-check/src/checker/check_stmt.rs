@@ -96,20 +96,6 @@ impl TypeChecker {
             self.errors.push(TypeError::NotIterable { found: resolved, shape: crate::checker::NotIterableShape::Value, span });
             return Type::Error;
         }
-        // A type parameter has nothing to walk whatever it stands for: no
-        // bound can make it iterable (there is no iterator interface), and
-        // nothing checks the loop again per instance. Left open, `walk(Bag)`
-        // crashed lowering and `walk(Heap(v))` ran zero times (#3002).
-        if let Type::UnresolvedNamed(name) = &resolved {
-            if self.types.is_type_param_in_scope(name) {
-                self.errors.push(TypeError::NotIterable {
-                    found: resolved.clone(),
-                    shape: crate::checker::NotIterableShape::TypeParam { source: self.loop_sources.get(&node).cloned() },
-                    span,
-                });
-                return Type::Error;
-            }
-        }
         if let ContainerElem::Known(elem) = self.container_elem_type(&resolved) {
             return elem;
         }
