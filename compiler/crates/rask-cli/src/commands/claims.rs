@@ -922,12 +922,13 @@ fn link_claims(
     let bin_str = bin_path.to_string_lossy().to_string();
     let obj_path = format!("{bin_str}.o");
 
+    let profile = rask_ast::Profile { sim: true, ..rask_ast::Profile::debug() };
     let emitted = rask_compiler::emit::emit_lowered(
         input,
         entry,
         lowered,
         None,
-        &rask_ast::Profile::debug(),
+        &profile,
         &obj_path,
     );
     if !emitted.succeeded() {
@@ -941,13 +942,12 @@ fn link_claims(
         return None;
     }
     let link_opts = super::link::LinkOptions {
-        sim: true,
         libs: link.libs.clone(),
         objects: link.objects.clone(),
         search_paths: link.search_paths.clone(),
         keeps_binary: false,
     };
-    let linked = super::link::link_executable_with(&obj_path, &bin_str, &link_opts, &rask_ast::Profile::debug(), None);
+    let linked = super::link::link_executable_with(&obj_path, &bin_str, &link_opts, &profile, None);
     let _ = std::fs::remove_file(&obj_path);
     if let Err(e) = linked {
         eprintln!("{}: link claims: {}", output::error_label(), e);
