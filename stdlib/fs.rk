@@ -88,13 +88,11 @@ extend fs {
 
     /// Read the entire contents of a file as a string.
     public func read_text(path: string) -> string or IoError {
-        let f = unsafe rask_libc_fopen(path.as_ptr(), "rb\0".as_ptr()) ?? {
-            return IoError.at(path)
+        let data = try fs.read_bytes(path)
+        let text = string.from_utf8(data.freeze()) catch e => {
+            return IoError.Other("{path}: file is not valid UTF-8: {e.message()}")
         }
-        let raw = try read_to_end(f)
-        let result = unsafe string.from_raw(raw.ptr, raw.len.wrap<usize>())
-        unsafe rask_free(raw.ptr)
-        return result
+        return text
     }
 
     /// Read the entire contents of a file as bytes.

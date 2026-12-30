@@ -259,11 +259,11 @@ fn sim_fails_an_unwritten_call_no_seed_reached() {
 fn text_that_isnt_utf8_fails_and_update_leaves_it() {
     let dir = scratch();
     std::fs::write(dir.join("bad.bin"), b"ab\xff\xfecd").unwrap();
-    let src = "import fs\n\ntest \"bytes\" {\n    let s = try fs.read_text(\"bad.bin\")\n    expect_text(s)\n}\n";
+    let src = "import fs\n\ntest \"bytes\" {\n    let raw = try fs.read_bytes(\"bad.bin\")\n    let s = unsafe string.from_raw(raw.as_ptr(), raw.len())\n    expect_text(s)\n}\n";
     write(&dir, "t.rk", src);
     let run = rask(&dir, &["test", "t.rk", "--update"]);
     assert_eq!(run.code, 1, "{}", run.out);
     assert!(run.out.contains("isn't valid UTF-8"), "{}", run.out);
-    assert!(run.out.contains("left alone t.rk:6"), "{}", run.out);
+    assert!(run.out.contains("left alone t.rk:7"), "{}", run.out);
     assert_eq!(read(&dir, "t.rk"), src);
 }
