@@ -12957,3 +12957,162 @@ fn an_unvouched_delete_spares_other_racks() {
     assert_eq!(run_native("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "native");
     assert_eq!(run_interp("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "interp");
 }
+
+// A failed `check` on a thread or task the test started fails the test. The
+// failure count was per thread, so the worker counted it and the runner, which
+// reads its own count, passed the test (#2898). The last test shows the count
+// starts again at zero.
+#[test]
+fn a_check_failing_on_another_thread_fails_the_test() {
+    const SRC: &str = r#"import thread.Thread
+
+test "check fails on a thread" {
+    let h = Thread.spawn {
+        check 1 == 2
+        return 1
+    }
+    let r = try h.join()
+    check r == 1
+}
+
+test "check fails in a task" {
+    using Multitasking {
+        let h = spawn {
+            check 3 == 4
+            return 1
+        }
+        let r = try h.join()
+        check r == 1
+    }
+}
+
+test "runs clean after them" {
+    check 1 == 1
+}
+"#;
+    for interp in [false, true] {
+        let out = run_rask_test_source(SRC, interp);
+        assert!(out.contains("3 tests, 1 passed, 2 failed"), "interp={interp}:\n{out}");
+        assert!(out.contains("left: 1, right: 2"), "interp={interp}:\n{out}");
+        assert!(out.contains("left: 3, right: 4"), "interp={interp}:\n{out}");
+    }
+}
+
+// A detached thread that fails a check after its test ended doesn't fail
+// the test running then. The check failure count is shared by every thread,
+// so without telling the tests apart the bystander took the blame.
+#[test]
+fn a_detached_thread_does_not_fail_a_later_test() {
+    const SRC: &str = r#"import thread.Thread
+import time
+import time.Duration
+
+test "leaves a thread behind" {
+    let h = Thread.spawn {
+        let _ = time.sleep(Duration.millis(100))
+        check 1 == 2
+        return 1
+    }
+    h.detach()
+}
+
+test "bystander" {
+    let _ = time.sleep(Duration.millis(400))
+    check true
+}
+"#;
+    for interp in [false, true] {
+        let out = run_rask_test_source(SRC, interp);
+        assert!(out.contains("2 tests, 2 passed, 0 failed"), "interp={interp}:\n{out}");
+    }
+}
+
+// `{:debug}` of a type that holds itself goes as deep as the value. The
+// rendering was expanded inline and cut at four levels, so these two trees,
+// which differ at the bottom, printed the same text (#2897). Covers a type
+// that holds itself through a Vec, two that hold each other, one through a
+// Heap, and a generic one; a rack cycle through links still stops, and a
+// recursive value inside a rack node renders whole. A Vec of boxes renders
+// what they hold.
+#[test]
+fn debug_renders_a_recursive_value_whole() {
+    const SRC: &str = r#"import memory.Heap
+import memory.Rack
+import memory.Link
+
+enum Expr { Int(i64), Call(string, Vec<Expr>) }
+
+struct Dept { name: string, teams: Vec<Team> }
+struct Team { n: i64, depts: Vec<Dept> }
+
+enum List { Cons(i64, Heap<List>), Nil }
+
+struct Tree<T> {
+    v: T
+    kids: Vec<Tree<T>>
+}
+
+struct Node {
+    v: i64
+    next: Link<Node>?
+}
+
+struct Step {
+    e: Expr
+    next: Link<Step>?
+}
+
+func deep(n: i64) -> Expr {
+    if n == 0 {
+        return Expr.Int(99)
+    }
+    return Expr.Call("f{n}", Vec.from([deep(n - 1)]))
+}
+
+func main() {
+    println("{deep(5):debug}")
+    let d = Dept(name: "a", teams: Vec.from([Team(n: 1, depts: Vec.from([Dept(name: "b", teams: Vec.from([Team(n: 2, depts: Vec.new())]))]))]))
+    println("{d:debug}")
+    let l = List.Cons(1, Heap(List.Cons(2, Heap(List.Cons(3, Heap(List.Cons(4, Heap(List.Nil))))))))
+    println("{l:debug}")
+    let t = Tree(v: "x", kids: Vec.from([Tree(v: "y", kids: Vec.from([Tree(v: "z", kids: Vec.from([Tree(v: "w", kids: Vec.new())]))]))]))
+    println("{t:debug}")
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(v: 1, next: none))
+    let b = r.insert(Node(v: 2, next: a))
+    a.next = b
+    println("{a:debug}")
+    mut s: Rack<Step> = Rack.new()
+    let p = s.insert(Step(e: deep(2), next: none))
+    let q = s.insert(Step(e: deep(1), next: p))
+    println("{q:debug}")
+    mut hv: Vec<Heap<i64>> = Vec.new()
+    ensure hv.consume(|take h| drop(h))
+    hv.push(Heap(5))
+    hv.push(Heap(6))
+    println("{hv:debug}")
+    mut ht: Vec<Heap<Team>> = Vec.new()
+    ensure ht.consume(|take h| drop(h))
+    ht.push(Heap(Team(n: 3, depts: Vec.new())))
+    println("{ht:debug}")
+    mut ol: Vec<Link<Node>?> = Vec.new()
+    ol.push(r.insert(Node(v: 7, next: none)))
+    ol.push(none)
+    println("{ol:debug}")
+}
+"#;
+    let want = r#"Expr.Call("f5", [Expr.Call("f4", [Expr.Call("f3", [Expr.Call("f2", [Expr.Call("f1", [Expr.Int(99)])])])])])
+Dept(name: "a", teams: [Team(n: 1, depts: [Dept(name: "b", teams: [Team(n: 2, depts: [])])])])
+List.Cons(1, List.Cons(2, List.Cons(3, List.Cons(4, List.Nil))))
+Tree(v: "x", kids: [Tree(v: "y", kids: [Tree(v: "z", kids: [Tree(v: "w", kids: [])])])])
+Node(v: 1, next: Node(v: 2, next: Node(v: 1, next: …)))
+Step(e: Expr.Call("f1", [Expr.Int(99)]), next: Step(e: Expr.Call("f2", [Expr.Call("f1", [Expr.Int(99)])]), next: none))
+[5, 6]
+[Team(n: 3, depts: [])]
+[Node(v: 7, next: none), none]
+"#;
+    for interp in [false, true] {
+        let out = run_rask_run_source(SRC, interp);
+        assert!(out.contains(want), "interp={interp}:\n{out}");
+    }
+}

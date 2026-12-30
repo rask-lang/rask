@@ -2826,6 +2826,10 @@ pub(crate) struct LocalMeta {
     pub scalar_through_ptr: Option<MirType>,
 }
 
+/// A struct or enum met by a derived `{:debug}`: its layout and, when known,
+/// its checked type with names resolved.
+pub(super) type DebugKey = (MirType, Option<rask_types::Type>);
+
 pub struct MirLowerer<'a> {
     builder: BlockBuilder,
     /// Variable name → (local id, type)
@@ -2858,6 +2862,10 @@ pub struct MirLowerer<'a> {
     json_shapes_building: Vec<(MirType, crate::LocalId)>,
     json_encoding: Vec<MirType>,
     json_encoders: Vec<(MirType, crate::FuncId)>,
+    /// The function rendering each struct and enum's derived `{:debug}`
+    /// (#2897), keyed by the checker's type as well: a generic declaration's
+    /// instances share one layout and render their fields differently.
+    debug_renderers: Vec<(DebugKey, crate::FuncId)>,
     /// Whether the task block just lowered boxes its result.
     ///
     /// Written by `lower_closure_expecting` and read by `lower_spawn`, right
@@ -5678,6 +5686,7 @@ impl<'a> MirLowerer<'a> {
             json_encoding: Vec::new(),
             json_shapes_building: Vec::new(),
             json_encoders: Vec::new(),
+            debug_renderers: Vec::new(),
             spawn_result_boxed: false,
             task_sources: Vec::new(),
             c_callback: false,
@@ -5775,7 +5784,7 @@ impl<'a> MirLowerer<'a> {
                 vec![this],
                 MirType::Buffer,
             ),
-            "debug" => l.debug_render_value(&this, &self_ty, Some(ty), 0)?,
+            "debug" => l.debug_render_value(&this, &self_ty, Some(ty), &expr::no_links())?,
             "hash" if matches!(ty, Type::String) => {
                 call(&mut l, FunctionRef::borrowing("string_hash"), vec![this], MirType::U64)
             }
