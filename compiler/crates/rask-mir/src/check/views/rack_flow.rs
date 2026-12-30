@@ -37,10 +37,42 @@ pub struct RackFlow {
     pub frees: HashMap<FuncId, Vec<bool>>,
     /// The rack may come back in the return value.
     pub returns: HashMap<FuncId, Vec<bool>>,
-    /// Where in the return value it comes back: the byte ranges it was
-    /// stored at (`return Pool(racks: w)` puts `w` at the field), or `None`
-    /// when it may be anywhere in it.
-    pub returns_at: HashMap<FuncId, Vec<Option<BTreeSet<(u32, u32)>>>>,
+    /// Where in the return value it comes back.
+    pub comes_back: HashMap<FuncId, Vec<Back>>,
+}
+
+/// Where in a function's return value a rack handed to it comes back.
+/// Answers only widen, toward `Anywhere`, so a recursive function settles.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Back {
+    /// Not yet seen to come back.
+    #[default]
+    Nowhere,
+    /// Stored at these byte ranges: `return Pool(racks: w)` puts `w` at the
+    /// field.
+    At(BTreeSet<(u32, u32)>),
+    /// The return value is the argument itself, unchanged: what it holds at
+    /// each byte, the return value holds at the same byte.
+    Itself,
+    Anywhere,
+}
+
+impl Back {
+    /// Past this many ranges a recursive builder may be nesting without
+    /// end; the answer becomes `Anywhere`.
+    const MAX_RANGES: usize = 16;
+
+    fn join(&self, other: &Back) -> Back {
+        match (self, other) {
+            (Back::Nowhere, b) | (b, Back::Nowhere) => b.clone(),
+            (Back::At(a), Back::At(b)) => {
+                let all: BTreeSet<(u32, u32)> = a.union(b).copied().collect();
+                if all.len() > Self::MAX_RANGES { Back::Anywhere } else { Back::At(all) }
+            }
+            (Back::Itself, Back::Itself) => Back::Itself,
+            _ => Back::Anywhere,
+        }
+    }
 }
 
 impl RackFlow {
@@ -56,10 +88,10 @@ impl RackFlow {
         self.returns.get(&func).is_some_and(|r| r.get(i) == Some(&true))
     }
 
-    /// The byte ranges of `func`'s return value the rack handed to it as
-    /// argument `i` may come back at; `None` when it may be anywhere.
-    pub fn returned_at(&self, func: FuncId, i: usize) -> Option<&BTreeSet<(u32, u32)>> {
-        self.returns_at.get(&func).and_then(|r| r.get(i)).and_then(Option::as_ref)
+    /// Where in `func`'s return value the rack handed to it as argument `i`
+    /// comes back. `Anywhere` for a function with no body to follow.
+    pub fn comes_back(&self, func: FuncId, i: usize) -> Back {
+        self.comes_back.get(&func).and_then(|r| r.get(i)).cloned().unwrap_or(Back::Anywhere)
     }
 }
 
@@ -77,7 +109,7 @@ pub(super) fn rack_flow_of(
     for f in &bodies {
         flow.frees.insert(f.id, vec![false; f.params.len()]);
         flow.returns.insert(f.id, vec![false; f.params.len()]);
-        flow.returns_at.insert(f.id, vec![None; f.params.len()]);
+        flow.comes_back.insert(f.id, vec![Back::Nowhere; f.params.len()]);
     }
     let followed = |f: &MirFunction, i: usize| {
         rack_params.get(&f.id).is_some_and(|p| p.get(i) == Some(&true))
@@ -88,9 +120,12 @@ pub(super) fn rack_flow_of(
         for f in &bodies {
             for i in (0..f.params.len()).filter(|&i| followed(f, i)) {
                 let out = follow(f, f.params[i].id, &flow, deleting, modes);
-                // Settles with the answers above: the last pass, which
-                // changes none of them, writes the final one.
-                flow.returns_at.get_mut(&f.id).expect("every body has an entry")[i] = out.at.clone();
+                let back = &mut flow.comes_back.get_mut(&f.id).expect("every body has an entry")[i];
+                let wider = back.join(&out.back);
+                if wider != *back {
+                    *back = wider;
+                    changed = true;
+                }
                 for (table, now) in [(&mut flow.frees, out.frees), (&mut flow.returns, out.returns)] {
                     let slot = &mut table.get_mut(&f.id).expect("every body has an entry")[i];
                     if now && !*slot {
@@ -111,15 +146,29 @@ struct Out {
     frees: bool,
     returns: bool,
     /// Where in the return value the rack comes back, once `returns`.
-    at: Option<BTreeSet<(u32, u32)>>,
+    back: Back,
     /// The locals it reached by a store into them, at these byte ranges.
     stored: HashMap<LocalId, BTreeSet<(u32, u32)>>,
-    /// The locals that took it whole: a copy, a call's result, a container
-    /// it went into.
+    /// The locals that took it whole: a copy, a container it went into.
     whole: BTreeSet<LocalId>,
+    /// The parameter itself, and what a callee handed back unchanged.
+    same: BTreeSet<LocalId>,
     returned: BTreeSet<LocalId>,
     /// A `for` body's `return out` moved it out whole.
     moved_out: bool,
+}
+
+impl Out {
+    /// Where the local `v` holds the rack.
+    fn placed(&self, v: LocalId) -> Back {
+        if self.whole.contains(&v) {
+            return Back::Anywhere;
+        }
+        if self.same.contains(&v) {
+            return if self.stored.contains_key(&v) { Back::Anywhere } else { Back::Itself };
+        }
+        self.stored.get(&v).map_or(Back::Anywhere, |r| Back::At(r.clone()))
+    }
 }
 
 /// The locals that may hold the rack here, or `None` once it was given away.
@@ -129,7 +178,7 @@ fn follow(func: &MirFunction, param: LocalId, flow: &RackFlow, deleting: &HashMa
     let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let mut entry: Vec<Option<Held>> = vec![None; func.blocks.len()];
     entry[index[&func.entry_block]] = Some(Some(BTreeSet::from([param])));
-    let mut out = Out { whole: BTreeSet::from([param]), ..Out::default() };
+    let mut out = Out { same: BTreeSet::from([param]), ..Out::default() };
     let mut work = vec![func.entry_block];
     while let Some(b) = work.pop() {
         let bi = index[&b];
@@ -165,17 +214,14 @@ fn follow(func: &MirFunction, param: LocalId, flow: &RackFlow, deleting: &HashMa
             }
         }
     }
-    // A local that took it only by stores holds it at those ranges; one
-    // that took it any other way, or a `for` body's move out, anywhere.
-    let mut at = BTreeSet::new();
-    let mut placed = !out.returned.is_empty() && !out.moved_out;
+    // A local that took it only by stores holds it at those ranges; the
+    // parameter itself is the argument; one that took it any other way,
+    // or a `for` body's move out, anywhere.
+    let mut back = if out.moved_out { Back::Anywhere } else { Back::Nowhere };
     for v in &out.returned {
-        match out.stored.get(v) {
-            Some(r) if !out.whole.contains(v) => at.extend(r.iter().copied()),
-            _ => placed = false,
-        }
+        back = back.join(&out.placed(*v));
     }
-    out.at = placed.then_some(at);
+    out.back = back;
     out
 }
 
@@ -263,7 +309,13 @@ fn step(
         MirStmtKind::Store { addr, offset, value, store_size, .. } => {
             if has(h, value) {
                 if owned_here(*addr) {
-                    out.stored.entry(*addr).or_default().insert((*offset, *store_size));
+                    // A struct holding it at known bytes, stored in turn,
+                    // holds it at those bytes past `offset`.
+                    let inner = match uses::operand_local(value).map(|v| out.placed(v)) {
+                        Some(Back::At(r)) => r.iter().map(|&(o, n)| (offset.saturating_add(o), n)).collect(),
+                        _ => BTreeSet::from([(*offset, *store_size)]),
+                    };
+                    out.stored.entry(*addr).or_default().extend(inner);
                     h.insert(*addr);
                 } else {
                     *held = None;
@@ -360,11 +412,31 @@ fn step(
             }
             match f.func_id().and_then(|id| flow.frees(id, given)) {
                 Some(false) => {
-                    let back = f.func_id().is_some_and(|id| flow.returns(id, given));
-                    *held = match dst {
-                        Some(d) if back => {
-                            out.whole.insert(*d);
-                            Some(BTreeSet::from([*d]))
+                    let id = f.func_id().filter(|&id| flow.returns(id, given));
+                    *held = match (dst, id) {
+                        (Some(d), Some(id)) => {
+                            let arg = args.get(given).and_then(uses::operand_local);
+                            match (flow.comes_back(id, given), arg.map(|a| out.placed(a))) {
+                                // Not seen to come back yet: a later pass
+                                // of the fixpoint says where.
+                                (Back::Nowhere, _) => Some(BTreeSet::new()),
+                                (Back::At(r), _) => {
+                                    out.stored.entry(*d).or_default().extend(r);
+                                    Some(BTreeSet::from([*d]))
+                                }
+                                (Back::Itself, Some(Back::Itself)) => {
+                                    out.same.insert(*d);
+                                    Some(BTreeSet::from([*d]))
+                                }
+                                (Back::Itself, Some(Back::At(r))) => {
+                                    out.stored.entry(*d).or_default().extend(r);
+                                    Some(BTreeSet::from([*d]))
+                                }
+                                _ => {
+                                    out.whole.insert(*d);
+                                    Some(BTreeSet::from([*d]))
+                                }
+                            }
                         }
                         _ => None,
                     };
