@@ -1050,6 +1050,19 @@ void rask_panic_range(int64_t start, int64_t end, int64_t len) {
                    (long long)start, (long long)end, (long long)len);
 }
 
+// Two `mutate` `[T]` arguments of one call share elements (type.arrays/AR6).
+// Lowering calls this only where the bounds didn't settle it (AR8).
+void rask_views_disjoint(const void *a, int64_t a_len, const void *b, int64_t b_len, int64_t size) {
+    if (a_len <= 0 || b_len <= 0) return;
+    intptr_t as = (intptr_t)a, ae = as + (intptr_t)(a_len * size);
+    intptr_t bs = (intptr_t)b, be = bs + (intptr_t)(b_len * size);
+    if (as < be && bs < ae) {
+        intptr_t lo = as > bs ? as : bs, hi = ae < be ? ae : be;
+        rask_panic_fmt("two `mutate` arrays passed to one call overlap: they share %lld elements",
+                       (long long)((hi - lo) / size));
+    }
+}
+
 // Lend out a pointer straight into the buffer, so a callee writing through a
 // `mutate` parameter writes the real element instead of a copy. Paired with
 // rask_vec_release_elem; in between, anything that would move the buffer panics.

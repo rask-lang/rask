@@ -117,7 +117,7 @@ impl TypeChecker {
     pub(super) fn validate_for_mutate_sources(&mut self) {
         for (node, ty, span) in std::mem::take(&mut self.pending_for_mutate) {
             let resolved = self.resolve_named(&self.ctx.apply(&ty));
-            if matches!(resolved, Type::ArrayView(_)) {
+            if matches!(resolved, Type::ArrayView(_)) && !self.writable_views.contains(&node) {
                 self.errors.push(TypeError::ArrayViewWrite { how: super::errors::ArrayViewWriteKind::ForMutate, span });
                 continue;
             }

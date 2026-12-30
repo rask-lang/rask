@@ -231,7 +231,8 @@ impl<'a> MirLowerer<'a> {
 
     /// `xs[i]` on a `[T]`: the element at `i`, still the source's, after a
     /// check against the view's own length.
-    pub(super) fn lower_view_index(&mut self, object: &Expr, index: &Expr, elem: &Type) -> Result<TypedOperand, LoweringError> {
+    /// The first element's address and a bounds-checked position in `object`.
+    fn view_position(&mut self, object: &Expr, index: &Expr, elem: &Type) -> Result<(LocalId, MirOperand), LoweringError> {
         let (op, op_ty) = self.lower_expr(object)?;
         let src = Type::ArrayView(Box::new(elem.clone()));
         let (ptr, len) = self.run_parts(op, &op_ty, &src).expect("a `[T]` has parts");
@@ -242,6 +243,72 @@ impl<'a> MirLowerer<'a> {
         let limit = self.cast_u64(len.clone());
         let inside = self.binop(BinOp::Lt, below, limit, MirType::Bool);
         self.guard(inside, "rask_panic_index", vec![at.clone(), len]);
+        Ok((ptr, at))
+    }
+
+    /// `xs[i] = x` through a writable `[T]` (AR6): a store at the element's
+    /// address. `old` is the type of the value the slot gives back, if any.
+    pub(super) fn lower_view_store(
+        &mut self,
+        object: &Expr,
+        index: &Expr,
+        elem: &Type,
+        value: MirOperand,
+        old: Option<MirType>,
+    ) -> Result<(), LoweringError> {
+        let elem_ty = self.ctx.type_to_mir(elem);
+        self.refuse_view_links(&elem_ty, elem)?;
+        let (ptr, at) = self.view_position(object, index, elem)?;
+        let elem_size = rask_layout::size_of(&elem_ty, self.ctx.target());
+        if let Some(old) = old {
+            let scaled = self.binop(BinOp::Mul, at.clone(), MirOperand::Constant(MirConst::Int(elem_size as i64)), MirType::I64);
+            let addr = self.builder.alloc_temp(MirType::Ptr);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: addr,
+                rvalue: MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(ptr), right: scaled },
+            }));
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ReleaseSlot { addr, offset: 0, ty: old }));
+        }
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ArrayStore {
+            base: ptr,
+            index: at,
+            elem_size,
+            inline: elem_ty.stored_inline_in_array(),
+            value,
+        }));
+        Ok(())
+    }
+
+    /// The address of `object[index]`, for a write into part of the element.
+    pub(super) fn view_slot(&mut self, object: &Expr, index: &Expr, elem: &Type) -> Result<(LocalId, MirType), LoweringError> {
+        let elem_ty = self.ctx.type_to_mir(elem);
+        self.refuse_view_links(&elem_ty, elem)?;
+        let (ptr, at) = self.view_position(object, index, elem)?;
+        let elem_size = rask_layout::size_of(&elem_ty, self.ctx.target());
+        let scaled = self.binop(BinOp::Mul, at, MirOperand::Constant(MirConst::Int(elem_size as i64)), MirType::I64);
+        let addr = self.builder.alloc_temp(MirType::Ptr);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: addr,
+            rvalue: MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(ptr), right: scaled },
+        }));
+        Ok((addr, elem_ty))
+    }
+
+    /// A link slot in a `Vec` keeps its edge record through the vector
+    /// (`rask_link_set_in_vec`), so a later grow can move it. A view doesn't
+    /// know which vector it was cut from, so it can't write one.
+    pub(super) fn refuse_view_links(&self, elem_ty: &MirType, elem: &Type) -> Result<(), LoweringError> {
+        if elem_ty.is_link_slot() || self.ctx.struct_carries_links(elem_ty) {
+            return Err(LoweringError::InvalidConstruct(format!(
+                "writing an element that holds a link through a `[{elem}]` isn't supported yet; \
+                 write through the vector it was cut from"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(super) fn lower_view_index(&mut self, object: &Expr, index: &Expr, elem: &Type) -> Result<TypedOperand, LoweringError> {
+        let (ptr, at) = self.view_position(object, index, elem)?;
         let elem_ty = self.ctx.type_to_mir(elem);
         let elem_size = rask_layout::size_of(&elem_ty, self.ctx.target());
         let result = self.builder.alloc_temp(elem_ty.clone());
@@ -281,5 +348,122 @@ impl<'a> MirLowerer<'a> {
                 (empty, MirType::Bool)
             }
         }))
+    }
+}
+
+/// One end of a cut as AR8 compares it: an integer constant or a name.
+#[derive(PartialEq)]
+enum Bound<'e> {
+    Int(i64),
+    Name(&'e str),
+}
+
+/// `v[a..b]` as AR8 reads it: the source and both ends, `None` for an end
+/// it can't compare (`..` to the end, or an expression).
+struct Cut<'e> {
+    source: &'e Expr,
+    start: Option<Bound<'e>>,
+    end: Option<Bound<'e>>,
+}
+
+fn bound(expr: &Expr) -> Option<Bound<'_>> {
+    match &expr.kind {
+        ExprKind::Int(n, _) => i64::try_from(*n).ok().map(Bound::Int),
+        ExprKind::Ident(name) => Some(Bound::Name(name)),
+        // Desugar converts a bound that isn't a `usize` (`v[..h]` with `h: i64`).
+        ExprKind::Unwrap { expr, .. } => match &expr.kind {
+            ExprKind::Convert { expr, .. } => bound(expr),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn cut(expr: &Expr) -> Option<Cut<'_>> {
+    let ExprKind::MethodCall { object, method, args, .. } = &expr.kind else { return None };
+    let [start, end, through] = args.as_slice() else { return None };
+    if method != rask_ast::operators::SLICE_METHOD {
+        return None;
+    }
+    // `..=h` and `h..` share `h`, so an inclusive range is never known.
+    if !matches!(through.expr.kind, ExprKind::Bool(false)) {
+        return None;
+    }
+    Some(Cut { source: object, start: bound(&start.expr), end: bound(&end.expr) })
+}
+
+fn same_place(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Ident(x), ExprKind::Ident(y)) => x == y,
+        (ExprKind::Field { object: x, field: f, .. }, ExprKind::Field { object: y, field: g, .. }) => {
+            f == g && same_place(x, y)
+        }
+        _ => false,
+    }
+}
+
+/// AR8: whether two cuts are known not to overlap without running anything.
+/// Bounds that are integer constants, or an end and a start that are the
+/// same name or constant (`..h` and `h..`). An empty range overlaps nothing.
+pub(crate) fn known_disjoint(a: &Expr, b: &Expr) -> bool {
+    let (Some(a), Some(b)) = (cut(a), cut(b)) else { return false };
+    if !same_place(a.source, b.source) {
+        return false;
+    }
+    let empty = |c: &Cut| c.start.is_some() && c.start == c.end;
+    if empty(&a) || empty(&b) {
+        return true;
+    }
+    let meets = |x: &Option<Bound>, y: &Option<Bound>| x.is_some() && x == y;
+    if meets(&a.end, &b.start) || meets(&b.end, &a.start) {
+        return true;
+    }
+    let before = |x: &Option<Bound>, y: &Option<Bound>| matches!((x, y), (Some(Bound::Int(e)), Some(Bound::Int(s))) if e <= s);
+    before(&a.end, &b.start) || before(&b.end, &a.start)
+}
+
+impl<'a> MirLowerer<'a> {
+    /// AR6: two writable `[T]` arguments of one call must not share an
+    /// element, or the callee would hold two names for one slot. Settled
+    /// here when AR8 can tell from the bounds; otherwise checked on entry.
+    pub(super) fn guard_disjoint_views(&mut self, args: &[(&CallArg, MirOperand)]) {
+        let view_ty = MirType::array_view(self.ctx.target());
+        let writable: Vec<(&Expr, MirOperand, Type)> = args
+            .iter()
+            .filter(|(a, op)| {
+                a.mode == rask_ast::expr::ArgMode::Mutate
+                    && matches!(op, MirOperand::Local(l) if self.builder.local_type(*l).as_ref() == Some(&view_ty))
+            })
+            .filter_map(|(a, op)| {
+                let elem = match self.checked_type_of(&a.expr)? {
+                    Type::ArrayView(e) => *e,
+                    other => self.collection_elem_type(&other)?,
+                };
+                Some((&a.expr, op.clone(), elem))
+            })
+            .collect();
+        for (i, (a, a_op, elem)) in writable.iter().enumerate() {
+            for (b, b_op, _) in &writable[i + 1..] {
+                if known_disjoint(a, b) {
+                    continue;
+                }
+                let src = Type::ArrayView(Box::new(elem.clone()));
+                let (ap, al) = self.run_parts(a_op.clone(), &view_ty, &src).expect("a `[T]` has parts");
+                let (bp, bl) = self.run_parts(b_op.clone(), &view_ty, &src).expect("a `[T]` has parts");
+                let size = rask_layout::size_of(&self.ctx.type_to_mir(elem), self.ctx.target());
+                let at = rask_ast::Span::new(a.span.start, b.span.end);
+                self.builder.push_stmt(MirStmt::new(MirStmtKind::Call {
+                    dst: None,
+                    func: FunctionRef::runtime("rask_views_disjoint".to_string()),
+                    args: vec![
+                        MirOperand::Local(ap),
+                        MirOperand::Local(al),
+                        MirOperand::Local(bp),
+                        MirOperand::Local(bl),
+                        MirOperand::Constant(MirConst::Int(i64::from(size))),
+                    ],
+                }, at));
+            }
+        }
     }
 }

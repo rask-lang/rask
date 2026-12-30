@@ -1537,6 +1537,11 @@ impl<'a> MirLowerer<'a> {
                         }));
                     }
                     // Index assignment: a[i] = val
+                    ExprKind::Index { object, index } if self.view_elem_of(object).is_some() => {
+                        let elem = self.view_elem_of(object).expect("checked by the guard");
+                        let old = self.replaced_slot_type(target, reuses_old, &self.ctx.type_to_mir(&elem));
+                        return self.lower_view_store(object, index, &elem, val_op, old);
+                    }
                     ExprKind::Index { object, index } => {
                         // A pool index is a handle, not a position. Falling through
                         // to the vector store below used it as one, and a
@@ -2446,6 +2451,10 @@ impl<'a> MirLowerer<'a> {
                 }));
                 let at = self.offset_address(base, MirOperand::Local(scaled));
                 Ok(Some((at, *elem)))
+            }
+            ExprKind::Index { object, index } if self.view_elem_of(object).is_some() => {
+                let elem = self.view_elem_of(object).expect("checked by the guard");
+                self.view_slot(object, index, &elem).map(Some)
             }
             ExprKind::Index { object, index } => {
                 let map = if self.is_vec_expr(object) {
@@ -3611,7 +3620,7 @@ impl<'a> MirLowerer<'a> {
 
         // A `[T]` walks its own two words: no chain to fuse, no sequence.
         if let Some(elem) = self.view_elem_of(iter_expr) {
-            return self.lower_for_view(label, binding, iter_expr, &elem, body);
+            return self.lower_for_view(label, binding, iter_expr, &elem, body, mutate);
         }
 
         // Iterator chain: for x in vec.iter().filter(...).map(...) { ... }
@@ -3908,7 +3917,12 @@ impl<'a> MirLowerer<'a> {
         iter_expr: &Expr,
         elem: &rask_types::Type,
         body: &[Stmt],
+        mutate: bool,
     ) -> Result<(), LoweringError> {
+        let elem_ty = self.ctx.type_to_mir(elem);
+        if mutate {
+            self.refuse_view_links(&elem_ty, elem)?;
+        }
         let single_name = match binding {
             ForBinding::Single(name) => name.as_str(),
             ForBinding::Tuple(names) => names.first().map_or("_", |n| n.as_str()),
@@ -3950,9 +3964,20 @@ impl<'a> MirLowerer<'a> {
         }));
 
         self.builder.switch_to_block(body_block);
-        let elem_ty = self.ctx.type_to_mir(elem);
         let (pair_tys, _, binding_local, elem_slot) = self.alloc_destructure_slots(&elem_ty, binding, single_name);
-        self.read_array_element(elem_slot, ptr, idx, &elem_ty);
+        if mutate {
+            // The binding is the element where it sits, as over a fixed array.
+            let size = rask_layout::size_of(&elem_ty, self.ctx.target());
+            let at = self.builder.alloc_temp(MirType::I64);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: at,
+                rvalue: MirRValue::BinaryOp { op: BinOp::Mul, left: MirOperand::Local(idx), right: MirOperand::Constant(MirConst::Int(size as i64)) },
+            }));
+            let slot = self.offset_address(MirOperand::Local(ptr), MirOperand::Local(at));
+            self.bind_place(elem_slot, slot);
+        } else {
+            self.read_array_element(elem_slot, ptr, idx, &elem_ty);
+        }
         if let ForBinding::Tuple(names) = binding {
             self.split_destructured_element(names, &pair_tys, elem_slot, binding_local, None);
         }
@@ -3965,8 +3990,18 @@ impl<'a> MirLowerer<'a> {
             result_local: None,
             ensure_depth,
         });
-        self.note_loop_items(binding, elem_slot, view, iter_expr);
-        self.lower_held_body(None, iter_expr, false, None, None, body)?;
+        if mutate {
+            // Held like a vector walked with `for mutate`: the binding is lent
+            // from the run, so moving out of it is caught.
+            let in_place = match binding {
+                ForBinding::Single(name) => Some((elem_slot, name.clone())),
+                ForBinding::Tuple(_) => None,
+            };
+            self.lower_held_body(Some(view), iter_expr, true, in_place, None, body)?;
+        } else {
+            self.note_loop_items(binding, elem_slot, view, iter_expr);
+            self.lower_held_body(None, iter_expr, false, None, None, body)?;
+        }
         self.close_loop_body(ensure_depth, inc_block);
 
         self.builder.switch_to_block(inc_block);

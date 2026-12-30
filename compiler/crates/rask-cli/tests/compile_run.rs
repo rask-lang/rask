@@ -5762,6 +5762,7 @@ const PANIC_MESSAGES: &[(&str, &str)] = &[
     ("view_index_past_end.rk", "index out of bounds: index is 5 but length is 2"),
     ("view_cut_past_end.rk", "range out of bounds: 1..7 of length 3"),
     ("view_cut_through_past_end.rk", "index out of bounds: index is 3 but length is 3"),
+    ("view_mutate_args_overlap.rk", "two `mutate` arrays passed to one call overlap: they share 2 elements"),
     ("rack_delete_all_foreign_link.rk", "delete_all: a link doesn't name a node in this rack [mem.racks/RK25]"),
     ("map_key_missing.rk", "key not found in map"),
     ("map_key_missing_mutate.rk", "key not found in map"),

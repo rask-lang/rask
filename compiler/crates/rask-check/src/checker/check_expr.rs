@@ -1008,6 +1008,13 @@ impl TypeChecker {
             if method == "clone" && args.is_empty() {
                 self.pending_wrapper_clone.push((expr.id, object.id));
             }
+            // A cut of a writable array writes the same elements (AR6).
+            if method == rask_ast::operators::SLICE_METHOD
+                && self.operator_calls.contains(&expr.id)
+                && self.writable_views.contains(&object.id)
+            {
+                self.writable_views.insert(expr.id);
+            }
             for arg in args {
                 if let ExprKind::Field { field, .. } = &arg.expr.kind {
                     self.pending_atomic_orders.push((expr.id, arg.expr.id, field.clone(), arg.expr.span));
@@ -1435,6 +1442,11 @@ impl TypeChecker {
             if let Some(ty) = self.module_const_type(expr.id, name) {
                 ty
             } else if let Some(ty) = self.lookup_local(name).filter(|_| self.local_is_meant(expr.id, name)) {
+                if self.lookup_binding_kind(name) == Some(super::BindingKind::MutateParam)
+                    && matches!(self.resolve_named(&self.ctx.apply(&ty)), Type::ArrayView(_))
+                {
+                    self.writable_views.insert(expr.id);
+                }
                 ty
             } else if let Some(type_id) = self
                 .types
@@ -9510,7 +9522,7 @@ impl TypeChecker {
             let Some(t) = self.node_types.get(&id) else { continue };
             let t = self.resolve_named(&self.ctx.apply(t));
             match t {
-                Type::ArrayView(_) => return true,
+                Type::ArrayView(_) => return !self.writable_views.contains(&id),
                 Type::RawPtr(_) => return false,
                 _ if self.link_node_type(&t).is_some() => return false,
                 _ => {}

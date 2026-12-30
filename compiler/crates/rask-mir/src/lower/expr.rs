@@ -3515,6 +3515,8 @@ impl<'a> MirLowerer<'a> {
                 arg_operands.push(op);
                 arg_mir_types.push(mir_ty);
             }
+            let lent: Vec<_> = args.iter().zip(arg_operands.iter().cloned()).collect();
+            self.guard_disjoint_views(&lent);
 
             // Non-ident callees (field access, returned functions) and module
             // consts holding a function: lower the callee expression and emit
@@ -8201,6 +8203,8 @@ impl<'a> MirLowerer<'a> {
             all_args.push(op);
             arg_types.push(ty);
         }
+        let lent: Vec<_> = args.iter().zip(all_args[1..].iter().cloned()).collect();
+        self.guard_disjoint_views(&lent);
 
         // A union receiver has no single target — the member it holds decides.
         // Switch on the member index and call that member's own method.

@@ -189,6 +189,9 @@ pub struct TypeChecker {
     pub(super) ctx: InferenceContext,
     /// Types assigned to nodes.
     pub(super) node_types: HashMap<NodeId, Type>,
+    /// Expressions that name a writable `[T]`: a `mutate` parameter, a
+    /// `with` binding over a range, or a cut of one (type.arrays/AR6).
+    pub(super) writable_views: std::collections::HashSet<NodeId>,
     /// The `import c` aliases (`c`, or `mylib` under `as mylib`). Every name
     /// the header has was rewritten to its declaration before resolve, so a
     /// dotted type still under one names nothing.
@@ -887,6 +890,7 @@ impl TypeChecker {
             types,
             ctx: InferenceContext::new(),
             node_types: HashMap::new(),
+            writable_views: std::collections::HashSet::new(),
             node_origins: HashMap::new(),
             c_namespaces: std::collections::HashSet::new(),
             comptime_for_bindings: Vec::new(),

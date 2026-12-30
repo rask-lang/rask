@@ -3428,20 +3428,12 @@ impl ToDiagnostic for crate::TypeError {
                     })
                     .with_code("E1023")
                     .with_primary(*span, "a read-only view of another array's elements")
-                    .with_fix("write through the array it was cut from: `v[i] = x`, or `for mutate x in v`")
+                    .with_fix("write through the array it was cut from (`v[i] = x`, `for mutate x in v`), or take the view as a `mutate` parameter: `func f(mutate xs: [T])`")
                     .with_why(
                         "a `[T]` bound with `let`, passed plainly or held in a value only reads. \
                          Many of them can view one array at once, so a write through one would \
                          change what the others see [type.arrays/AR4, AR6]",
                     ),
-                    W::MutateParam => Diagnostic::error("a `mutate` parameter can't be a `[T]` yet")
-                        .with_code("E1024")
-                        .with_primary(*span, "writable `[T]` parameters aren't implemented yet")
-                        .with_fix("take the whole array for now: `mutate v: Vec<T>`")
-                        .with_why(
-                            "writable arrays are specified but not built: read-only `[T]` came \
-                             first (#2294) [type.arrays/AR6]",
-                        ),
                     W::TakeParam => Diagnostic::error("a `take` parameter can't be a `[T]`")
                         .with_code("E1024")
                         .with_primary(*span, "a `[T]` owns none of its elements, so there's nothing to give")

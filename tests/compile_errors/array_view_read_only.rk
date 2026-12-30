@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: writing through a `[T]` (E1023, E1024, type.arrays/AR6).
 //
-// A `[T]` cut with `v[a..b]` or passed as a parameter reads the elements where
-// they sit; it can't write them. Writable views (a `mutate` parameter or a
-// `with` binding) aren't implemented yet, so a `mutate` or `take` `[T]`
-// parameter is rejected too. The fix in all four: write through the Vec.
+// A `[T]` cut with `v[a..b]`, bound with `let` or passed plainly reads the
+// elements where they sit; it can't write them. A `take` `[T]` parameter would
+// own elements a view never owns. The fix: write through the Vec, or take a
+// `mutate` `[T]` parameter.
 
 func zero_first(s: [i64]) {
     // ERROR: this writes through a `[T]`, which is read-only [E1023]
@@ -16,11 +16,6 @@ func bump_all(v: Vec<i64>) {
     for mutate x in v[..2] {
         x += 1
     }
-}
-
-// ERROR: a `mutate` parameter can't be a `[T]` yet [E1024]
-func clear(mutate s: [i64]) {
-    println(s.len())
 }
 
 // ERROR: a `take` parameter can't be a `[T]` [E1024]
@@ -59,7 +54,6 @@ func main() {
     mut v: Vec<i64> = [1, 2, 3]
     zero_first(v)
     bump_all(v)
-    clear(mutate v)
     eat(v)
     rebound_still_read_only(Vec.from([Vec.from([1])]))
     with_over_view(Vec.from([Cell(n: 1)]))

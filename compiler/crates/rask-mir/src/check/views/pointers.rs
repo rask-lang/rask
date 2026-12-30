@@ -158,6 +158,9 @@ struct Walk<'f, 'a> {
     /// The locals that are or hold a `[T]`, whose pointer also dies when
     /// the elements under it are written (type.arrays/AR5).
     arrays: HashSet<LocalId>,
+    /// The writable `[T]` parameters (`mutate xs: [T]`, AR6). A write through
+    /// one is what they are for, so it never ends them.
+    writers: HashSet<LocalId>,
     /// Where pointers stand at entry: each parameter holding a `[T]`
     /// points into what the caller lent it.
     entry: State,
@@ -204,7 +207,14 @@ impl<'f, 'a> Walk<'f, 'a> {
             }
         }
         let arrays = array_locals(func, entry.into.keys().copied());
-        Walk { frame, known, lenders, scope_ends, moves: crate::check::move_frame(func, known.modes), arrays, entry }
+        let writers = func
+            .params
+            .iter()
+            .zip(&func.param_modes)
+            .filter(|(p, m)| **m == rask_ast::ty::ParamMode::Mutate && arrays.contains(&p.id))
+            .map(|(p, _)| p.id)
+            .collect();
+        Walk { frame, known, lenders, scope_ends, moves: crate::check::move_frame(func, known.modes), arrays, writers, entry }
     }
 
     fn ty(&self, l: LocalId) -> Option<&MirType> {
@@ -309,7 +319,7 @@ impl<'f, 'a> Walk<'f, 'a> {
 
     fn kill_arrays(&self, state: &mut State, pointee: LocalId, at: Span) {
         let victims: Vec<LocalId> =
-            state.into.iter().filter(|(l, s)| self.arrays.contains(l) && s.contains(&pointee)).map(|(l, _)| *l).collect();
+            state.into.iter().filter(|(l, s)| self.arrays.contains(l) && !self.writers.contains(l) && s.contains(&pointee)).map(|(l, _)| *l).collect();
         for l in victims {
             state.dead.entry(l).or_insert((pointee, PointerLoss::Written, at));
         }
@@ -394,9 +404,15 @@ impl<'f, 'a> Walk<'f, 'a> {
                     callee.writes_into() == Some(*j)
                         || modes.and_then(|m| m.get(*j)).is_some_and(|m| *m == rask_ast::ty::ParamMode::Mutate)
                 });
-                for (_, a) in written {
-                    if let Some(a) = uses::operand_local(a) {
-                        self.kill_arrays(state, self.root(a).unwrap_or(a), stmt.span);
+                for (_, op) in written {
+                    let Some(a) = uses::operand_local(op) else { continue };
+                    self.kill_arrays(state, self.root(a).unwrap_or(a), stmt.span);
+                    // A writable `[T]` argument writes the storage it was cut
+                    // from: `f(mutate v[2..])` writes `v`.
+                    if self.arrays.contains(&a) {
+                        for p in self.op_of(state, op) {
+                            self.kill_arrays(state, p, stmt.span);
+                        }
                     }
                 }
             }

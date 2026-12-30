@@ -3071,8 +3071,6 @@ pub enum ArrayViewWriteKind {
     ForMutate,
     /// `with s[i] as e { … }`, which writes `e` back at the end.
     With,
-    /// `func f(mutate s: [T])`.
-    MutateParam,
     /// `func f(take s: [T])`.
     TakeParam,
 }
