@@ -466,10 +466,19 @@ impl Program {
             }
             capture_writes = next;
         }
-        let link_kills = frames
-            .iter()
-            .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges, &capture_writes)?)))
-            .collect();
+        // A closure deletes what a closure it makes and calls deletes: grow
+        // to a fixpoint. A closure can't call itself, so nesting depth bounds it.
+        let mut link_kills: HashMap<FuncId, dead_links::Kill> = HashMap::new();
+        loop {
+            let next: HashMap<FuncId, dead_links::Kill> = frames
+                .iter()
+                .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges, &capture_writes, &link_kills)?)))
+                .collect();
+            if next == link_kills {
+                break;
+            }
+            link_kills = next;
+        }
         let call_flows = dead_links::call_flows_of(&frames);
         let (fresh_closures, opaque_fn_use) = tasks::fresh_and_opaque(fns);
         let mut program = Program {
