@@ -54,10 +54,10 @@ fn check_packages(
 ) -> Result<rask_compiler::CheckResult, String> {
     let mut registry = rask_resolve::PackageRegistry::new();
     let library = registry
-        .add_source_package("schema", sources("libs/schema", LIBRARY, library_extra), vec![], true)
+        .add_source_package("schema", PathBuf::from("<schema>"), sources("libs/schema", LIBRARY, library_extra), vec![], true)
         .map_err(|e| e.to_string())?;
     let root = registry
-        .add_source_package("manifest", sources("manifest loader", LOADER, loader_extra), vec![library], false)
+        .add_source_package("manifest", PathBuf::from("<manifest>"), sources("manifest loader", LOADER, loader_extra), vec![library], false)
         .map_err(|e| e.to_string())?;
     let all_decls: Vec<Decl> = registry.get(root).map(|p| p.all_decls().cloned().collect()).unwrap_or_default();
     let mut ctx = rask_compiler::PackageContext { registry, root_id: root, project: root, all_decls };
