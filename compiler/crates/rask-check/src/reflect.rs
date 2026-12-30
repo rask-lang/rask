@@ -51,7 +51,7 @@ const NEEDS_INSTANTIATION: &str =
 /// `ParseError#57`; `name_of`, `type_name` and `return_type_name` say `Pos`
 /// and `ParseError`, as a printed value does.
 pub fn type_label(types: &TypeTable, ty: &Type) -> TypeExpr {
-    types.declared_type_names(ty).to_type_expr(&|id| types.written_name(&types.type_name(id)).to_string())
+    types.declared_type_names(ty).to_type_expr(&|id| types.written_type_name(id))
 }
 
 /// `type_label` for a type as written, which may still say `Pos_geo`. A

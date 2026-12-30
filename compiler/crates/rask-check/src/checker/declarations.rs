@@ -4438,7 +4438,6 @@ impl TypeChecker {
                     }
                     _ => return None,
                 };
-                let name = self.types.written_name(&name).to_string();
                 members.iter().find_map(|(f, t)| {
                     let here = field.clone().unwrap_or_else(|| format!("{name}.{f}"));
                     self.closure_in_c_type(&crate::reflect::substituted(t, &subst), Some(here), seen)

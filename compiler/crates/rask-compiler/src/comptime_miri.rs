@@ -400,7 +400,7 @@ impl Run<'_, '_> {
     }
 
     fn literal(&mut self, name: &str, node: NodeId, conv: &rask_check::LiteralConversion) {
-        let Some(owner) = self.typed.types.get(conv.ty).map(|d| d.name().to_string()) else { return };
+        let Some(owner) = self.typed.types.get(conv.ty).map(|_| self.typed.types.type_name(conv.ty)) else { return };
         if !self.slots.contains_key(name) {
             self.diags.push(cant_build("the conversion can't be built to run on its own", conv.span));
             return;

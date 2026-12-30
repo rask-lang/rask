@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `match` inside a match arm that yields a borrowed part on one path views
+// that part, the same as the one-level form.
+//
+// The checker learned what each temporary holds in two sweeps over the
+// blocks. A nested match puts the outer join ahead of the inner arms, so the
+// view never reached `x`, and `let x` was refused as "both writable" (#2398).
+
+struct Bag {
+    items: Vec<i64>
+    n: usize
+}
+
+func nested(v: Vec<Bag>) -> usize {
+    let x = match v[0] {
+        Bag(items, n) => match n {
+            0 => Vec.from([1])
+            _ => items
+        }
+    }
+    return x.len()
+}
+
+func three(v: Vec<Bag>) -> usize {
+    let x = match v[0] {
+        Bag(items, n) => match n {
+            0 => Vec.from([1])
+            _ => match n {
+                1 => Vec.from([2, 3])
+                _ => items
+            }
+        }
+    }
+    return x.len()
+}
+
+func owned(take b: Bag) -> usize {
+    let x = match b {
+        Bag(items, n) => match n {
+            0 => Vec.from([1])
+            _ => match n {
+                1 => Vec.from([2, 3])
+                _ => items
+            }
+        }
+    }
+    return x.len()
+}
+
+test "mem.borrowing — a nested match yields the element's part or a fresh value" {
+    let v = Vec.from([Bag(items: Vec.from([4, 5, 6, 7]), n: 2), Bag(items: Vec.from([1]), n: 0)])
+    assert nested(v) == 4
+    assert three(v) == 4
+    assert v[0].items.len() == 4
+}
+
+test "mem.borrowing — the same nesting on an owned value takes the part" {
+    assert owned(Bag(items: Vec.from([7]), n: 0)) == 1
+    assert owned(Bag(items: Vec.from([7]), n: 1)) == 2
+    assert owned(Bag(items: Vec.from([7, 8, 9]), n: 5)) == 3
+}
