@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `Vec` field handed on out of a pattern binding does move: the binding
+// can't then be handed on whole. The copied-field fix (#3030) must not let
+// this through.
+
+struct Entry {
+    items: Vec<i64>
+    seq: i64
+}
+
+func look(k: i64) -> Entry? {
+    return Entry(items: Vec.new(), seq: k)
+}
+
+func main() {
+    mut keep: Entry? = none
+    mut last: Vec<i64> = Vec.new()
+    let result = look(1)
+    if result? as found {
+        last = found.items
+        // ERROR: `found.items` was handed on, so `found` isn't whole [E0959]
+        keep = found
+    }
+    println("{last.len()}")
+    if keep? as k { println("{k.seq}") }
+}

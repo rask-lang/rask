@@ -308,10 +308,12 @@ pub struct Program {
     /// Per sequence loop body, the captures the enclosing frame can't take
     /// apart (`Frame::seq_kept`).
     pub seq_kept: HashMap<FuncId, HashMap<u32, KeptWhole>>,
+    /// Which types copy: handing on a value of one leaves the original.
+    pub copy: crate::CopyLayouts,
 }
 
 impl Program {
-    pub fn of(fns: &[MirFunction], target: Target, fields: crate::FieldTypes, modes: &Modes) -> Self {
+    pub fn of(fns: &[MirFunction], target: Target, fields: crate::FieldTypes, copy: crate::CopyLayouts, modes: &Modes) -> Self {
         let bodies: HashSet<FuncId> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| f.id).collect();
         let edges = Edges::new(fields);
         let mut frames: Vec<Frame> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| Frame::new(f, target)).collect();
@@ -384,6 +386,7 @@ impl Program {
         let call_flows = dead_links::call_flows_of(&frames);
         let (fresh_closures, opaque_fn_use) = tasks::fresh_and_opaque(fns);
         let mut program = Program {
+            copy,
             seq_uses: HashMap::new(),
             seq_kept,
             call_flows,
@@ -2379,7 +2382,12 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
             // a value this frame owns, handed on.
             for (l, into) in handed_on(frame, stmt, modes) {
                 // A part that copies (`let l = t.at!`, a link) leaves the
-                // original where it was, so `handed_parts` skips it.
+                // original where it was, so `handed_parts` skips it. So does
+                // a copied field of a part (`newest_seq = found.seq`), which
+                // `handed_parts` narrows to without asking its type (#3030).
+                if func.local_ty(l).is_some_and(|ty| program.copy.is_copy(ty)) {
+                    continue;
+                }
                 for (part, region, through) in handed_parts(frame, l) {
                     if region.root != part.root || !owns_parts(frame, region.root) || through {
                         continue;
