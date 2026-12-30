@@ -195,6 +195,7 @@ go down.
 | [number_has_no_absent_branch.rk](number_has_no_absent_branch.rk) | `?`, `!`, `catch` and `is none` on an unannotated number literal binding. Its type was still the literal's variable, which passed as "not known yet"; native segfaulted |
 | [as_between_unrelated_types.rk](as_between_unrelated_types.rk) | `as` from a string, an optional or a nominal type to a number, or from a number to a string (E0838) |
 | [assign_to_module_const.rk](assign_to_module_const.rk) | `=` and `+=` on a module-level `const` (E0856) |
+| [const_init_cycle.rk](const_init_cycle.rk) | Two module consts whose initializers read each other, directly or through a function they call (E1037, #2980). Startup ran them in declaration order and the first read the other's empty slot as 0 |
 | [spread_and_private_patterns.rk](spread_and_private_patterns.rk) | A struct-update base of another type (`Point(x: 5, ..label)`), and a private field named in a pattern or filled by a spread outside the type's extend blocks (SV4, E0396) |
 | [let_mutated_through_a_place.rk](let_mutated_through_a_place.rk) | A `let` or read-only parameter mutated by a method on a field or element (`b.items.push(x)`, `v[0].bump()`), and a private method whose plain `self` writes through a field (GC9 infers `mutate self`, so a `let` receiver is refused) |
 | [ensure_exits_and_loop_values.rk](ensure_exits_and_loop_values.rk) | `return`, or a `break` past the loops opened inside it, in an `ensure` body (E0944), and a plain `break` out of a `loop` whose value is used as an `i32` |
