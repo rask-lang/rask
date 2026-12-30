@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `chars()` answers a closure it just built from the string, so a task and
+// the code beside it each get their own and may both run one (#2813).
+import thread.Thread
+
+func main() {
+    let h1 = Thread.spawn { "bb".chars().count() }
+    let n = "cc".chars().count()
+    let h2 = Thread.spawn { n }
+    println("{h1.join()!} {h2.join()!}")
+}

@@ -2,9 +2,9 @@
 // Compile Error: `drop` on a box that holds a resource
 // Rejects: freeing a `Heap(Tok)` frees the `Tok` inside without consuming it
 //
-// A box can't hand its contents back, so dropping it is the only way to end
-// it. When the contents are a resource that owes a consume, that drop loses
-// it, the same as `clear()` on a `Vec<Tok>`.
+// Freeing the box frees what's in it, and a resource that owes a consume is
+// lost, the same as `clear()` on a `Vec<Tok>`. `mut t = *h` moves it out
+// first; a box emptied on only one path is still refused (#2645).
 
 import memory.Heap
 
@@ -19,8 +19,18 @@ extend Tok {
     }
 }
 
+func emptied_on_one_path(b: bool) -> void {
+    let h = Heap(Tok(id: 2))
+    ensure drop(h)                          // ERROR: when `b` is false the Tok is still in it [E1027]
+    if b {
+        mut t = *h
+        t.done()
+    }
+}
+
 func main() -> void {
+    emptied_on_one_path(true)
     let h = Heap(Tok(id: 1))
-    // ERROR: the Tok inside is freed, never consumed [E0823]
+    // ERROR: the Tok inside is freed, never consumed [E1027]
     drop(h)
 }

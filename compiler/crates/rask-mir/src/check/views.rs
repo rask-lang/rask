@@ -45,23 +45,55 @@ use crate::{
 
 /// Bytes `[off, off + len)` of what `root` holds or points at. A `len` of
 /// `u32::MAX` runs to the end.
+///
+/// `block` is `Some(s)` for bytes in the block the pointer at byte `s` of
+/// `root` leads to (a `Heap`'s payload), with `off` counted from the
+/// block's start. Without it `(*hb).n` and the box's own pointer both sat
+/// at offset 0 or 8 of `hb`, so a read of the payload after
+/// `mut c = *hb` was caught only when the field happened to share the
+/// pointer's offset (#2784). Bytes deeper than one block share that
+/// block's offsets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Region {
     root: LocalId,
+    block: Option<u32>,
     off: u32,
     len: u32,
 }
 
 impl Region {
+    fn new(root: LocalId, off: u32, len: u32) -> Region {
+        Region { root, block: None, off, len }
+    }
+
+    fn holds_byte(self, at: u32) -> bool {
+        self.off <= at && at < self.off.saturating_add(self.len)
+    }
+
+    /// Reaching the pointer a block hangs off reaches the block: giving
+    /// `hb` away or writing a new box over it covers the payload too.
     fn overlaps(self, other: Region) -> bool {
         self.root == other.root
-            && self.off < other.off.saturating_add(other.len)
-            && other.off < self.off.saturating_add(self.len)
+            && match (self.block, other.block) {
+                (a, b) if a == b => {
+                    self.off < other.off.saturating_add(other.len) && other.off < self.off.saturating_add(self.len)
+                }
+                (None, Some(s)) => self.holds_byte(s),
+                (Some(s), None) => other.holds_byte(s),
+                _ => false,
+            }
     }
 
     /// Every byte of `other` lies inside `self`.
     fn covers(self, other: Region) -> bool {
-        self.root == other.root && self.off <= other.off && other.off.saturating_add(other.len) <= self.off.saturating_add(self.len)
+        self.root == other.root
+            && match (self.block, other.block) {
+                (a, b) if a == b => {
+                    self.off <= other.off && other.off.saturating_add(other.len) <= self.off.saturating_add(self.len)
+                }
+                (None, Some(s)) => self.holds_byte(s),
+                _ => false,
+            }
     }
 }
 
@@ -82,9 +114,20 @@ struct Place {
     /// The local holds bytes copied out of the root (a pointer, a number),
     /// not an address into it.
     loaded: bool,
-    /// Reached through a pointer the root holds (`w.h.body` with `h` a
-    /// `Heap`): the bytes live in another block, not in the root.
-    through: bool,
+    /// Reached through the pointer at this byte of the root (`w.h.body`
+    /// with `h` a `Heap`): the bytes live in another block, and `off`
+    /// counts from its start (see `Region`).
+    block: Option<u32>,
+}
+
+impl Place {
+    fn through(&self) -> bool {
+        self.block.is_some()
+    }
+
+    fn region(&self) -> Region {
+        Region { root: self.root, block: self.block, off: self.off, len: self.extent() }
+    }
 }
 
 impl Place {
@@ -150,11 +193,11 @@ pub enum Through {
 
 /// What each function writes over in what its parameters or captures point
 /// at, by name: the way in, the bytes, and what the write changes there.
-pub type Replaces = HashMap<FuncId, BTreeSet<(Through, u32, u32, Wrote)>>;
+pub type Replaces = HashMap<FuncId, BTreeSet<(Through, Option<u32>, u32, u32, Wrote)>>;
 
 /// What each function reads of what its parameters or captures point at:
 /// the way in and the bytes.
-pub type Reads = HashMap<FuncId, BTreeSet<(Through, u32, u32)>>;
+pub type Reads = HashMap<FuncId, BTreeSet<(Through, Option<u32>, u32, u32)>>;
 
 /// The call a resize happened inside.
 pub enum Via {
@@ -194,6 +237,9 @@ pub struct Program {
     /// The functions that use a function value nothing here can read,
     /// made in their own body, and where (conc.async/B3).
     pub opaque_fn_use: HashMap<FuncId, Span>,
+    /// The functions whose every answer is a closure they just built
+    /// (`tasks::fresh_and_opaque`).
+    pub fresh_closures: HashSet<FuncId>,
     /// The closure bodies that write a capture they hold by value and never
     /// read it back, by the capture's name.
     pub lost_writes: HashMap<FuncId, Vec<(String, Span)>>,
@@ -295,6 +341,7 @@ impl Program {
             .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges, &capture_writes)?)))
             .collect();
         let call_flows = dead_links::call_flows_of(&frames);
+        let (fresh_closures, opaque_fn_use) = tasks::fresh_and_opaque(fns);
         Program {
             call_flows,
             view_captures: node_writes::view_captures_of(fns),
@@ -319,14 +366,8 @@ impl Program {
                 .filter(|(_, w)| !w.is_empty())
                 .collect(),
             capture_uses: fns.iter().map(|f| (f.id, tasks::capture_uses(f))).filter(|(_, u)| !u.is_empty()).collect(),
-            opaque_fn_use: fns
-                .iter()
-                .filter_map(|f| {
-                    let opaque = tasks::opaque_fn_values(f);
-                    let at = f.blocks.iter().flat_map(|b| &b.statements).find(|s| uses::stmt_uses(s).iter().any(|u| opaque.contains(u)))?.span;
-                    Some((f.id, at))
-                })
-                .collect(),
+            opaque_fn_use,
+            fresh_closures,
             receivers: fns
                 .iter()
                 .filter(|f| f.params.first().is_some_and(|p| p.name.as_deref() == Some("self")))
@@ -361,7 +402,7 @@ pub enum Owner {
     Variable(String),
     /// A struct's field, written into a variable's storage or into a literal
     /// being built: the variable when there is one, then the field.
-    Field { variable: Option<String>, layout: u32, field: u32 },
+    Field { variable: Option<String>, layout: u32, field: u32, place: Option<String> },
     /// A tuple or array element, or a slot lowering can't name.
     Element,
     /// A variant's payload.
@@ -598,6 +639,21 @@ impl<'a> Frame<'a> {
                         if let Some(p) = frame.place_of_rvalue(rvalue, named(*dst) && !func.views.contains_key(dst)) {
                             frame.places.insert(*dst, p);
                         }
+                        // `_b = *a` with `a` the address of a box (`mutate
+                        // h: Heap<T>`, or `&w.h` for `(*w.h).v = …`) loads
+                        // the box pointer: `_b` is the word at `a`, and what
+                        // goes through it is that box's block. Without a
+                        // place, those writes reached no view of the block.
+                        // A box inside a box would need a second block
+                        // coordinate, which `Region` doesn't have.
+                        if let MirRValue::Deref(MirOperand::Local(s)) = rvalue {
+                            if matches!(func.local_ty(*dst), Some(MirType::Heap(_) | MirType::Ptr)) && matches!(frame.ty_of(*s), Some(MirType::Ptr)) {
+                                let p = frame.past(*s, frame.place(*s));
+                                if p.block.is_none() && !frame.places.contains_key(dst) {
+                                    frame.places.insert(*dst, Place { len: 8, loaded: true, ..p });
+                                }
+                            }
+                        }
                         if matches!(rvalue, MirRValue::Field { .. }) {
                             field_reads.insert(*dst);
                         }
@@ -618,7 +674,7 @@ impl<'a> Frame<'a> {
                                 // nothing can move out of `b` (#2314).
                                 if !named(*dst)
                                     || !once(*s)
-                                    || matches!(func.views[&v].kind, ViewKind::Element { .. })
+                                    || matches!(func.views[&v].kind, ViewKind::Element { .. } | ViewKind::Pointee)
                                     || frame.owner_of(v).is_some()
                                 {
                                     frame.copy_of.insert(*dst, v);
@@ -631,6 +687,19 @@ impl<'a> Frame<'a> {
                     }
                     MirStmtKind::ClosureCreate { dst, func, captures, .. } => {
                         frame.closure_fn.insert(*dst, (*func, captures.as_slice()));
+                        // A closure holding a view (`let f = || c[0]` with
+                        // `c = (*hb).v`) reads it at every call: a write
+                        // between the capture and a call is a write under
+                        // the view.
+                        let held: Vec<LocalId> = captures.iter().flat_map(|c| frame.views_in(c.local_id)).collect();
+                        if !held.is_empty() {
+                            let more = frame.other_views.entry(*dst).or_default();
+                            for v in held {
+                                if !more.contains(&v) {
+                                    more.push(v);
+                                }
+                            }
+                        }
                     }
                     // `o?.tags` fills its present arm by storing the field
                     // into the payload: on that path the optional holds
@@ -678,6 +747,9 @@ impl<'a> Frame<'a> {
                     frame.copied_from.insert(*dst, *s);
                     if let Some(c) = frame.closure_fn.get(s).copied() {
                         frame.closure_fn.insert(*dst, c);
+                        if let Some(more) = frame.other_views.get(s).cloned() {
+                            frame.other_views.entry(*dst).or_default().extend(more);
+                        }
                     }
                 }
                 // A clone of a closure runs the same body over the same
@@ -711,11 +783,7 @@ impl<'a> Frame<'a> {
                         let p = frame.place(*c);
                         // A container kept inside an element belongs to the
                         // outer container: which element it sits in isn't known.
-                        let from = frame.containers.get(&p.root).copied().unwrap_or(Region {
-                            root: p.root,
-                            off: p.off,
-                            len: p.extent(),
-                        });
+                        let from = frame.containers.get(&p.root).copied().unwrap_or(p.region());
                         (*d, from)
                     }
                     MirStmtKind::Assign {
@@ -754,16 +822,19 @@ impl<'a> Frame<'a> {
 
     /// Where `l` points, or which bytes of a variable it holds.
     fn place(&self, l: LocalId) -> Place {
-        self.places.get(&l).copied().unwrap_or(Place { root: l, off: 0, len: u32::MAX, dynamic: false, end: u32::MAX, loaded: false, through: false })
+        self.places.get(&l).copied().unwrap_or(Place { root: l, off: 0, len: u32::MAX, dynamic: false, end: u32::MAX, loaded: false, block: None })
     }
 
-    /// Whether going past `b` follows a pointer the root holds: `b` is a
-    /// `Heap`, or a pointer read out of the root.
-    fn derefs(&self, b: LocalId) -> bool {
-        let p = self.place(b);
-        p.through
-            || matches!(self.ty_of(b), Some(MirType::Heap(_)))
-            || (p.loaded && matches!(self.ty_of(b), Some(MirType::Ptr)))
+    /// Where going past `b`, which sits at `p`, leads. When `b` holds a
+    /// pointer the root keeps (`b` is a `Heap`, or a pointer read out of
+    /// the root), into the block it points at; otherwise `p` itself.
+    fn past(&self, b: LocalId, p: Place) -> Place {
+        let pointer = matches!(self.ty_of(b), Some(MirType::Heap(_))) || (p.loaded && matches!(self.ty_of(b), Some(MirType::Ptr)));
+        match (pointer, p.block) {
+            (false, _) => p,
+            (true, None) => Place { block: Some(p.off), off: 0, len: u32::MAX, end: u32::MAX, loaded: false, ..p },
+            (true, Some(_)) => Place { loaded: false, ..p },
+        }
     }
 
     /// The storage a join temporary sits in: the one arm that reads
@@ -794,7 +865,7 @@ impl<'a> Frame<'a> {
         match rvalue {
             MirRValue::Field { base: MirOperand::Local(b), byte_offset, access, .. } => {
                 let base = self.places.get(b).or_else(|| self.in_place_read.get(b)).copied();
-                let p = Place { through: self.derefs(*b), ..base.unwrap_or_else(|| self.place(*b)) };
+                let p = self.past(*b, base.unwrap_or_else(|| self.place(*b)));
                 let len = match access {
                     FieldAccess::Word => 8,
                     FieldAccess::Sized(n) | FieldAccess::InPlace(n) | FieldAccess::InRegister(n) => *n,
@@ -813,7 +884,7 @@ impl<'a> Frame<'a> {
             // when `i` is a constant. Without this a write to `c` never
             // reached a view of its element.
             MirRValue::ArrayIndex { base: MirOperand::Local(b), index, elem_size } => {
-                let p = Place { through: self.derefs(*b), ..self.place(*b) };
+                let p = self.past(*b, self.place(*b));
                 let loaded = *elem_size <= 8;
                 Some(match index {
                     MirOperand::Constant(MirConst::Int(k)) if *k >= 0 => {
@@ -831,7 +902,7 @@ impl<'a> Frame<'a> {
                 None
             }
             MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(b), right } => {
-                let p = Place { through: self.derefs(*b), loaded: false, ..self.place(*b) };
+                let p = Place { loaded: false, ..self.past(*b, self.place(*b)) };
                 Some(match right {
                     MirOperand::Constant(MirConst::Int(k)) if *k >= 0 => {
                         Place { off: p.off.saturating_add(*k as u32), len: u32::MAX, ..p }
@@ -910,7 +981,7 @@ impl<'a> Frame<'a> {
     /// the store over `list`'s bytes (#2248).
     fn slot_region(&self, l: LocalId) -> Option<Region> {
         let p = self.wraps_field.get(&l).or_else(|| self.places.get(&l))?;
-        Some(Region { root: p.root, off: p.off, len: p.extent() })
+        Some(p.region())
     }
 
     /// `len` bytes at `off` past where `addr` points. "All of it" through
@@ -918,15 +989,42 @@ impl<'a> Frame<'a> {
     /// `g.width`. Past an index only known at run time, anywhere in the
     /// array it went into.
     fn written(&self, addr: LocalId, off: u32, len: u32) -> Region {
-        let p = self.place(addr);
+        self.bytes_at(addr, self.place(addr), off, len)
+    }
+
+    /// As `written`, for a statement that goes through `addr` to the
+    /// bytes it points at (a store, a slot release, a take): through a
+    /// `Heap`, those are its block's, not the box's own pointer.
+    fn pointee(&self, addr: LocalId, off: u32, len: u32) -> Region {
+        self.bytes_at(addr, self.past(addr, self.place(addr)), off, len)
+    }
+
+    fn bytes_at(&self, addr: LocalId, p: Place, off: u32, len: u32) -> Region {
         if p.dynamic {
-            return Region { root: p.root, off: p.off, len: p.extent() };
+            return p.region();
         }
-        let len = match (off, len, p.root != addr) {
+        let len = match (off, len, p.root != addr && p.block == self.place(addr).block) {
             (0, u32::MAX, true) => self.func.field_addrs.get(&addr).copied().filter(|_| p.len == u32::MAX).unwrap_or(p.len),
             _ => len,
         };
-        Region { root: p.root, off: p.off.saturating_add(off), len }
+        Region { root: p.root, block: p.block, off: p.off.saturating_add(off), len }
+    }
+
+    /// Bytes `[off, off + len)` of `block` in what a callee's parameter
+    /// or capture holds, seen from the caller handing it `a`: the
+    /// parameter's own bytes are `a`'s.
+    fn handed(&self, a: LocalId, block: Option<u32>, off: u32, len: u32) -> Region {
+        let p = self.place(a);
+        match (block, p.block) {
+            (None, _) => self.bytes_at(a, p, off, len),
+            (Some(s), None) if !p.dynamic => Region { root: p.root, block: Some(p.off.saturating_add(s)), off, len },
+            _ => Region { root: p.root, block: p.block, off: p.off, len: u32::MAX },
+        }
+    }
+
+    /// `pointee`, when `reach` allows it, as `written_if`.
+    fn pointee_if(&self, reach: Reach, addr: LocalId, off: u32, len: u32) -> Option<Region> {
+        (reach == Reach::May || !self.place(addr).dynamic).then(|| self.pointee(addr, off, len))
     }
 
     /// `written`, when `reach` allows it: a write past an index only known
@@ -942,7 +1040,7 @@ impl<'a> Frame<'a> {
         let mut out = Vec::new();
         match &stmt.kind {
             MirStmtKind::ReleaseSlot { addr, offset, ty } => {
-                out.extend(self.written_if(reach, *addr, *offset, rask_layout::size_of(ty, self.target)));
+                out.extend(self.pointee_if(reach, *addr, *offset, rask_layout::size_of(ty, self.target)));
             }
             MirStmtKind::Call { func, args, .. } if func.is_native(crate::runtime_ops::FIELD_TAKE) => {
                 if let Some(MirOperand::Local(a)) = args.first() {
@@ -950,7 +1048,7 @@ impl<'a> Frame<'a> {
                         Some(MirOperand::Constant(MirConst::Int(n))) => *n as u32,
                         _ => u32::MAX,
                     };
-                    out.extend(self.written_if(reach, *a, 0, len));
+                    out.extend(self.pointee_if(reach, *a, 0, len));
                 }
             }
             MirStmtKind::Call { args, .. } | MirStmtKind::ClosureCall { args, .. } => {
@@ -977,9 +1075,9 @@ impl<'a> Frame<'a> {
                     }
                 }
             }
-            MirStmtKind::ZeroAggregate { local } => out.push(Region { root: *local, off: 0, len: u32::MAX }),
+            MirStmtKind::ZeroAggregate { local } => out.push(Region::new(*local, 0, u32::MAX)),
             MirStmtKind::Assign { dst, .. } if !self.places.contains_key(dst) => {
-                out.push(Region { root: *dst, off: 0, len: u32::MAX });
+                out.push(Region::new(*dst, 0, u32::MAX));
             }
             _ => {}
         }
@@ -1049,10 +1147,10 @@ impl<'a> Frame<'a> {
                 _ => p.len,
             };
             if p.dynamic {
-                return Region { root: p.root, off: p.off, len: p.extent() };
+                return p.region();
             }
             let whole = len == 0 || p.root == l;
-            Region { root: p.root, off: if whole { 0 } else { p.off }, len: if whole { u32::MAX } else { len } }
+            if whole { Region::new(p.root, 0, u32::MAX) } else { Region { len, ..p.region() } }
         };
         match &stmt.kind {
             MirStmtKind::ClosureCall { .. } => return out,
@@ -1060,7 +1158,7 @@ impl<'a> Frame<'a> {
             MirStmtKind::Assign { dst, .. }
                 if self.place_bound.contains_key(dst) || self.func.locals.iter().any(|x| x.id == *dst && x.name.is_some()) =>
             {
-                out.push(Region { root: *dst, off: 0, len: u32::MAX });
+                out.push(Region::new(*dst, 0, u32::MAX));
             }
             MirStmtKind::Call { func, args, .. } => {
                 if let Some(m) = modes.of(func) {
@@ -1130,7 +1228,7 @@ impl<'a> Frame<'a> {
         let mut out = self.writes(stmt, replaces, reach);
         match &stmt.kind {
             MirStmtKind::Store { addr, offset, store_size, .. } => {
-                out.extend(self.written_if(reach, *addr, *offset, *store_size));
+                out.extend(self.pointee_if(reach, *addr, *offset, *store_size));
             }
             MirStmtKind::ArrayStore { base, index, elem_size, .. } => out.extend(
                 match index {
@@ -1188,7 +1286,7 @@ impl<'a> Frame<'a> {
             },
             _ => (None, &[], 0, &[]),
         };
-        body.and_then(|b| Some((b, replaces.get(&b)?))).into_iter().flat_map(|(b, w)| w.iter().map(move |e| (b, e))).filter_map(move |(name, &(via, off, len, w))| {
+        body.and_then(|b| Some((b, replaces.get(&b)?))).into_iter().flat_map(|(b, w)| w.iter().map(move |e| (b, e))).filter_map(move |(name, &(via, block, off, len, w))| {
             let a = match via {
                 Through::Param(i) => match i.checked_sub(first).and_then(|j| args.get(j)) {
                     Some(MirOperand::Local(a)) => *a,
@@ -1201,7 +1299,7 @@ impl<'a> Frame<'a> {
             if w == Wrote::Fills && self.place(a).dynamic {
                 return None;
             }
-            Some((self.written(a, off, len), w, name))
+            Some((self.handed(a, block, off, len), w, name))
         })
     }
 
@@ -1211,7 +1309,7 @@ impl<'a> Frame<'a> {
     /// element a view reads), or a call whose body does either.
     fn element_writes(&self, stmt: &MirStmt, replaces: &Replaces) -> Vec<Region> {
         let mut out = Vec::new();
-        let region = |p: Place| Region { root: p.root, off: p.off, len: p.extent() };
+        let region = |p: Place| p.region();
         match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => {
                 if func.effects().takes_elements() {
@@ -1253,7 +1351,7 @@ impl<'a> Frame<'a> {
     /// argument, whose body can't be seen.
     fn resizes(&self, stmt: &MirStmt, replaces: &Replaces) -> Vec<(Region, &'static str, Option<Via>)> {
         let mut out = Vec::new();
-        let region = |p: Place| Region { root: p.root, off: p.off, len: p.extent() };
+        let region = |p: Place| p.region();
         let through = |out: &mut Vec<(Region, &'static str, Option<Via>)>| {
             for (r, w, name) in self.through_call(replaces, stmt) {
                 if let Wrote::Size(word) = w {
@@ -1288,7 +1386,7 @@ impl<'a> Frame<'a> {
     /// (`_4 = _3 + 8`, a field read that stays a view) reads nothing yet,
     /// and neither do the address of a store or a release.
     fn reads(&self, stmt: &MirStmt, reads: &Reads, bodies: &HashSet<FuncId>) -> Vec<Region> {
-        let whole = |a: LocalId| self.region(a).unwrap_or(Region { root: a, off: 0, len: u32::MAX });
+        let whole = |a: LocalId| self.region(a).unwrap_or(Region::new(a, 0, u32::MAX));
         let locals = |ops: &[MirOperand]| ops.iter().filter_map(uses::operand_local).map(whole).collect::<Vec<_>>();
         match &stmt.kind {
             MirStmtKind::Call { func, .. } if func.is_native(crate::runtime_ops::FIELD_TAKE) => Vec::new(),
@@ -1309,7 +1407,7 @@ impl<'a> Frame<'a> {
             {
                 let r = whole(*b);
                 let tag = rask_layout::payload_offset_of(self.ty_of(*b).expect("checked above"), self.target);
-                vec![Region { root: r.root, off: r.off, len: tag.min(r.len) }]
+                vec![Region { len: tag.min(r.len), ..r }]
             }
             // Copying a field out reads that field, not its neighbours:
             // `p.x += 1` beside `p.y += 1` touch separate bytes.
@@ -1317,7 +1415,7 @@ impl<'a> Frame<'a> {
                 if !self.containers.contains_key(b) =>
             {
                 match self.place_of_rvalue(rv, true) {
-                    Some(p) => vec![Region { root: p.root, off: p.off, len: p.extent() }],
+                    Some(p) => vec![p.region()],
                     None => vec![whole(*b)],
                 }
             }
@@ -1339,12 +1437,12 @@ impl<'a> Frame<'a> {
             .get(&body)
             .into_iter()
             .flatten()
-            .filter_map(|&(via, off, len)| {
+            .filter_map(|&(via, block, off, len)| {
                 let a = match via {
                     Through::Param(i) => uses::operand_local(args.get(i.checked_sub(first)?)?)?,
                     Through::Capture(k) => captures.iter().find(|c| c.by_ref && c.offset == k)?.local_id,
                 };
-                Some(self.written(a, off, len))
+                Some(self.handed(a, block, off, len))
             })
             .collect()
     }
@@ -1352,7 +1450,7 @@ impl<'a> Frame<'a> {
     fn terminator_reads(&self, term: &crate::MirTerminator) -> Vec<Region> {
         uses::terminator_uses(term)
             .into_iter()
-            .map(|a| self.region(a).unwrap_or(Region { root: a, off: 0, len: u32::MAX }))
+            .map(|a| self.region(a).unwrap_or(Region::new(a, 0, u32::MAX)))
             .collect()
     }
 
@@ -1416,16 +1514,24 @@ impl<'a> Frame<'a> {
                 }
                 // Built out of the place it replaces: what was read moves
                 // into the new value.
-                if self.region(v).is_some_and(|r| r.overlaps(self.written(*addr, *offset, *store_size))) {
+                if self.region(v).is_some_and(|r| r.overlaps(self.pointee(*addr, *offset, *store_size))) {
                     return out;
                 }
                 let variable = self.name_of(root);
                 out.push((
                     v,
                     match field {
-                        Some(f) => Owner::Field { variable, layout: f.layout, field: f.field },
+                        Some(f) => Owner::Field {
+                            variable,
+                            layout: f.layout,
+                            field: f.field,
+                            place: self.func.stored_places.get(&stmt.span).cloned(),
+                        },
+                        // The written place as lowering recorded it: `*hv`
+                        // writes the payload, and naming the box suggested
+                        // `hv = ….clone()`, which overwrites the box.
                         None => match variable {
-                            Some(name) => Owner::Variable(name),
+                            Some(name) => Owner::Variable(self.func.stored_places.get(&stmt.span).cloned().unwrap_or(name)),
                             None => self.payload_of(root).map_or(Owner::Element, Owner::Payload),
                         },
                     },
@@ -1508,7 +1614,7 @@ fn replaces_of(fns: &[MirFunction], target: Target) -> Replaces {
                     .collect::<Vec<_>>();
                 for (r, e) in bytes.chain(elements).chain(sizes).chain(inside).chain(inside_callee).chain(fills) {
                     if let Some(via) = frame.way_in(&r) {
-                        mine.insert((via, r.off, r.len, e));
+                        mine.insert((via, r.block, r.off, r.len, e));
                     }
                 }
             }
@@ -1541,7 +1647,7 @@ fn reads_of(fns: &[MirFunction], target: Target, bodies: &HashSet<FuncId>) -> Re
                 let read = b.statements.iter().flat_map(|s| frame.reads(s, &out, bodies)).chain(frame.terminator_reads(&b.terminator));
                 for r in read {
                     if let Some(via) = frame.way_in(&r) {
-                        mine.insert((via, r.off, r.len));
+                        mine.insert((via, r.block, r.off, r.len));
                     }
                 }
             }
@@ -1639,7 +1745,7 @@ fn bound_takes(frame: &Frame) -> Vec<Finding> {
         }
         let Some(view) = func.field_moves.get(d).and_then(|m| m.bound.as_ref()) else { continue };
         let (Some(MirOperand::Local(a)), Some(MirOperand::Constant(MirConst::Int(n)))) = (args.first(), args.get(1)) else { continue };
-        let kept = if frame.place(*a).through { Some(KeptWhole::Other) } else { kept_whole(frame, frame.written(*a, 0, *n as u32).root) };
+        let kept = if frame.place(*a).through() { Some(KeptWhole::Other) } else { kept_whole(frame, frame.written(*a, 0, *n as u32).root) };
         if let Some(kept) = kept {
             out.push(Finding::ViewMutable { view: view.clone(), kept: Some(kept) });
         }
@@ -1650,9 +1756,9 @@ fn bound_takes(frame: &Frame) -> Vec<Finding> {
 /// A field view whose hand-off moves the field out of a value this frame
 /// owns, leaving the rest of the value where it is (mem.ownership/O12).
 fn moves_a_part(frame: &Frame, v: LocalId) -> bool {
-    matches!(frame.func.views[&v].kind, ViewKind::Field)
+    matches!(frame.func.views[&v].kind, ViewKind::Field | ViewKind::Payload)
         && !frame.containers.contains_key(&v)
-        && !frame.place(v).through
+        && !frame.place(v).through()
         && frame.region(v).is_some_and(|r| owns_parts(frame, r.root))
 }
 
@@ -1722,7 +1828,12 @@ fn handed_on(frame: &Frame, stmt: &MirStmt, modes: &Modes) -> Vec<(LocalId, Owne
                 out.push((
                     l,
                     match (field, variable) {
-                        (Some(f), variable) => Owner::Field { variable, layout: f.layout, field: f.field },
+                        (Some(f), variable) => Owner::Field {
+                            variable,
+                            layout: f.layout,
+                            field: f.field,
+                            place: frame.func.stored_places.get(&stmt.span).cloned(),
+                        },
                         (None, Some(name)) => Owner::Variable(name),
                         (None, None) => Owner::Element,
                     },
@@ -1800,14 +1911,14 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
         return;
     }
     let func = frame.func;
-    let region_of = |p: Place| Region { root: p.root, off: p.off, len: p.extent() };
+    let region_of = |p: Place| p.region();
     let part = func.parts.iter().find(|p| p.local == l).filter(|_| func.moving_locals.contains_key(&l));
     if let Some(part) = part {
         // `match t { (x, n) => … }` reads `t.0` into a temporary and gives
         // `x` a copy of it: `x` holds what the temporary read.
         let held = if frame.region(l).is_some() { l } else { frame.copied_from.get(&l).copied().unwrap_or(l) };
         if let Some(region) = frame.region(held) {
-            out.push((part, region, frame.place(held).through));
+            out.push((part, region, frame.place(held).through()));
             return;
         }
     }
@@ -1832,7 +1943,7 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
         match rvalue {
             MirRValue::Field { .. } => {
                 if let (Some(part), Some(p)) = (part, frame.place_of_rvalue(rvalue, false)) {
-                    out.push((part, region_of(p), p.through));
+                    out.push((part, region_of(p), p.through()));
                 }
             }
             MirRValue::Use(MirOperand::Local(s)) => {
@@ -1843,7 +1954,7 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
                 if out.len() == before {
                     if let Some(part) = part.filter(|p| frame.place(*s).root == p.root) {
                         let p = frame.place(*s);
-                        out.push((part, region_of(p), p.through));
+                        out.push((part, region_of(p), p.through()));
                     }
                 }
             }
@@ -1926,8 +2037,15 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             }
         }
     }
+    // `drop(h)` of a box that holds a resource: freeing it would lose the
+    // resource, unless every path got here having moved it out.
+    let losing = |l: LocalId| func.hand_drops.iter().position(|d| d.block == l && d.loses.is_some());
     if takes.is_empty() {
-        return walks_astray;
+        let mut found = walks_astray;
+        found.extend(func.hand_drops.iter().filter_map(|d| {
+            Some(Finding::HeapDropLoses { ty: d.loses.clone()?, param: d.loses_param.clone(), at: d.at })
+        }));
+        return found;
     }
 
     // What a statement reads, with every argument of a call read whole: a
@@ -1939,7 +2057,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             return vec![r];
         }
         let held: Vec<Region> = handed_parts(frame, l).into_iter().map(|(_, r, _)| r).collect();
-        if held.is_empty() { vec![Region { root: l, off: 0, len: u32::MAX }] } else { held }
+        if held.is_empty() { vec![Region::new(l, 0, u32::MAX)] } else { held }
     };
     let reads_of = |stmt: &MirStmt| -> Vec<Region> {
         // `discard t` releases what `t` still holds; nothing reads it.
@@ -1997,7 +2115,10 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
         may: BTreeSet<usize>,
         must: BTreeSet<usize>,
     }
-    let run = |bi: usize, live: &mut Live, report: &mut dyn FnMut(usize, &Region, Span, bool, Option<String>, bool)| {
+    let run = |bi: usize,
+               live: &mut Live,
+               report: &mut dyn FnMut(usize, &Region, Span, bool, Option<String>, bool),
+               lost: &mut dyn FnMut(usize)| {
         let block = &func.blocks[bi];
         let mut check = |reads: Vec<Region>, at: Span, readers: &[(LocalId, String)], live: &Live, write: bool| {
             // One report per read: of the whole value when any of its
@@ -2009,7 +2130,44 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             }
         };
         for (si, stmt) in block.statements.iter().enumerate() {
-            check(reads_of(stmt), site(stmt), &readers_of(stmt), live, false);
+            // `drop(hv)` of a box holding a handle reads the handle out only
+            // to free it (`_h = *hv; rask_vec_free(_h)`). That pair is the
+            // box's `ReleaseSlot`: it reads nothing and leaves the slot
+            // empty, which after a move out it already was.
+            let frees_slot = match (&stmt.kind, block.statements.get(si + 1).map(|n| &n.kind)) {
+                (
+                    MirStmtKind::Assign { dst, rvalue: MirRValue::Deref(MirOperand::Local(b)) },
+                    Some(MirStmtKind::Call { dst: None, func: f, args }),
+                ) if f.consumes_receiver() && matches!(args.as_slice(), [MirOperand::Local(h)] if h == dst) => {
+                    func.local_ty(*b).filter(|t| matches!(t, MirType::Heap(_))).map(|_| taken_from(frame, *b, 0))
+                }
+                _ => None,
+            };
+            // The box's release: a resource still in it is lost. A move out
+            // empties the box's whole slot (`taken_from`).
+            let released = match &stmt.kind {
+                // A payload write releases the old payload too; whether that
+                // loses it is the write's question (`overwrites`).
+                MirStmtKind::ReleaseSlot { addr, offset: 0, .. } if !func.linear_writes.iter().any(|w| w.at == stmt.span) => {
+                    losing(*addr).map(|d| (d, *addr))
+                }
+                MirStmtKind::Assign { rvalue: MirRValue::Deref(MirOperand::Local(b)), .. } if frees_slot.is_some() => {
+                    losing(*b).map(|d| (d, *b))
+                }
+                _ => None,
+            };
+            if let Some((d, b)) = released {
+                let slot = taken_from(frame, b, 0);
+                if !live.must.iter().any(|t| takes[*t].region.covers(slot)) {
+                    lost(d);
+                }
+            }
+            if let Some(slot) = frees_slot {
+                live.may.retain(|t| !slot.covers(takes[*t].region));
+                live.must.retain(|t| !slot.covers(takes[*t].region));
+            } else {
+                check(reads_of(stmt), site(stmt), &readers_of(stmt), live, false);
+            }
             let is_take = matches!(&stmt.kind, MirStmtKind::Call { func: f, .. } if f.is_native(crate::runtime_ops::FIELD_TAKE));
             if !is_take {
                 let refills = frame.refills(stmt, replaces, Reach::May);
@@ -2068,7 +2226,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
     while let Some(b) = work.pop() {
         let bi = index[&b];
         let Some(mut live) = entry[bi].clone() else { continue };
-        run(bi, &mut live, &mut |_, _, _, _, _, _| {});
+        run(bi, &mut live, &mut |_, _, _, _, _, _| {}, &mut |_| {});
         for s in cfg::successors(&func.blocks[bi].terminator) {
             let Some(&si) = index.get(&s) else { continue };
             let next = match &entry[si] {
@@ -2095,9 +2253,13 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
     };
     let mut seen = BTreeSet::new();
     let mut found = Vec::new();
+    let mut lost_at = BTreeSet::new();
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut live = e.clone();
+        let mut lost = |d: usize| {
+            lost_at.insert(d);
+        };
         run(bi, &mut live, &mut |t, read, at, must, reader, write| {
             if !seen.insert((at.start, at.end)) {
                 return;
@@ -2127,7 +2289,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                 at,
                 by_instance: take.by_instance,
             });
-        });
+        }, &mut lost);
     }
     // `o!.1.len()` reads `o` to unwrap it, then `.1`: one read as written,
     // reported once, at the outermost.
@@ -2148,18 +2310,23 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
     let mut keep = inner.into_iter().map(|i| !i);
     found.retain(|_| keep.next().unwrap_or(true));
     found.extend(walks_astray);
+    found.extend(lost_at.into_iter().filter_map(|d| {
+        let d = &func.hand_drops[d];
+        Some(Finding::HeapDropLoses { ty: d.loses.clone()?, param: d.loses_param.clone(), at: d.at })
+    }));
     found
 }
 
 /// What a `rask_field_take` of `n` bytes from `a` empties. Out of a box
-/// (`mut b = *hb`) the hole is the box's contents, which a write over the
-/// box's slot replaces whole: `h.t = *n` with `n` the box at `h.t.a`.
+/// (`mut b = *hb`) the hole is the box's payload, which releasing the
+/// payload or writing a new box over the slot fills: `h.t = *n` with `n`
+/// the box at `h.t.a`.
 fn taken_from(frame: &Frame, a: LocalId, n: i64) -> Region {
     let len = match frame.func.local_ty(a) {
-        Some(t @ MirType::Heap(_)) => rask_layout::size_of(t, frame.target),
+        Some(MirType::Heap(t)) => rask_layout::size_of(t.as_ref(), frame.target),
         _ => n as u32,
     };
-    frame.written(a, 0, len)
+    frame.pointee(a, 0, len)
 }
 
 /// Whether the assignment around the read at `at` writes over all of the
@@ -2191,7 +2358,7 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
         let held = match (inside, hold.part) {
             (Some(container), _) => container,
             (None, Some((off, len))) => frame.written(hold.source, off, len),
-            (None, None) => frame.region(hold.source).unwrap_or(Region { root: hold.source, off: 0, len: u32::MAX }),
+            (None, None) => frame.region(hold.source).unwrap_or(Region::new(hold.source, 0, u32::MAX)),
         };
         let report = |operation, via, at| Finding::HeldChanged {
             collection: hold.collection.clone(),
@@ -2489,12 +2656,12 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     let view = |v: LocalId| func.views[&v].clone();
 
     for view in func.views.values() {
-        if view.mutable && matches!(view.kind, ViewKind::Element { .. } | ViewKind::Field) {
+        if view.mutable && matches!(view.kind, ViewKind::Element { .. } | ViewKind::Field | ViewKind::Payload | ViewKind::Pointee) {
             found.push(Finding::ViewMutable { view: view.clone(), kept: None });
         }
     }
     for (l, name, at) in &func.mut_joins {
-        let Some(v) = frame.views_in(*l).into_iter().find(|v| matches!(func.views[v].kind, ViewKind::Element { .. } | ViewKind::Field)) else { continue };
+        let Some(v) = frame.views_in(*l).into_iter().find(|v| matches!(func.views[v].kind, ViewKind::Element { .. } | ViewKind::Field | ViewKind::Payload | ViewKind::Pointee)) else { continue };
         let mut view = view(v);
         view.bound = Some((name.clone(), *at));
         view.mutable = true;
@@ -2543,7 +2710,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                 continue;
             }
             if !refilled_by_its_statement(&frame, replaces, v) {
-                let kept = frame.region(v).filter(|_| matches!(func.views[&v].kind, ViewKind::Field)).and_then(|r| kept_whole(&frame, r.root));
+                let kept = frame.region(v).filter(|_| matches!(func.views[&v].kind, ViewKind::Field | ViewKind::Payload)).and_then(|r| kept_whole(&frame, r.root));
                 found.push(Finding::ViewStored { view: view(v), into, at: stmt.span, kept });
             }
         }
@@ -2572,8 +2739,9 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         if returned.is_some_and(|l| func.parts.iter().any(|p| p.local == l) && super::lender(func, l, false).is_some()) {
             continue;
         }
-        // A container's element is its own, whoever owns the container.
-        if frame.is_element(v) {
+        // A container's element is its own, whoever owns the container, and
+        // a pointee is whoever's it is where the pointer points.
+        if frame.is_element(v) || func.views[&v].kind == ViewKind::Pointee {
             found.push(Finding::LentReturned { view: view(v), at: b.terminator.span });
             continue;
         }
@@ -2585,7 +2753,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         // holds, a resource) is still the owner's when the frame frees it,
         // returned as it is or wrapped (`return c` from a `-> Big?`).
         let read = frame.wrapped_view(v).unwrap_or(v);
-        if matches!(func.views[&read].kind, ViewKind::Field) && !moves_a_part(&frame, read) {
+        if matches!(func.views[&read].kind, ViewKind::Field | ViewKind::Payload) && !moves_a_part(&frame, read) {
             if let Some(kept) = frame.region(read).and_then(|r| kept_whole(&frame, r.root)) {
                 found.push(Finding::ViewStored { view: view(read), into: Owner::Returned, at: b.terminator.span, kept: Some(kept) });
             }

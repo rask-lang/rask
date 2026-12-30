@@ -21,11 +21,12 @@ test "add steps by the struct" {
     assert unsafe (*p).b == 2
 }
 
-test "read and replace move the whole struct" {
+// `read()` of a `Pt` is refused: `Pt` moves, so the copy and the one in
+// `xs` would both own it (tests/compile_errors/ptr_read_moves.rk).
+test "replace moves the whole struct" {
     mut xs: Vec<Pt> = [Pt(a: 1, b: 2, c: 3), Pt(a: 4, b: 5, c: 6)]
     let p = unsafe xs.as_mut_ptr()
-    let second = unsafe p.add(1).read()
-    assert second.b == 5
+    assert unsafe (*p.add(1)).b == 5
     unsafe {
         let old = p.replace(Pt(a: 7, b: 8, c: 9))
         assert old.a == 1

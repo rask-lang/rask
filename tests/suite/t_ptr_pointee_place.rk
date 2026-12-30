@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `*p` of a type that moves is a place: reading a field, calling a method,
+// iterating, cloning and a `let` that only reads all leave the value where
+// `p` points (#2805). Taking it as an owned value is refused;
+// tests/compile_errors/pointee_moves.rk holds those cases. The leak gate
+// runs this file, so a read that frees the pointee fails it.
+
+struct Named { id: i64, name: string }
+
+test "reading through a pointer to a struct leaves it in place" {
+    mut n = Named(id: 7, name: "named string well past inline size".to_uppercase())
+    let pn = &n
+    let m = unsafe *pn
+    assert m.name.len() == 34
+    assert (unsafe *pn).name.len() == 34
+    assert unsafe pn.id == 7
+    let c = (unsafe *pn).clone()
+    assert c.name == n.name
+}
+
+test "iterating and measuring through a pointer to a vec" {
+    mut v: Vec<i64> = Vec.new()
+    v.push(3)
+    v.push(4)
+    let pv = &v
+    assert (unsafe *pv).len() == 2
+    mut sum = 0
+    for x in unsafe *pv {
+        sum = sum + x
+    }
+    assert sum == 7
+    v.push(5)
+    assert v.len() == 3
+}
+
+struct Tagged { id: i64, tags: Vec<string> }
+
+test "reading the parts of what a pointer points at leaves them in place" {
+    mut t = Tagged(id: 2, tags: ["first tag well past inline size".to_uppercase()])
+    let pt = &t
+    assert (unsafe *pt).tags.len() == 1
+    assert (unsafe *pt).tags[0].len() == 31
+    let copy = (unsafe *pt).tags.clone()
+    assert copy[0] == t.tags[0]
+    let m = unsafe *pt
+    mut n = 0
+    for s in m.tags {
+        n = n + s.len()
+    }
+    assert n == 31
+    mut rows: Vec<Vec<i64>> = Vec.new()
+    rows.push([1, 2, 3])
+    let pr = &rows
+    assert (unsafe *pr)[0].len() == 3
+    let row = (unsafe *pr)[0].clone()
+    assert row[2] == 3
+}
+
+test "reading parts inside an unsafe block leaves them in place" {
+    mut n = Named(id: 9, name: "another named string past inline size".to_uppercase())
+    let pn = &n
+    let len = unsafe { (*pn).name.len() }
+    assert len == 37
+    let copy = unsafe { (*pn).name.clone() }
+    assert copy == n.name
+    mut o: Vec<string>? = Vec.from(["kept string well past the inline size".to_uppercase()])
+    let po = &o
+    let first = unsafe { (*po)![0].len() }
+    assert first == 37
+    assert o!.len() == 1
+}
