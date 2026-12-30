@@ -3,16 +3,19 @@
 
 pub mod phase;
 pub mod analysis;
+pub mod api_file;
 pub mod annotate;
 pub mod codegen;
 pub mod compile;
 pub mod run;
+pub mod expect_text;
 pub mod sim;
 pub mod agents;
 pub mod claims;
 pub mod claims_git;
 pub mod claims_tools;
 pub mod mcp;
+pub mod navigate;
 pub mod build;
 pub mod link;
 pub mod tools;

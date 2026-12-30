@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A sleeping task, or one waiting on a socket, wakes on time even when every
+// worker is busy (#2752).
+//
+// One worker, two tasks that compute until a flag goes up, and a third that
+// sleeps 20ms and then raises it. The worker only looked at its timers when it
+// had nothing to run, and a preempted spinner always leaves something to run,
+// so the sleeper stayed asleep until the spinners gave up. Each spinner gives
+// up after five seconds so a regression fails instead of hanging. A socket
+// that became readable waited the same way: only an idle worker polled.
+
+import net
+import sync.Atomic
+import time
+import time.{Duration, Instant}
+
+const WOKEN: Atomic<bool> = Atomic<bool>.new(false)
+const READ: Atomic<bool> = Atomic<bool>.new(false)
+
+func spin_until(flag: Atomic<bool>) -> bool {
+    let start = Instant.now()
+    while !flag.load() {
+        if start.elapsed().as_millis() > 5000 {
+            return false
+        }
+    }
+    return true
+}
+
+test "a sleeper wakes while every worker computes" {
+    using Multitasking(workers: 1) {
+        let a = spawn { return spin_until(WOKEN) }
+        let b = spawn { return spin_until(WOKEN) }
+        let sleeper = spawn {
+            time.sleep(Duration.millis(20))!
+            WOKEN.store(true)
+            return 0
+        }
+        assert a.join()!
+        assert b.join()!
+        sleeper.join()!
+    }
+}
+
+test "a reader wakes on its data while every worker computes" {
+    mut l = net.tcp_listen("127.0.0.1:0")!
+    ensure l.close()
+    mut c = net.tcp_connect(l.local_addr(), within: Duration.seconds(5))!
+    ensure c.close()
+    let server = l.accept()!
+    using Multitasking(workers: 1) {
+        spawn {
+            mut s = server
+            ensure s.close()
+            time.sleep(Duration.millis(20))!
+            s.write_text("hi")!
+        }.detach()
+        let reader = spawn {
+            let n = c.read_bytes()!.len()
+            READ.store(true)
+            return n
+        }
+        let a = spawn { return spin_until(READ) }
+        let b = spawn { return spin_until(READ) }
+        assert a.join()!
+        assert b.join()!
+        assert reader.join()! == 2
+    }
+}
+
+func main() {}

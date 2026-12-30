@@ -290,7 +290,7 @@ pub fn run_main(program: &'static Program, args: &[String]) -> i32 {
     // The program's main thread too: run it on one with a scaled stack.
     let main = std::thread::Builder::new()
         .name("main".to_string())
-        .stack_size(main_stack_bytes() * STACK_SCALE)
+        .stack_size((main_stack_bytes() * STACK_SCALE).min(MAX_MAIN_STACK))
         .spawn(move || {
             let ptrs: Vec<*const c_char> = argv.iter().map(|a| a.as_ptr()).collect();
             // SAFETY: once per process (the CLI runs one program), entry set above.
@@ -309,8 +309,17 @@ pub fn run_main(program: &'static Program, args: &[String]) -> i32 {
 /// How many times the native stack an interpreted program gets. Each Rask
 /// call costs the interpreter about 1 KiB of its own stack, where a native
 /// frame is tens of bytes; at 32× a recursion native finishes doesn't run out
-/// here. The stacks are reserved address space, touched only as used.
-const STACK_SCALE: usize = 32;
+/// here. An unoptimized build of the interpreter takes about 8 KiB a call, so
+/// it gets 8× that: at 32× it overflowed 256 MiB near depth 30,000, where
+/// native goes past 50,000 (#2779). The stacks are reserved address space,
+/// touched only as used.
+const STACK_SCALE: usize = if cfg!(debug_assertions) { 256 } else { 32 };
+
+/// The largest main-thread stack asked for: release's 64 MiB limit × 32. A
+/// debug build at 256× under `ulimit -s 64M` asked for 16 GiB, one mapping
+/// larger than RAM, which the kernel's overcommit check refuses, and no
+/// program started.
+const MAX_MAIN_STACK: usize = 2 << 30;
 
 /// The size a native program's main thread gets.
 fn main_stack_bytes() -> usize {

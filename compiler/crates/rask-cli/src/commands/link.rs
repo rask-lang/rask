@@ -5,6 +5,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process;
+use rask_ast::Profile;
 
 use crate::output;
 
@@ -209,7 +210,7 @@ pub fn validate_build_target(target: &str) -> Result<(), String> {
 /// where `comptime if cfg.os` picks its branch.
 pub fn build_cfg(
     target: Option<&str>,
-    profile: &str,
+    profile: &Profile,
     features: Vec<String>,
 ) -> Result<rask_compiler::CfgConfig, String> {
     let Some(t) = target else {
@@ -235,18 +236,23 @@ pub fn build_cfg(
 /// Compile flags for a profile — the ones that have to match between the
 /// cached objects and the link, or the cache would hand back objects built
 /// for a different build.
-fn profile_cflags(release: bool) -> Vec<String> {
+fn profile_cflags(profile: &Profile) -> Vec<String> {
+    let mut flags = vec![profile.opt.cflag().to_string()];
+    if profile.debug_info {
+        flags.push("-g".to_string());
+    }
+    // The runtime's own assertions follow the profile's `checks`, the same
+    // key that keeps the unsafe pointer checks (`struct.build/PR1`).
+    if profile.checks {
+        flags.push("-DRASK_DEBUG".to_string());
+    }
     // One section per function and per object, so the link can drop what
     // the program never reaches. The runtime is linked whole (every object,
     // always), and without this hello world carried all of it: json, the
     // map, sim's fault injection, 784 KB for one println.
-    let sections = ["-ffunction-sections", "-fdata-sections"];
-    if release {
-        ["-O2"].iter().chain(sections.iter()).map(|f| f.to_string()).collect()
-    } else {
-        // -g preserves DWARF; -DRASK_DEBUG turns on the runtime's own checks.
-        ["-DRASK_DEBUG", "-g"].iter().chain(sections.iter()).map(|f| f.to_string()).collect()
-    }
+    flags.push("-ffunction-sections".to_string());
+    flags.push("-fdata-sections".to_string());
+    flags
 }
 
 /// The runtime is POSIX 2008 plus two platform extensions: `dladdr` for symbol
@@ -319,13 +325,13 @@ fn runtime_cache_root() -> PathBuf {
 fn runtime_cache_key(
     config: &TargetConfig,
     runtime_dir: &Path,
-    release: bool,
+    profile: &Profile,
 ) -> String {
     let mut hasher = DefaultHasher::new();
     env!("CARGO_PKG_VERSION").hash(&mut hasher);
     config.cc.hash(&mut hasher);
     config.cc_args.hash(&mut hasher);
-    profile_cflags(release).hash(&mut hasher);
+    profile_cflags(profile).hash(&mut hasher);
     feature_cflags(config.sim).hash(&mut hasher);
     extra_cflags().hash(&mut hasher);
     config.link_flags.hash(&mut hasher);
@@ -356,13 +362,13 @@ fn runtime_cache_key(
 fn runtime_objects(
     config: &TargetConfig,
     runtime_dir: &Path,
-    release: bool,
+    profile: &Profile,
 ) -> Result<Vec<PathBuf>, String> {
-    let dir = runtime_cache_root().join(runtime_cache_key(config, runtime_dir, release));
+    let dir = runtime_cache_root().join(runtime_cache_key(config, runtime_dir, profile));
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("failed to create runtime cache dir {}: {}", dir.display(), e))?;
 
-    let profile = profile_cflags(release);
+    let profile_flags = profile_cflags(profile);
     let features = feature_cflags(config.sim);
     let extra = extra_cflags();
     let mut objects = Vec::with_capacity(config.sources.len());
@@ -382,7 +388,7 @@ fn runtime_objects(
         let tmp = dir.join(format!("{}.{}.tmp.o", stem, process::id()));
         let mut cmd = process::Command::new(&config.cc);
         cmd.args(&config.cc_args);
-        cmd.args(&profile);
+        cmd.args(&profile_flags);
         cmd.args(&features);
         // The link is -no-pie on Linux, so the objects must not be PIE either.
         if config.link_flags.iter().any(|f| f == "-no-pie") {
@@ -394,7 +400,7 @@ fn runtime_objects(
 
         let status = cmd
             .status()
-            .map_err(|e| format!("failed to run {}: {}", config.cc, e))?;
+            .map_err(|e| cc_failed(&config.cc, &e))?;
         if !status.success() {
             let _ = std::fs::remove_file(&tmp);
             return Err(format!("compiling runtime source {} failed", src));
@@ -418,7 +424,7 @@ pub fn link_executable_with(
     obj_path: &str,
     bin_path: &str,
     opts: &LinkOptions,
-    release: bool,
+    profile: &Profile,
     target: Option<&str>,
 ) -> Result<(), String> {
     let runtime_dir = find_runtime_dir()?;
@@ -434,12 +440,12 @@ pub fn link_executable_with(
         }
     }
 
-    let runtime_objs = runtime_objects(&config, &runtime_dir, release)?;
-    let companion_objs = companions(obj_path, &config, release)?;
+    let runtime_objs = runtime_objects(&config, &runtime_dir, profile)?;
+    let companion_objs = companions(obj_path, &config, profile)?;
 
     let mut cmd = process::Command::new(&config.cc);
     cmd.args(&config.cc_args);
-    for flag in profile_cflags(release) {
+    for flag in profile_cflags(profile) {
         cmd.arg(flag);
     }
     cmd.arg(obj_path); // Rask .o first: keeps our DWARF section offsets valid
@@ -471,10 +477,15 @@ pub fn link_executable_with(
     for lib in &opts.libs {
         cmd.arg(format!("-l{}", lib));
     }
+    // ld64 has no `-s`, and its `-S -x` keeps every global symbol, the
+    // runtime's C functions among them; Mach-O is stripped after the link.
+    if profile.strip && !config.macho {
+        cmd.arg("-s");
+    }
 
     let out = cmd
         .output()
-        .map_err(|e| format!("failed to run {}: {}", config.cc, e))?;
+        .map_err(|e| cc_failed(&config.cc, &e))?;
 
     // A Mach-O link doesn't copy DWARF into the executable the way ELF does.
     // ld64 writes a debug map instead — one stab per object file, naming where
@@ -483,7 +494,7 @@ pub fn link_executable_with(
     // nothing: #1184 got the sections named the Mach-O way and the info still
     // wasn't reachable from a debugger. `dsymutil` is the step that copies it
     // out of the objects into a `.dSYM` bundle while they're still there.
-    if out.status.success() && config.macho && !release && opts.keeps_binary {
+    if out.status.success() && config.macho && profile.debug_info && !profile.strip && opts.keeps_binary {
         write_dsym(bin_path);
     }
 
@@ -514,7 +525,26 @@ pub fn link_executable_with(
         }
         return Err(msg);
     }
+    if profile.strip && config.macho {
+        strip_macho(bin_path)?;
+    }
 
+    Ok(())
+}
+
+/// Drop a linked Mach-O executable's symbol table and debug info, keeping
+/// only what the dynamic loader needs (`struct.build/PR3`, `strip`).
+fn strip_macho(bin_path: &str) -> Result<(), String> {
+    let out = process::Command::new("strip")
+        .arg(bin_path)
+        .output()
+        .map_err(|e| format!("the profile strips the binary, and `strip` could not run: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "the profile strips the binary, and `strip {bin_path}` failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
     Ok(())
 }
 
@@ -532,12 +562,12 @@ pub fn shared_companions(sources: &[String], lib: &Path) -> Result<(), String> {
     }
     let out = process::Command::new(&config.cc)
         .args(&config.cc_args)
-        .args(profile_cflags(false))
+        .args(profile_cflags(&Profile::debug()))
         .args(["-shared", "-fPIC", "-o"])
         .arg(lib)
         .args(&srcs)
         .output()
-        .map_err(|e| format!("failed to run {}: {}", config.cc, e));
+        .map_err(|e| cc_failed(&config.cc, &e));
     for src in &srcs {
         let _ = std::fs::remove_file(src);
     }
@@ -548,21 +578,35 @@ pub fn shared_companions(sources: &[String], lib: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Why the C compiler couldn't be started. A missing one is the common case on
+/// a fresh machine, so it says what to install and that run and test can skip it.
+fn cc_failed(cc: &str, e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        format!(
+            "no C compiler: `{}` isn't on PATH. Native builds link with one; install gcc or clang. \
+             `rask run` and `rask test` can skip it with --interp.",
+            cc
+        )
+    } else {
+        format!("failed to run {}: {}", cc, e)
+    }
+}
+
 /// Compile the object's C companions (`rask_compiler::emit::companion_sources`)
 /// with the runtime's compiler and flags, so they're built for the same target.
-fn companions(obj_path: &str, config: &TargetConfig, release: bool) -> Result<Vec<String>, String> {
+fn companions(obj_path: &str, config: &TargetConfig, profile: &Profile) -> Result<Vec<String>, String> {
     let mut objs = Vec::new();
     for src in rask_compiler::emit::companion_sources(Path::new(obj_path)) {
         let obj = src.with_extension("o");
         let out = process::Command::new(&config.cc)
             .args(&config.cc_args)
-            .args(profile_cflags(release))
+            .args(profile_cflags(profile))
             .arg("-c")
             .arg(&src)
             .arg("-o")
             .arg(&obj)
             .output()
-            .map_err(|e| format!("failed to run {}: {}", config.cc, e))?;
+            .map_err(|e| cc_failed(&config.cc, &e))?;
         if !out.status.success() {
             return Err(format!(
                 "compiling the C beside the program ({}) failed:\n{}",

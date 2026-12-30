@@ -11,28 +11,37 @@ use super::errors::TypeError;
 use rask_ast::ty::TypeExpr;
 use super::TypeChecker;
 
-use rask_types::Type;
+use rask_types::{GenericArg, Type};
 
 impl TypeChecker {
     /// The process entry point, as the resolver picked it. A method named
     /// `main` is an ordinary method, and so is a dependency's `main`: both
     /// have callers.
-    fn is_entry_point(&self, f: &FnDecl) -> bool {
+    pub(super) fn is_entry_point(&self, f: &FnDecl) -> bool {
         self.resolved.entry == Some(f.id)
     }
 
-    /// struct.targets: what an entry point may look like. No parameters or
-    /// one `Args`, and nothing back or `void or E`. Anything else has no
-    /// caller to supply it: `func main(x: i64)` ran with garbage in `x`
-    /// natively and failed on the interpreter.
+    /// The enclosing type's `comptime` parameters, by the names the method
+    /// sees: the declaration's own inside the type body, the header's in an
+    /// `extend Buf<M>` block.
+    fn self_type_lengths(&self) -> Vec<String> {
+        let Some(Type::Generic { base, args }) = &self.current_self_type else { return Vec::new() };
+        args.iter()
+            .enumerate()
+            .filter(|(i, _)| self.types.arg_is_length(*base, *i))
+            .filter_map(|(_, GenericArg::Type(ty))| match ty.as_ref() {
+                Type::UnresolvedNamed(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// struct.targets: what an entry point may look like. No parameters, and
+    /// nothing back or `void or E`. Anything else has no caller to supply it:
+    /// `func main(x: i64)` ran with garbage in `x` natively and failed on the
+    /// interpreter. The command line is `os.args()`.
     fn check_entry_signature(&mut self, f: &FnDecl) {
-        let params: Vec<_> = f.params.iter().filter(|p| p.name != "self").collect();
-        let args_ok = match params.as_slice() {
-            [] => true,
-            [p] => p.ty.as_ref().is_some_and(|t| t.is_name("Args")),
-            _ => false,
-        };
-        if !args_ok {
+        if f.params.iter().any(|p| p.name != "self") {
             self.errors.push(TypeError::EntrySignature {
                 name: f.name.clone(),
                 problem: "takes parameters nothing supplies",
@@ -84,6 +93,8 @@ impl TypeChecker {
     /// rather than pushing inline because the scope has to come back off on
     /// every path out.
     pub(super) fn check_fn(&mut self, f: &FnDecl) {
+        // The type parameters of the type a method is for, already in scope.
+        let owner = self.types.type_params_in_scope();
         let declared: Vec<String> = f.type_params.iter().map(|tp| tp.name.clone()).collect();
         let implied: Vec<String> = rask_ast::type_params::signature_type_param_names(f)
             .into_iter()
@@ -93,11 +104,11 @@ impl TypeChecker {
         let _ = self.types.push_implied_type_params(implied);
         // A stdlib interface's default copied into a program type is the
         // stdlib's code, written against the stdlib's names (#1624).
-        self.in_code_at(f.span, |this| this.check_fn_scoped(f));
+        self.in_code_at(f.span, |this| this.check_fn_scoped(f, &owner));
         self.types.pop_type_params(outer);
     }
 
-    fn check_fn_scoped(&mut self, f: &FnDecl) {
+    fn check_fn_scoped(&mut self, f: &FnDecl, owner: &[String]) {
         let written = f.params.iter().filter_map(|p| p.ty.as_ref()).chain(f.ret_ty.as_ref());
         self.check_param_kinds(&f.type_params, written, f.span);
         // GC5: public functions must have full type annotations
@@ -176,10 +187,11 @@ impl TypeChecker {
         // own bounds, if any — a bound declared there covers every method in
         // the block, not just one with its own `where` clause (#838).
         self.current_type_param_bounds = self.current_impl_type_param_bounds.clone();
-        let saved_comptime_params = std::mem::replace(
-            &mut self.current_comptime_params,
-            f.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()).collect(),
-        );
+        // A method also sees its type's lengths: `self.v[N - 1]` inside
+        // `Buf<comptime N: usize>` reads the `N` that instance was built with.
+        let mut comptime_params = self.self_type_lengths();
+        comptime_params.extend(f.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()));
+        let saved_comptime_params = std::mem::replace(&mut self.current_comptime_params, comptime_params);
         for tp in &f.type_params {
             if !tp.bounds.is_empty() {
                 self.current_type_param_bounds
@@ -208,6 +220,9 @@ impl TypeChecker {
         let old_accumulate = self.accumulate_errors;
         let old_inferred_errors = std::mem::take(&mut self.inferred_errors);
         let resolved_for_accum = self.ctx.apply(self.current_return_type.as_ref().unwrap());
+        // The success side is already fixed (`-> T or _`, or a body that only
+        // propagates): the error union can't take a `none` (ER47, below).
+        let success_pinned = matches!(resolved_for_accum, Type::Result { .. });
         self.accumulate_errors = match &resolved_for_accum {
             Type::Var(_) => true,
             Type::Result { err, .. } => matches!(self.ctx.apply(err), Type::Var(_)),
@@ -350,7 +365,7 @@ impl TypeChecker {
         // written: `T.decode(wire)` and `reflect.DecodeWire<T>` mean something
         // only once `T` is a type. It is written out for each instance the
         // program reaches and checked there (`rask-template`).
-        let instance_checked = rask_ast::comptime_if::is_instance_checked(f);
+        let instance_checked = rask_ast::comptime_if::is_instance_checked(f, owner);
         if !instance_checked {
             for stmt in &f.body {
                 self.check_stmt(stmt);
@@ -362,10 +377,53 @@ impl TypeChecker {
 
         // ER20: Finalize error union from accumulated error types
         if self.accumulate_errors && !self.inferred_errors.is_empty() {
-            let errors = std::mem::take(&mut self.inferred_errors);
-            let error_union = Type::union_named(errors, |id| Some(self.types.type_name(id)));
             let ret = self.current_return_type.as_ref().unwrap().clone();
             let resolved_ret = self.ctx.apply(&ret);
+            // ER47: once the success side is pinned (`-> T or _`, or a body
+            // that only propagates, which is `void or _`), the return is an
+            // error union, and a `try` on an optional has no error to add:
+            // it leaves with a `none`. Collected anyway, a `-> void or _`
+            // whose body tried a `v.get(0)` came out `void?`, a type nobody
+            // can write, and both backends ran it wrong. With the whole
+            // return open, `none` alone makes it a `T?` (`return x` after
+            // `try v.get(0)`).
+            //
+            // A recursive call propagates the function's own error, still
+            // open: it adds nothing. Left in, the union held the variable it
+            // was being unified with, the unify failed without a word, and the
+            // error side came out `<error>`, which E0419 then let callers drop.
+            let own_err = match &resolved_ret {
+                Type::Result { err, .. } => match self.ctx.apply(err) {
+                    v @ Type::Var(_) => Some(v),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let mut errors = Vec::new();
+            let mut absence_refused = false;
+            for (ty, span) in std::mem::take(&mut self.inferred_errors) {
+                if own_err.as_ref().is_some_and(|v| self.ctx.apply(&ty) == *v) {
+                    continue;
+                }
+                if success_pinned && self.ctx.apply(&ty) == Type::None {
+                    absence_refused = true;
+                    self.errors.push(TypeError::TryAbsenceIntoResult {
+                        return_ty: resolved_ret.clone(),
+                        span,
+                    });
+                } else {
+                    errors.push(ty);
+                }
+            }
+            // Only recursive calls propagated: no error of its own to name,
+            // so the error side is left for whatever else pins it.
+            let error_union = if errors.is_empty() && own_err.is_some() && !absence_refused {
+                own_err.clone().expect("checked")
+            } else if errors.is_empty() {
+                Type::Error
+            } else {
+                Type::union_named(errors, |id| Some(self.types.type_name(id)))
+            };
             match &resolved_ret {
                 Type::Result { err, .. } => {
                     let resolved_err = self.ctx.apply(err);
@@ -529,7 +587,6 @@ impl TypeChecker {
         let mut unknown: Vec<String> = Vec::new();
         {
             let types = &self.types;
-            let c_namespaces = &self.c_namespaces;
             for_each_unresolved_name(ty, &mut |name: &str| {
                 if types.is_type_param_in_scope(name) {
                     return;
@@ -557,8 +614,8 @@ impl TypeChecker {
                 {
                     return;
                 }
-                // Plain identifiers only — a module path (`time.Instant`)
-                // resolves elsewhere.
+                // Plain identifiers only — a path (`time.Instant`,
+                // `libpkg.Dog`) is the resolver's to check.
                 //
                 // Case is deliberately not part of the test (PC2, #966). It
                 // used to require a leading capital, which reads sensible
@@ -571,17 +628,11 @@ impl TypeChecker {
                 // resolve. The real primitives are lowercase and land in the
                 // `builtins` check below.
                 if !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                    // `c.Rect` would have been rewritten to the header's
-                    // declaration; one still spelled that way isn't in it.
-                    let from_c_header = name.split_once('.').is_some_and(|(ns, _)| c_namespaces.contains(ns));
-                    if from_c_header && !unknown.iter().any(|u| u == name) {
-                        unknown.push(name.to_string());
-                    }
                     return;
                 }
                 if types.get_type_id(name).is_some()
                     || types.builtins.contains_key(name)
-                    || types.aliases().contains_key(name)
+                    || types.alias(name).is_some()
                     || types.is_cyclic_alias(name)
                     || rask_stdlib::mir_metadata::stdlib_type_names().contains(name)
                 {
@@ -628,7 +679,7 @@ impl TypeChecker {
             .type_names
             .keys()
             .chain(self.types.builtins.keys())
-            .chain(self.types.aliases().keys())
+            .chain(self.types.alias_names())
             .chain(rask_stdlib::mir_metadata::stdlib_type_names().iter())
             // A module isn't a type, so it's never the fix for a type position.
             // `str` used to suggest `std`, and `st` still would.
@@ -736,6 +787,54 @@ impl TypeChecker {
             }
             _ => {}
         }
+    }
+
+    /// Is this function's return type left to inference? A private function
+    /// with no `->` whose body says what it returns: a `return <value>`
+    /// (GC2), or a `try`, which gives it an error branch (GC7). Not an entry
+    /// point: with nothing written, `main` returns nothing.
+    pub(super) fn return_is_inferred(&self, f: &FnDecl) -> bool {
+        f.ret_ty.is_none()
+            && !f.is_pub
+            && !self.is_entry_point(f)
+            && (Self::body_returns_a_value(&f.body) || Self::body_propagates(&f.body))
+    }
+
+    /// Can an error leave this body through a `try`? Not one inside a closure
+    /// or `spawn` block, which leaves their own frame, nor one inside
+    /// `try { … } catch`, which goes to the handler (ER18). The handler's own
+    /// body can still propagate.
+    fn body_propagates(body: &[Stmt]) -> bool {
+        struct Finder(bool);
+        impl<'a> rask_ast::visit::Visit<'a> for Finder {
+            fn expr(&mut self, e: &'a Expr) -> bool {
+                match &e.kind {
+                    ExprKind::Closure { .. } | ExprKind::Spawn { .. } => false,
+                    // The handled block in either nesting the parser gives:
+                    // `Catch(Try(Block))` here, `Try(Catch(Block))` below.
+                    ExprKind::Catch { value, clause } if matches!(
+                        &value.kind,
+                        ExprKind::Try { expr } if matches!(expr.kind, ExprKind::Block(_))
+                    ) => {
+                        rask_ast::visit::visit_expr(&clause.body, self);
+                        false
+                    }
+                    ExprKind::Try { expr: inner } => {
+                        match &inner.kind {
+                            ExprKind::Catch { value, clause } if matches!(value.kind, ExprKind::Block(_)) => {
+                                rask_ast::visit::visit_expr(&clause.body, self);
+                            }
+                            _ => self.0 = true,
+                        }
+                        false
+                    }
+                    _ => !self.0,
+                }
+            }
+        }
+        let mut finder = Finder(false);
+        rask_ast::visit::visit_body(body, &mut finder);
+        finder.0
     }
 
     /// Does this body contain a `return <value>` anywhere?

@@ -199,7 +199,7 @@ fn first_failing_stage(code: &str) -> Option<FailStage> {
 /// diagnostic with the pass that raised it, which is what a `compile-fail`
 /// block names.
 fn check_front_end(code: &str) -> Result<(), (FailStage, String)> {
-    let config = rask_compiler::CompilerConfig::new(rask_compiler::CfgConfig::from_host("debug", vec![]));
+    let config = rask_compiler::CompilerConfig::new(rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]));
     let out = rask_compiler::check_source("<spec block>", code, &config);
     let errors: Vec<&rask_diagnostics::Diagnostic> = out
         .diagnostics
@@ -283,82 +283,21 @@ fn run_parse_fail_test(test: SpecTest) -> TestResult {
     }
 }
 
-/// Wrap code in a main function, keeping declarations at top level.
+/// A block with no `main` gets an empty one, so a block of declarations runs.
 ///
-/// Detects enum, struct, func, extend, interface declarations and keeps them
-/// outside main. Remaining statements go inside main.
+/// Top-level statements need nothing here: the parser already gathers them
+/// into `main`. Asking the parser whether a `main` exists replaces a line
+/// splitter that matched declaration keywords on text and didn't know `const`,
+/// `test`, `union` or attributes.
 fn wrap_in_main(code: &str) -> String {
-    // Already has main or @entry - use as-is
-    if code.contains("func main") || code.contains("@entry") {
-        return code.to_string();
-    }
-
-    let decl_keywords = [
-        "enum ", "struct ", "func ", "extend ", "interface ", "type ",
-        "import ", "export ", "public enum ", "public struct ",
-        "public func ", "public interface ", "public type ",
-    ];
-
-    let mut decls = String::new();
-    let mut stmts = String::new();
-    let mut in_decl = false;
-    let mut brace_depth: i32 = 0;
-
-    for line in code.lines() {
-        let trimmed = line.trim();
-
-        // Skip empty lines - add to current section
-        if trimmed.is_empty() {
-            if in_decl {
-                decls.push('\n');
-            } else {
-                stmts.push('\n');
-            }
-            continue;
-        }
-
-        // At top level (brace_depth == 0), check if this starts a declaration
-        if brace_depth == 0 && !in_decl {
-            let is_decl = decl_keywords.iter().any(|kw| trimmed.starts_with(kw));
-            if is_decl {
-                in_decl = true;
-            }
-        }
-
-        // Track braces
-        for c in trimmed.chars() {
-            match c {
-                '{' => brace_depth += 1,
-                '}' => brace_depth -= 1,
-                _ => {}
-            }
-        }
-
-        if in_decl {
-            decls.push_str(line);
-            decls.push('\n');
-            // Declaration ends when braces balance back to 0
-            if brace_depth == 0 {
-                in_decl = false;
-            }
-        } else {
-            stmts.push_str(line);
-            stmts.push('\n');
-        }
-    }
-
-    // Combine: declarations at top level, statements in main
-    let decls = decls.trim_end();
-    let stmts = stmts.trim_end();
-
-    if stmts.is_empty() && decls.is_empty() {
-        "func main() {}".to_string()
-    } else if stmts.is_empty() {
-        format!("{}\n\nfunc main() {{}}", decls)
-    } else if decls.is_empty() {
-        format!("func main() {{\n{}\n}}", stmts)
+    let lex = rask_lexer::Lexer::new(code).tokenize();
+    let parsed = rask_parser::Parser::new(lex.tokens).parse();
+    let has_main = parsed.decls.iter().any(|d| matches!(&d.kind,
+        rask_ast::decl::DeclKind::Fn(f) if f.name == "main" || rask_ast::attr::has(&f.attrs, "entry")));
+    if has_main {
+        code.to_string()
     } else {
-        format!("{}\n\nfunc main() {{\n{}\n}}", decls, stmts)
+        format!("{}\n\nfunc main() {{}}", code.trim_end())
     }
 }
 

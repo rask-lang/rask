@@ -1,0 +1,10 @@
+schema = "rask-package@1"
+
+[package]
+name = "liba"
+version = "0.1.0"
+description = "x"
+license = "MIT"
+
+[dependencies]
+bar = { path = "../other" }

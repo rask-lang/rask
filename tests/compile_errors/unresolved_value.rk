@@ -15,7 +15,7 @@ interface Greet {
     func greet(self) -> string
 }
 
-enum Two<A, B> {
+enum Two<A: Displayable, B> {
     L(A)
     R(B)
 }

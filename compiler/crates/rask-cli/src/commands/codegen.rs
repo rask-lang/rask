@@ -66,7 +66,7 @@ fn finish_pipeline(
 
 /// Dump monomorphization output for a single file.
 pub fn cmd_mono(path: &str, format: Format) {
-    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
+    let cfg = rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]);
     let (result, _source) = run_pipeline(path, format, &cfg);
     let mono = result.mono;
 
@@ -180,7 +180,7 @@ pub fn cmd_mono(path: &str, format: Format) {
 /// `before_passes` prints each function as lowering made it, the MIR the
 /// ownership check reads, instead of after every pass.
 pub fn cmd_mir(path: &str, format: Format, before_passes: bool) {
-    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
+    let cfg = rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]);
     let functions = if before_passes {
         let output = rask_compiler::compile_file(path, &crate::compiler_config(cfg));
         let Some(result) = &output.result else {
@@ -218,8 +218,8 @@ pub fn cmd_mir(path: &str, format: Format, before_passes: bool) {
 
 /// Dump MIR for a .rk file to stderr — the MIR codegen sees, after every pass.
 /// Used for debugging codegen issues.
-pub fn cmd_dump_mir(path: &str, format: Format, release: bool, target: Option<&str>) {
-    let cfg = target_cfg_or_exit(target, release);
+pub fn cmd_dump_mir(path: &str, format: Format, profile: &rask_ast::Profile, target: Option<&str>) {
+    let cfg = target_cfg_or_exit(target, profile);
     let (result, source) = run_pipeline(path, format, &cfg);
     for func in &lower_or_exit(&result, path, source.as_deref(), &rask_compiler::emit::Entry::Main) {
         eprintln!("{}", func);
@@ -230,7 +230,7 @@ pub fn cmd_dump_mir(path: &str, format: Format, release: bool, target: Option<&s
 /// any target. Lowering needs no backend, so a target codegen can't reach yet
 /// still gets its frontend and MIR checked (tests/target32_gate.sh).
 pub fn cmd_test_dump_mir(path: &str, filter: Option<&str>, format: Format, target: Option<&str>) {
-    let cfg = target_cfg_or_exit(target, false);
+    let cfg = target_cfg_or_exit(target, &rask_ast::Profile::debug());
     let mut tests = Vec::new();
     let (result, source) = run_pipeline_with(path, format, &cfg, |decls, _| {
         tests = rask_compiler::runners::extract_tests(decls, filter);
@@ -266,8 +266,7 @@ fn lower_or_exit(
 }
 
 /// The cfg for a single-file build, or exit on a target name nobody declared.
-fn target_cfg_or_exit(target: Option<&str>, release: bool) -> rask_compiler::CfgConfig {
-    let profile = if release { "release" } else { "debug" };
+fn target_cfg_or_exit(target: Option<&str>, profile: &rask_ast::Profile) -> rask_compiler::CfgConfig {
     let cfg = target
         .map_or(Ok(()), super::link::validate_target)
         .and_then(|()| super::link::build_cfg(target, profile, vec![]));
@@ -283,14 +282,13 @@ fn target_cfg_or_exit(target: Option<&str>, release: bool) -> rask_compiler::Cfg
 /// Compile a single .rk file to a native executable.
 /// Full pipeline: lex → parse → desugar → resolve → typecheck → ownership →
 /// hidden-params → mono → MIR → Cranelift codegen → link with runtime.c.
-pub fn cmd_compile(path: &str, output_path: Option<&str>, format: Format, quiet: bool, link_opts: &super::link::LinkOptions, release: bool, target: Option<&str>) {
+pub fn cmd_compile(path: &str, output_path: Option<&str>, format: Format, quiet: bool, link_opts: &super::link::LinkOptions, profile: &rask_ast::Profile, target: Option<&str>) {
     if let Some(Err(e)) = target.map(super::link::validate_build_target) {
         eprintln!("{}: {}", output::error_label(), e);
         process::exit(1);
     }
-    let cfg = target_cfg_or_exit(target, release);
+    let cfg = target_cfg_or_exit(target, profile);
     let (result, source) = run_pipeline(path, format, &cfg);
-    let build_mode = if release { rask_compiler::emit::BuildMode::Release } else { rask_compiler::emit::BuildMode::Debug };
 
     // Determine output paths
     let bin_path = match output_path {
@@ -309,8 +307,7 @@ pub fn cmd_compile(path: &str, output_path: Option<&str>, format: Format, quiet:
             if let Some(t) = target {
                 out_dir = out_dir.join(t);
             }
-            let subdir = if release { "release" } else { "debug" };
-            out_dir = out_dir.join(subdir);
+            out_dir = out_dir.join(&profile.name);
             let _ = std::fs::create_dir_all(&out_dir);
             out_dir.join(stem).to_string_lossy().to_string()
         }
@@ -319,7 +316,7 @@ pub fn cmd_compile(path: &str, output_path: Option<&str>, format: Format, quiet:
 
     let input = rask_compiler::emit::BackEnd::of(&result);
     if let Err(errors) = super::compile::emit_object(
-        &input, &rask_compiler::emit::Entry::Main, target, build_mode, &obj_path,
+        &input, &rask_compiler::emit::Entry::Main, target, profile, &obj_path,
     ) {
         for e in &errors {
             eprintln!("{}: {}", output::error_label(), e);
@@ -327,7 +324,7 @@ pub fn cmd_compile(path: &str, output_path: Option<&str>, format: Format, quiet:
         process::exit(1);
     }
 
-    if let Err(e) = super::link::link_executable_with(&obj_path, &bin_path, link_opts, release, target) {
+    if let Err(e) = super::link::link_executable_with(&obj_path, &bin_path, link_opts, profile, target) {
         eprintln!("{}: link: {}", output::error_label(), e);
         process::exit(1);
     }
@@ -342,11 +339,11 @@ pub fn cmd_compile(path: &str, output_path: Option<&str>, format: Format, quiet:
 /// Run a single .rk file in-process on the MIR interpreter (`rask-miri`):
 /// the same pipeline as `cmd_compile` up to Cranelift IR, which is then
 /// interpreted instead of compiled. `program_args[0]` is the script path.
-pub fn cmd_run_interp(path: &str, program_args: Vec<String>, format: Format) {
-    let cfg = target_cfg_or_exit(None, false);
+pub fn cmd_run_interp(path: &str, program_args: Vec<String>, format: Format, profile: &rask_ast::Profile) {
+    let cfg = target_cfg_or_exit(None, profile);
     let (result, _) = run_pipeline(path, format, &cfg);
     let input = rask_compiler::emit::BackEnd::of(&result);
-    let program = match super::compile::interp_program(&input, &rask_compiler::emit::Entry::Main) {
+    let program = match super::compile::interp_program(&input, &rask_compiler::emit::Entry::Main, profile) {
         Ok(p) => p,
         Err(errors) => {
             for e in &errors {

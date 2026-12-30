@@ -488,8 +488,9 @@ pub enum Finding {
 pub enum UnnamedDelete {
     /// A `delete` of a link this body can't vouch for.
     Delete,
-    /// A `clear`.
-    Clear,
+    /// A call that drops nodes or racks without naming them, by the name
+    /// the program wrote (`clear`, `remove_where`).
+    Dropped(String),
     /// A link this body derived, handed to a call that consumes it.
     Consumed(String),
     /// The rack handed to a `deleting` parameter.

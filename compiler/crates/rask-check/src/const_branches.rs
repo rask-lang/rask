@@ -33,9 +33,10 @@ use rask_resolve::{ResolvedProgram, SymbolKind};
 /// calls something (a `comptime func`), which only the interpreter can run.
 #[derive(Debug, Default, Clone)]
 pub struct CallConditions {
-    /// The branch each one takes, by the `comptime if` statement's id:
-    /// `true` the first, as the fold says (`FoldedStmt::Branch`).
-    pub settled: HashMap<NodeId, bool>,
+    /// The arm each one keeps, by the `comptime if` statement's id, as the
+    /// fold says (`FoldedStmt::Branch`): 0 the first `if`, 1 the first `else
+    /// if`, one past the last condition the final `else` or nothing.
+    pub settled: HashMap<NodeId, usize>,
     /// Empty both branches of the others, keeping the condition: the check
     /// that runs only so the conditions can be run, with nothing in a branch
     /// to fail it.
@@ -72,17 +73,15 @@ impl CallConditions {
     }
 }
 
-/// Can the driver settle this `comptime if` once for the whole program? Its
-/// condition calls something, and the answer is the same wherever the
-/// statement is: the condition names no type (`reflect.is_struct<T>()` differs
-/// per instance of a generic, and lowering settles it per instance) and no
-/// local or parameter (a `comptime N` differs per call). An `else if` chain is
-/// left too: the fold answers only its first condition (#2762).
+/// Can the driver settle this `comptime if` once for the whole program? A
+/// condition of its `else if` chain calls something, and the answer is the
+/// same wherever the statement is: no condition names a type
+/// (`reflect.is_struct<T>()` differs per instance of a generic, and lowering
+/// settles it per instance) or a local or parameter (a `comptime N` differs
+/// per call). The fold says which arm of the chain is kept.
 fn settleable(if_expr: &Expr, resolved: &ResolvedProgram) -> bool {
     let ExprKind::If { cond, else_branch, .. } = &if_expr.kind else { return false };
-    if matches!(else_branch.as_deref(), Some(Expr { kind: ExprKind::If { .. }, .. })) {
-        return false;
-    }
+    let conds = comptime_if::chain_conditions(cond, else_branch.as_deref());
     struct Fixed<'r>(bool, &'r ResolvedProgram);
     impl<'a> rask_ast::visit::Visit<'a> for Fixed<'_> {
         fn expr(&mut self, e: &'a Expr) -> bool {
@@ -105,8 +104,10 @@ fn settleable(if_expr: &Expr, resolved: &ResolvedProgram) -> bool {
         }
     }
     let mut fixed = Fixed(true, resolved);
-    rask_ast::visit::visit_expr(cond, &mut fixed);
-    fixed.0 && calls_something(cond)
+    for c in &conds {
+        rask_ast::visit::visit_expr(c, &mut fixed);
+    }
+    fixed.0 && conds.iter().any(|c| calls_something(c))
 }
 
 /// Does the condition call anything: `big()`, `limits.max(3)`?
@@ -228,8 +229,8 @@ impl rask_ast::rewrite::Rewrite for Fold<'_> {
             let call_condition = settleable(if_expr, self.resolved);
             let settled = if call_condition { self.calls.settled.get(&stmt.id).copied() } else { None };
             let taken = match settled {
-                Some(b) => comptime_if::parts(stmt)
-                    .and_then(|(_, then_branch, else_branch)| comptime_if::branch(b, then_branch, else_branch))
+                Some(index) => comptime_if::parts(stmt)
+                    .and_then(|(_, then_branch, else_branch)| comptime_if::arm(then_branch, else_branch, index))
                     .map(<[Stmt]>::to_vec),
                 None => self.taken(if_expr),
             };

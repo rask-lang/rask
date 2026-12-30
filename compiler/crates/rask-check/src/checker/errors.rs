@@ -86,6 +86,34 @@ impl Conversions {
     }
 }
 
+/// Why an `expect_text` call can't be what the test runner rewrites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectTextMisuse {
+    /// The expected text isn't a plain string literal (T24).
+    NotLiteral,
+    /// Named without being called (T24).
+    AsValue,
+    /// Outside a runtime `test` block: a function, a benchmark, a
+    /// `comptime test` (T25).
+    OutsideTest,
+    /// In a loop, where it would run more than once (T25).
+    InLoop,
+    /// In a closure or a task, which may run any number of times (T25).
+    InClosure,
+}
+
+impl ExpectTextMisuse {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NotLiteral => "`expect_text`'s expected text has to be a string literal",
+            Self::AsValue => "`expect_text` can only be called, not used as a value",
+            Self::OutsideTest => "`expect_text` only works directly in a `test` block",
+            Self::InLoop => "`expect_text` can't run in a loop",
+            Self::InClosure => "`expect_text` can't run in a closure or a task",
+        }
+    }
+}
+
 /// A type error.
 #[derive(Debug, thiserror::Error)]
 pub enum TypeError {
@@ -268,6 +296,9 @@ pub enum TypeError {
         /// A method on the type that answers its text fallibly
         /// (`cstring.decode`), which is the fix when there is one.
         fallible_text: Option<String>,
+        /// A type parameter whose bounds don't render it: the fix is a
+        /// bound, not a conformance.
+        type_param: bool,
         span: Span,
     },
     /// A generic instance renders a value that no block renders at its
@@ -984,6 +1015,14 @@ pub enum TypeError {
         member: String,
         span: Span,
     },
+    /// `expect_text` written where the test runner couldn't rewrite it, or
+    /// where one call would have to hold several texts (std.testing/T24,
+    /// T25).
+    #[error("{}", why.message())]
+    ExpectTextMisuse {
+        why: ExpectTextMisuse,
+        span: Span,
+    },
     /// `Named("x")` with `Named` an interface. An interface has no fields
     /// and no constructor, so there's nothing to build. The checker let it
     /// through and MIR lowering gave up (`Error("too big")`), or the binding
@@ -1142,6 +1181,9 @@ pub enum TypeError {
         ty: String,
         method: String,
         first: Span,
+        /// For two `extend` blocks with different headers: the instance
+        /// both fit (`Opt<string>` for `Opt<T>` and `Opt<string>`).
+        meets_at: Option<String>,
         span: Span,
     },
 
@@ -2489,7 +2531,7 @@ pub enum IndexErrorKind {
 }
 
 /// Where an interface requirement came from — drives the advice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterfaceBoundContext {
     /// A value boxed as `any Interface`, by `as` or by filling a slot of that
     /// type. The box needs a vtable, so the concrete type has to have the
@@ -2522,6 +2564,9 @@ pub enum InterfaceBoundContext {
     /// `where_ok` is false for a struct's or enum's parameter, whose bound
     /// is only written inline.
     ParamLacksBound { where_ok: bool },
+    /// `type Fh = Handle implements Cloneable` over a `Handle` that isn't:
+    /// the clause runs the wrapped type's methods, so it has to have them.
+    NewtypeInherits { newtype: String },
 }
 
 /// Why an `as` cast is rejected — drives the diagnostic and suggested fix.
@@ -2848,6 +2893,7 @@ impl TypeError {
             | InterfaceObjectGenericMethod { .. }
             | ErrorInterfaceMember { .. }
             | InterfaceCalled { .. }
+            | ExpectTextMisuse { .. }
             | MatchNeedsWildcard { .. }
             | BreakValueFromStatementLoop { .. }
             | ComptimeFieldNameNotString { .. }

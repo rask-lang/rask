@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The stdlib's `Shared` and `Duration` reached through an import alias while
+// the program declares a type of the same name (#2640).
+//
+// `Shared` had no declaration, so the checker carried it as the bare name
+// "Shared", and later passes looked that name up and found the program's
+// struct: `Sh.new(10)` was refused, and MIR typed the box as the program's
+// struct. An alias like `import time.Duration as Span` stood for the bare
+// name too, so `Span.millis(10)` asked the program's `Duration`.
+
+import sync
+import sync.Shared as Sh
+import time.Duration as Span
+
+struct Shared {
+    v: i64
+}
+
+extend Shared {
+    func new(v: i64) -> Shared {
+        return Shared(v: v + 1000)
+    }
+
+    func get(self) -> i64 {
+        return self.v
+    }
+}
+
+struct Duration {
+    v: i64
+}
+
+struct Holder {
+    box: Sh<i64>
+}
+
+test "the program's Shared keeps its own methods" {
+    let mine = Shared.new(1)
+    assert mine.get() == 1001
+}
+
+test "the stdlib's Shared through an alias" {
+    let theirs = Sh.new(10)
+    assert theirs.get() == 10
+    let m = Sh.mutex(5)
+    with m.write() as v {
+        v = v + 1
+    }
+    assert m.get() == 6
+}
+
+test "the stdlib's Shared through its module" {
+    let theirs = sync.Shared.new(7)
+    assert theirs.get() == 7
+}
+
+test "the stdlib's Shared in a field" {
+    let h = Holder(box: Sh.new(3))
+    assert h.box.get() == 3
+}
+
+test "the stdlib's Duration through an alias" {
+    let mine = Duration(v: 3)
+    let d = Span.millis(10)
+    assert mine.v == 3
+    assert d.as_millis() == 10
+}

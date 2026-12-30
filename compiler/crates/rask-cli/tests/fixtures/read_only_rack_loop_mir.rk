@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `walk` only reads the rack. Its loop must not register a snapshot with
+// the rack: that is a write, and two tasks reading one rack at once would
+// corrupt it (#2871). `prune` deletes, so its loop does register.
+import memory.Rack
+
+struct Node { v: i64 }
+
+func walk(r: Rack<Node>) -> i64 {
+    mut sum = 0
+    for n in r {
+        sum += n.v
+    }
+    return sum
+}
+
+func prune(deleting r: Rack<Node>) {
+    for n in r {
+        if n.v > 1 {
+            r.delete(n)
+        }
+    }
+}
+
+func main() {
+    mut r: Rack<Node> = Rack.new()
+    r.insert(Node(v: 1))
+    r.insert(Node(v: 2))
+    prune(deleting r)
+    println("{walk(r)}")
+}

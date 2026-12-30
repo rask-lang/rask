@@ -79,6 +79,19 @@ pub fn struct_type_param_names(s: &StructDecl) -> Vec<String> {
     declared_type_param_names(&s.type_params, s.fields.iter().map(|f| &f.ty))
 }
 
+/// The type parameters a method's block is written for: `T` in
+/// `extend Box<T>`.
+pub fn owner_type_param_names(target: &TypeExpr) -> Vec<String> {
+    target
+        .args()
+        .iter()
+        .filter_map(|a| match a {
+            TypeExpr::Named { path, args, .. } if path.len() == 1 && args.is_empty() => Some(path[0].clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// PC1 for an enum: explicit `<T>` plus single letters in its payload types.
 pub fn enum_type_param_names(e: &EnumDecl) -> Vec<String> {
     declared_type_param_names(

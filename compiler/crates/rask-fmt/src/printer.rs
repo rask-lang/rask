@@ -1834,6 +1834,10 @@ impl<'a> Printer<'a> {
         self.emit(")");
     }
 
+    pub(crate) fn expr(&mut self, expr: &Expr) {
+        self.format_expr(expr);
+    }
+
     fn format_expr(&mut self, expr: &Expr) {
         let outer = self.block_end;
         if expr.span.end > 0 {
@@ -1927,7 +1931,7 @@ impl<'a> Printer<'a> {
             ExprKind::Bool(b) => {
                 self.emit(if *b { "true" } else { "false" });
             }
-            ExprKind::GenericName { name, type_args } => {
+            ExprKind::GenericName { name, type_args, .. } => {
                 self.emit(name);
                 self.emit_type_args(type_args);
             }
@@ -2022,7 +2026,7 @@ impl<'a> Printer<'a> {
                 self.emit(field);
                 self.emit_type_args(type_args);
             }
-            ExprKind::OptionalField { object, field } => {
+            ExprKind::OptionalField { object, field, .. } => {
                 self.format_postfix_receiver(object);
                 self.emit("?.");
                 self.emit(field);
@@ -2884,10 +2888,10 @@ impl<'a> Printer<'a> {
                     self.emit(")");
                 }
             }
-            PatternKind::Struct { name, fields, rest } => {
+            PatternKind::Struct { name, fields, rest, .. } => {
                 self.emit(name);
                 self.emit("(");
-                for (i, (fname, fpat)) in fields.iter().enumerate() {
+                for (i, (fname, _, fpat)) in fields.iter().enumerate() {
                     if i > 0 {
                         self.emit(", ");
                     }

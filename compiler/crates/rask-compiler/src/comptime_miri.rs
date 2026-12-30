@@ -32,7 +32,7 @@ use crate::comptime_eval::{
     no_constant_form, quota_of, targets, Target, DEFAULT_BRANCH_QUOTA,
 };
 use crate::comptime_read::{Side, Typed};
-use crate::emit::{BackEnd, BuildMode, Entry};
+use crate::emit::{BackEnd, Entry};
 use crate::{comptime_fn_decls, is_comptime_init};
 
 /// Interpreted frames deep a comptime run may go (CT29).
@@ -47,8 +47,9 @@ enum Job<'a> {
     Const { key: String, decl: &'a ConstDecl, id: NodeId, span: Span, comptime: bool },
     /// A `comptime` value inside a body, as the const `name`.
     Value { name: String, expr: &'a Expr },
-    /// A `comptime if`'s condition, as the const `name`.
-    Branch { name: String, stmt: NodeId, cond: &'a Expr },
+    /// A `comptime if`'s conditions, one per link of its `else if` chain,
+    /// each as the const `name` with its index after it (`branch_const`).
+    Branch { name: String, stmt: NodeId, conds: Vec<&'a Expr> },
     /// A `comptime` block of statements, as the function `name`.
     Block { name: String, stmt: &'a Stmt, body: &'a [Stmt] },
     /// A literal its type builds (type.primitives/L9), as the const `name`.
@@ -91,7 +92,7 @@ pub(crate) fn fold(
         package_modules,
         sources,
     };
-    let (interp, emitted) = crate::emit::emit_interp(&input, &Entry::Comptime, BuildMode::Debug);
+    let (interp, emitted) = crate::emit::emit_interp(&input, &Entry::Comptime, &rask_ast::Profile::debug());
     let failed = emitted.diagnostics.iter().any(|d| d.severity == rask_diagnostics::Severity::Error);
     diags.extend(emitted.diagnostics.into_iter().filter(|d| d.severity == rask_diagnostics::Severity::Error));
     let first = jobs.iter().find_map(|j| j.span()).unwrap_or(Span::new(0, 0));
@@ -144,7 +145,7 @@ impl Job<'_> {
             Job::Const { comptime: false, .. } => None,
             Job::Const { decl, .. } => Some(decl.init.span),
             Job::Value { expr, .. } => Some(expr.span),
-            Job::Branch { cond, .. } => Some(cond.span),
+            Job::Branch { conds, .. } => conds.first().map(|c| c.span),
             Job::Block { stmt, .. } => Some(stmt.span),
             Job::Literal { conv, .. } => Some(conv.span),
             Job::Test { span, .. } => Some(*span),
@@ -176,9 +177,11 @@ fn jobs<'a>(decls: &'a [Decl], typed: &'a TypedProgram, run_tests: bool) -> Vec<
                 jobs.push(Job::Value { name: format!("__rask_ct_{}", expr.id.0), expr });
             }
             Target::Stmt(stmt) if nodes.insert(stmt.id) => match (&stmt.kind, rask_ast::comptime_if::parts(stmt)) {
-                (_, Some((cond, _, _))) => {
-                    jobs.push(Job::Branch { name: format!("__rask_ct_if_{}", stmt.id.0), stmt: stmt.id, cond })
-                }
+                (_, Some((cond, _, else_branch))) => jobs.push(Job::Branch {
+                    name: format!("__rask_ct_if_{}", stmt.id.0),
+                    stmt: stmt.id,
+                    conds: rask_ast::comptime_if::chain_conditions(cond, else_branch),
+                }),
                 (rask_ast::stmt::StmtKind::Comptime(body), None) => {
                     jobs.push(Job::Block { name: format!("__rask_ct_stmt_{}", stmt.id.0), stmt, body })
                 }
@@ -228,15 +231,27 @@ fn program(decls: &[Decl], typed: &TypedProgram, jobs: &[Job]) -> Vec<Decl> {
             init,
             is_pub: false,
             attrs: Vec::new(),
-            doc: None,
+            doc: None, name_span: rask_ast::Span::new(0, 0)
         }),
     };
     let entry = || vec![crate::runners::entry_marker()];
     for job in jobs {
         match job {
             Job::Const { .. } => {}
+            // Code that reads a local or parameter isn't lifted: at module
+            // level the name would find nothing, or a module item it shadows
+            // (`const DEBUG` read for a parameter `DEBUG`). Without a const
+            // or function to run, the job reports the read.
+            Job::Value { expr, .. } if reads_run_time_value(typed, expr) => {}
             Job::Value { name, expr } => out.push(konst(name, (*expr).clone())),
-            Job::Branch { name, cond, .. } => out.push(konst(name, (*cond).clone())),
+            Job::Branch { name, conds, .. } => {
+                for (i, cond) in conds.iter().enumerate() {
+                    if !reads_run_time_value(typed, cond) {
+                        out.push(konst(&branch_const(name, i), (*cond).clone()));
+                    }
+                }
+            }
+            Job::Block { stmt, body, .. } if block_runtime_read(typed, stmt, body).is_some() => {}
             Job::Block { name, stmt, body } => {
                 out.push(crate::runners::body_fn(stmt.id, stmt.span, name.clone(), body.to_vec(), entry()));
             }
@@ -253,6 +268,11 @@ fn program(decls: &[Decl], typed: &TypedProgram, jobs: &[Job]) -> Vec<Decl> {
         }
     }
     out
+}
+
+/// The const that holds condition `i` of the `comptime if` chain `name`.
+fn branch_const(name: &str, i: usize) -> String {
+    format!("{name}_{i}")
 }
 
 struct Run<'a, 'c> {
@@ -285,7 +305,10 @@ impl Run<'_, '_> {
             Job::Value { name, expr } => {
                 self.value(name, expr, DEFAULT_BRANCH_QUOTA, None);
             }
-            Job::Branch { name, stmt, cond } => self.branch(name, *stmt, cond),
+            Job::Branch { name, stmt, conds } => self.branch(name, *stmt, conds),
+            Job::Block { stmt, body, .. } if let Some(read) = block_runtime_read(self.typed, stmt, body) => {
+                self.diags.push(read.error());
+            }
             Job::Block { name, stmt, .. } => match call(self.program, name, DEFAULT_BRANCH_QUOTA) {
                 Ok(()) => {
                     self.folded.statements.insert(stmt.id, FoldedStmt::Ran);
@@ -321,41 +344,34 @@ impl Run<'_, '_> {
     /// variable that only exists at run time (`make(x)` with `x` a
     /// parameter), so it can't be lifted out of its function.
     fn unbuildable(&self, expr: &Expr) -> Diagnostic {
-        let mut found = None;
-        rask_ast::visit::walk_expr_pruned(expr, &mut |e| {
-            if found.is_some() {
-                return false;
-            }
-            let ExprKind::Ident(ident) = &e.kind else { return true };
-            let local = self
-                .typed
-                .resolutions
-                .get(&e.id)
-                .and_then(|sym| self.typed.symbols.get(*sym))
-                .filter(|sym| matches!(sym.kind, rask_resolve::SymbolKind::Variable { .. } | rask_resolve::SymbolKind::Parameter { .. }))
-                // A `let` inside the compile-time code itself is fine.
-                .filter(|sym| sym.span.file_id != expr.span.file_id || sym.span.start < expr.span.start || sym.span.end > expr.span.end);
-            if let Some(sym) = local {
-                found = Some((ident.clone(), e.span, sym.span));
-            }
-            true
-        });
-        match found {
-            Some((ident, at, declared)) => Diagnostic::error(format!(
-                "can't compute this at compile time: `{ident}` only has a value at run time"
-            ))
-            .with_code("E0383")
-            .with_primary(at, format!("`{ident}` is read here"))
-            .with_secondary(declared, format!("`{ident}` is declared here"))
-            .with_why(
-                "a `comptime` value is computed while compiling, so everything it reads must be known then (ctrl.comptime/CT2)",
-            )
-            .with_fix("pass a value known while compiling (a literal or a module const), or compute this at run time"),
+        match runtime_read(self.typed, expr.span, |mut f| rask_ast::visit::walk_expr_pruned(expr, &mut f)) {
+            Some(read) => read.error(),
             None => cant_build("its code can't be built to run on its own", expr.span),
         }
     }
 
-    fn branch(&mut self, name: &str, stmt: NodeId, cond: &Expr) {
+    /// Settle a `comptime if`: ask each condition of its chain in turn, as
+    /// at run time, and keep the arm of the first that holds, else the final
+    /// `else` (`FoldedStmt::Branch`). A condition after one that holds is
+    /// never run.
+    fn branch(&mut self, name: &str, stmt: NodeId, conds: &[&Expr]) {
+        let mut arm = conds.len();
+        for (i, cond) in conds.iter().enumerate() {
+            match self.condition(&branch_const(name, i), cond) {
+                Some(true) => {
+                    arm = i;
+                    break;
+                }
+                Some(false) => {}
+                None => return,
+            }
+        }
+        self.folded.statements.insert(stmt, FoldedStmt::Branch(arm));
+    }
+
+    /// Run one `comptime if` condition, built as the const `name`. `None`
+    /// when it isn't a `bool` or doesn't run, with the error said.
+    fn condition(&mut self, name: &str, cond: &Expr) -> Option<bool> {
         let checked = self.typed.node_types.get(&cond.id);
         if !matches!(checked, Some(rask_types::Type::Bool)) {
             let shown = checked.map(|t| self.typed.types.display_type(t)).unwrap_or_else(|| "?".to_string());
@@ -364,20 +380,22 @@ impl Run<'_, '_> {
                     .with_code("E0383")
                     .with_primary(cond.span, "computed here"),
             );
-            return;
+            return None;
         }
         if !self.slots.contains_key(name) {
             self.diags.push(self.unbuildable(cond));
-            return;
+            return None;
         }
         match call(self.program, &const_init_fn_name(name), DEFAULT_BRANCH_QUOTA) {
             Ok(()) => {
-                let Some(slot) = rask_miri::data_addr(self.program, &const_slot_name(name)) else { return };
+                let slot = rask_miri::data_addr(self.program, &const_slot_name(name))?;
                 // SAFETY: the thunk just stored a `bool` there.
-                let taken = unsafe { *(slot as *const u8) } != 0;
-                self.folded.statements.insert(stmt, FoldedStmt::Branch(taken));
+                Some(unsafe { *(slot as *const u8) } != 0)
             }
-            Err(stop) => self.diags.push(eval_error(&stop, cond.span)),
+            Err(stop) => {
+                self.diags.push(eval_error(&stop, cond.span));
+                None
+            }
         }
     }
 
@@ -592,6 +610,65 @@ fn reached_todo(message: Option<&str>, trace: &[rask_miri::Frame], span: Span) -
 }
 
 /// Compile-time code that couldn't be made into something to run.
+/// A name compile-time code reads that only has a value at run time: a
+/// local or parameter declared outside that code.
+struct RuntimeRead {
+    ident: String,
+    at: Span,
+    declared: Span,
+}
+
+impl RuntimeRead {
+    fn error(&self) -> Diagnostic {
+        let ident = &self.ident;
+        Diagnostic::error(format!("can't compute this at compile time: `{ident}` only has a value at run time"))
+            .with_code("E0383")
+            .with_primary(self.at, format!("`{ident}` is read here"))
+            .with_secondary(self.declared, format!("`{ident}` is declared here"))
+            .with_why(
+                "a `comptime` value is computed while compiling, so everything it reads must be known then (ctrl.comptime/CT2)",
+            )
+            .with_fix("pass a value known while compiling (a literal or a module const), or compute this at run time")
+    }
+}
+
+/// The first run-time value the compile-time code spanning `code` reads,
+/// found by resolution, so a parameter named like a module const counts.
+/// `walk` visits the code's expressions.
+fn runtime_read<'a>(
+    typed: &TypedProgram,
+    code: Span,
+    walk: impl FnOnce(&mut dyn FnMut(&'a Expr) -> bool),
+) -> Option<RuntimeRead> {
+    let mut found = None;
+    walk(&mut |e: &'a Expr| {
+        if found.is_some() {
+            return false;
+        }
+        let ExprKind::Ident(ident) = &e.kind else { return true };
+        let local = typed
+            .resolutions
+            .get(&e.id)
+            .and_then(|sym| typed.symbols.get(*sym))
+            .filter(|sym| matches!(sym.kind, rask_resolve::SymbolKind::Variable { .. } | rask_resolve::SymbolKind::Parameter { .. }))
+            // A `let` inside the compile-time code itself is fine.
+            .filter(|sym| sym.span.file_id != code.file_id || sym.span.start < code.start || sym.span.end > code.end);
+        if let Some(sym) = local {
+            found = Some(RuntimeRead { ident: ident.clone(), at: e.span, declared: sym.span });
+        }
+        true
+    });
+    found
+}
+
+fn reads_run_time_value(typed: &TypedProgram, expr: &Expr) -> bool {
+    runtime_read(typed, expr.span, |mut f| rask_ast::visit::walk_expr_pruned(expr, &mut f)).is_some()
+}
+
+fn block_runtime_read(typed: &TypedProgram, stmt: &Stmt, body: &[Stmt]) -> Option<RuntimeRead> {
+    runtime_read(typed, stmt.span, |mut f| rask_ast::visit::walk_body_pruned(body, &mut f))
+}
+
 fn cant_build(why: &str, span: Span) -> Diagnostic {
     Diagnostic::error(format!("can't compute this at compile time: {why}"))
         .with_code("E0383")

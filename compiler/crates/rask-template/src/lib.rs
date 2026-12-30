@@ -93,7 +93,7 @@ pub fn field_facts(typed: &TypedProgram, mono: &MonoProgram, ty: &Type) -> Optio
 /// A generic function whose body has comptime control to expand per instance.
 /// Generic counts a type parameter written without `<T>` (type.gradual/PC1).
 pub fn is_template(f: &FnDecl) -> bool {
-    is_generic(f) && (has_comptime_for(&f.body) || rask_ast::comptime_if::is_instance_checked(f))
+    is_generic(f) && (has_comptime_for(&f.body) || rask_ast::comptime_if::is_instance_checked(f, &[]))
 }
 
 fn is_generic(f: &FnDecl) -> bool {
@@ -275,8 +275,9 @@ fn method_sites(d: &Decl) -> Vec<(TypeExpr, &FnDecl)> {
 /// the type its block is for, has type parameters.
 fn is_method_template(target: &TypeExpr, m: &FnDecl) -> bool {
     (is_generic(m) || !target.args().is_empty())
-        && (has_comptime_for(&m.body) || rask_ast::comptime_if::decides_on_comptime_param(m))
+        && (has_comptime_for(&m.body) || rask_ast::comptime_if::decides_per_instance(m, &rask_ast::type_params::owner_type_param_names(target)))
 }
+
 
 fn is_struct(types: &rask_check::TypeTable, ty: &Type) -> bool {
     match ty {
@@ -377,7 +378,7 @@ pub fn expand_round(
         let mut ex = Expander { typed, mono, next_id, copied_from: Vec::new(), errors: Vec::new(), known: &known, unrolled: 0 };
         let copy = match site {
             Site::Free(template) => ex.expand(template, &inst.name, &inst.type_args),
-            Site::Method { target, method, block } => ex.expand_method(target, method, block, &inst.name, &inst.type_args),
+            Site::Method { target, method, block } => ex.expand_method(target, method, block, &inst.name, &inst.declared, &inst.type_args),
         };
         let shown_instance = out.instances.last().map(|(_, n)| n.clone()).unwrap_or_default();
         errors.extend(ex.errors.into_iter().map(|mut e| {
@@ -551,21 +552,16 @@ impl Expander<'_> {
         method: &FnDecl,
         block: &Decl,
         name: &str,
+        declared: &str,
         type_args: &[TypeBinding],
     ) -> Decl {
         let written = self.written(type_args);
         let concrete: HashMap<String, Type> = type_args.iter().map(|b| (b.param.clone(), b.ty.clone())).collect();
-        let base = target.last_segment().unwrap_or_default();
-        let method_name = match name.strip_prefix(&format!("{base}_")) {
-            Some(rest) => rest.to_string(),
-            None => {
-                self.errors.push(ExpandError {
-                    message: format!("`{name}` isn't named for a method of `{base}`"),
-                    span: method.span,
-                });
-                name.to_string()
-            }
-        };
+        // The instance's own type arguments, as its symbol spells them
+        // (`$Pair` in `Box_names$Pair`). The receiver's part of the symbol
+        // is left to the block the copy sits in.
+        let own_args = name.strip_prefix(declared).unwrap_or_default();
+        let method_name = format!("{}{own_args}", method.name);
         let mut copy = method.clone();
         copy.name = method_name;
         copy.type_params.clear();
@@ -587,6 +583,11 @@ impl Expander<'_> {
         };
         let values = comptime_values(&method.type_params, type_args);
         rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, typed: self.typed });
+        // Settle the instance's `comptime if`s before writing loops out: a
+        // loop in an arm this instance drops may not make sense for it
+        // (`comptime for f in reflect.fields<T>()` under `is_struct<T>()`
+        // at `T = i64`). Settle again after, for the ifs unrolling exposes.
+        decide_instance(&mut decl, self.known);
         rewrite::rewrite_decl(&mut decl, &mut Unroll { ex: self, concrete: &concrete, lenient: false });
         decide_instance(&mut decl, self.known);
         let mut fresh = FreshIds { next: self.next_id, copied_from: &mut self.copied_from };
@@ -604,6 +605,11 @@ impl Expander<'_> {
         f.name = name.to_string();
         f.type_params.clear();
         rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, values: &values, typed: self.typed });
+        // Settle the instance's `comptime if`s before writing loops out: a
+        // loop in an arm this instance drops may not make sense for it
+        // (`comptime for f in reflect.fields<T>()` under `is_struct<T>()`
+        // at `T = i64`). Settle again after, for the ifs unrolling exposes.
+        decide_instance(&mut decl, self.known);
         rewrite::rewrite_decl(&mut decl, &mut Unroll { ex: self, concrete: &concrete, lenient: false });
         decide_instance(&mut decl, self.known);
         let mut fresh = FreshIds { next: self.next_id, copied_from: &mut self.copied_from };
@@ -725,7 +731,7 @@ fn name_expr(t: &TypeExpr) -> ExprKind {
     if t.args().is_empty() {
         ExprKind::Ident(name)
     } else {
-        ExprKind::GenericName { name, type_args: t.args().to_vec() }
+        ExprKind::GenericName { name, type_args: t.args().to_vec(), name_span: rask_ast::Span::new(0, 0) }
     }
 }
 
@@ -832,7 +838,7 @@ impl Rewrite for Unroll<'_, '_> {
             let mut value = Expr { id: NodeId(0), kind: ExprKind::Comptime { body: vec![block] }, span };
             let mut fresh = FreshIds { next: &mut *self.ex.next_id, copied_from: &mut self.ex.copied_from };
             rewrite::rewrite_expr(&mut value, &mut fresh);
-            fields.push(rask_ast::expr::FieldInit { name: f.name.clone(), value });
+            fields.push(rask_ast::expr::FieldInit { name: f.name.clone(), value, name_span: rask_ast::Span::new(0, 0) });
             reflected.push(f.name.clone());
         }
     }
@@ -849,7 +855,7 @@ impl Unroll<'_, '_> {
         for stmt in stmts {
             match stmt.kind {
                 StmtKind::NamedArg { name: Expr { kind: ExprKind::String(name), .. }, value } => {
-                    out.push(rask_ast::expr::FieldInit { name, value });
+                    out.push(rask_ast::expr::FieldInit { name, value, name_span: rask_ast::Span::new(0, 0) });
                 }
                 StmtKind::NamedArg { name, .. } => self.ex.errors.push(ExpandError {
                     message: "a field's name in a `comptime for` has to be known while compiling: \
@@ -1130,8 +1136,8 @@ impl Rewrite for PayloadLoops<'_, '_, '_> {
 fn wire_kind_expr(kind: rask_check::reflect::WireKind, at: &Expr) -> ExprKind {
     let node = |kind: ExprKind| Box::new(Expr { id: at.id, kind, span: at.span });
     let module = node(ExprKind::Ident("reflect".to_string()));
-    let ty = node(ExprKind::Field { object: module, field: "WireKind".to_string(), reflected: false, type_args: Vec::new() });
-    ExprKind::Field { object: ty, field: kind.variant().to_string(), reflected: false, type_args: Vec::new() }
+    let ty = node(ExprKind::Field { object: module, field: "WireKind".to_string(), reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0) });
+    ExprKind::Field { object: ty, field: kind.variant().to_string(), reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0) }
 }
 
 /// A payload field as a field of the variant: it has no visibility or wire
@@ -1309,7 +1315,7 @@ impl Rewrite for ItemFacts<'_> {
             // `v.(f.name)` is `v.p`.
             ExprKind::DynamicField { object, field_expr } => match (&field_expr.kind, self.it) {
                 (ExprKind::Field { object: item, field, .. }, Item::Field(fact, _)) if self.is_item(item) && field == "name" => {
-                    Some(ExprKind::Field { object: object.clone(), field: fact.name.clone(), reflected: true, type_args: Vec::new() })
+                    Some(ExprKind::Field { object: object.clone(), field: fact.name.clone(), reflected: true, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0) })
                 }
                 _ => None,
             },
@@ -1372,9 +1378,17 @@ fn decide_instance(decl: &mut Decl, known: &Known) {
 /// Each `comptime if` in `stmts` whose condition the written-in facts settle,
 /// replaced by its chosen branch. One it can't settle is left for the
 /// backends, which fold a `comptime if` anywhere.
+///
+/// A `comptime for`'s body is left alone: its item can hide a module const
+/// of the same name (`comptime for x in [1, 2]` under `const x`), and the
+/// consts are what this reads a bare name as. Writing the loop out decides
+/// each item's copy once the item is written in.
 fn decide_comptime_ifs(stmts: &mut [Stmt], known: &Known) {
     struct Decide<'a, 'b>(&'a Known<'b>);
     impl Rewrite for Decide<'_, '_> {
+        fn stmt(&mut self, s: &mut Stmt) -> bool {
+            !matches!(s.kind, StmtKind::ComptimeFor { .. })
+        }
         fn body(&mut self, b: &mut Vec<Stmt>) {
             for stmt in b.iter_mut() {
                 let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts(stmt) else { continue };
@@ -1404,6 +1418,10 @@ fn decide_comptime_ifs(stmts: &mut [Stmt], known: &Known) {
 struct DecideValue<'a, 'b>(&'a Known<'b>);
 
 impl Rewrite for DecideValue<'_, '_> {
+    /// A `comptime for`'s body waits for its item (see `decide_comptime_ifs`).
+    fn stmt(&mut self, s: &mut Stmt) -> bool {
+        !matches!(s.kind, StmtKind::ComptimeFor { .. })
+    }
     fn expr(&mut self, e: &mut Expr) {
         let ExprKind::Comptime { body } = &e.kind else { return };
         let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts_in(body) else { return };

@@ -176,7 +176,7 @@ fn block_params(sig: &InferredSignature, f: &FnDecl, decls: &[Decl]) -> Vec<(Str
             let names = i.header_params.as_deref().unwrap_or_default();
             let rask_ast::ty::TypeExpr::Named { args, .. } = &i.target_ty else { return Some(Vec::new()) };
             Some(args.iter().enumerate().filter_map(|(k, a)| match a {
-                rask_ast::ty::TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 && names.contains(&path[0]) => Some((path[0].clone(), k)),
+                rask_ast::ty::TypeExpr::Named { path, args, .. } if args.is_empty() && path.len() == 1 && names.contains(&path[0]) => Some((path[0].clone(), k)),
                 _ => None,
             }).collect())
         }

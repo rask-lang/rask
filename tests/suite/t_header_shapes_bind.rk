@@ -30,7 +30,7 @@ struct Holder<T> {
     h: T
 }
 
-Holder<T?> implements Render<T> {
+Holder<T?> implements Render<T> where T: Displayable {
     public func render(self, x: T) -> string {
         if self.h == none {
             return "none x={x}"
@@ -43,7 +43,7 @@ struct Arr<T> {
     a: T
 }
 
-Arr<[T; 2]> implements Render<T> {
+Arr<[T; 2]> implements Render<T> where T: Displayable {
     public func render(self, x: T) -> string {
         return "a0={self.a[0]} x={x}"
     }
@@ -53,7 +53,7 @@ struct Bag<T> {
     items: T
 }
 
-Bag<Vec<T>> implements Render<T> {
+Bag<Vec<T>> implements Render<T> where T: Displayable {
     public func render(self, x: T) -> string {
         return "n={self.items.len()} x={x}"
     }
@@ -64,7 +64,7 @@ struct Two<A, B> {
     b: B
 }
 
-Two<B, A> implements Conv<A> {
+Two<B, A> implements Conv<A> where A: Displayable {
     public func conv(self, x: A) -> string {
         return "b={self.b} x={x}"
     }
@@ -83,7 +83,7 @@ extend Box2<T?> {
     }
 }
 
-struct Same<A, B> {
+struct Same<A: Displayable, B: Displayable> {
     a: A
     b: B
 }

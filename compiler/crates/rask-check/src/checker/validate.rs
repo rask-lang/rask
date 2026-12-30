@@ -6,6 +6,7 @@ use rask_ast::Span;
 use super::errors::TypeError;
 use rask_types::{MethodSig, SelfParam, TypeDef};
 use super::TypeChecker;
+use super::check_expr::PendingBoxing;
 
 use rask_types::Type;
 
@@ -49,6 +50,9 @@ pub(super) struct BoundObligation {
     /// `to_map`'s `where K: Hashable`, and the binding's `Map<f64, i64>`
     /// would say so again.
     pub within: Option<Span>,
+    /// The bound is an interface this newtype's `implements` clause lists,
+    /// asked of the type it wraps (type.aliases/T11).
+    pub inherited_by: Option<String>,
 }
 
 /// A binding whose type was inferred, checked against the bounds its types
@@ -148,12 +152,12 @@ impl TypeChecker {
         }
     }
 
-    /// A box made while the value's type arguments were open, asked again
-    /// now that literals have their types. Still open means nothing settles
-    /// it, and the rest of inference reports that.
-    pub(super) fn validate_pending_box_checks(&mut self) {
-        for (found, interface_name, decl, args, span) in std::mem::take(&mut self.pending_box_checks) {
-            let found = self.resolve_named(&self.ctx.apply(&found));
+    /// Boxings into `any I` made while the value's type was open, asked
+    /// again now that inference is done.
+    pub(super) fn validate_pending_boxings(&mut self) {
+        for pb in std::mem::take(&mut self.pending_boxings) {
+            let PendingBoxing { source, interface_name, decl, args, scope_bounds, span } = pb;
+            let found = self.resolve_named(&self.ctx.apply(&source));
             let args: Vec<Type> = args.iter().map(|a| self.ctx.apply(a)).collect();
             if found.has_unsolved_var() {
                 // Inference has had its say. A value nothing settled (`let s:
@@ -171,7 +175,11 @@ impl TypeChecker {
             if matches!(found, Type::Error) {
                 continue;
             }
-            if !self.boxes_as(&found, &interface_name, decl, &args) {
+            let bounds = match &found {
+                Type::UnresolvedNamed(p) => scope_bounds.get(p).cloned(),
+                _ => None,
+            };
+            if !self.boxes_as_bounded(&found, bounds, &interface_name, decl, &args) {
                 let err = self.not_boxable(&found, &interface_name, &args, span);
                 self.errors.push(err);
             }
@@ -179,7 +187,7 @@ impl TypeChecker {
     }
 
     fn check_bound_obligation(&mut self, ob: BoundObligation, reported: &mut Vec<(String, String, Span)>) {
-        let BoundObligation { ty: var, bounds, args, on_type, span, scope: _, param_bounds, in_type_decl, within } = ob;
+        let BoundObligation { ty: var, bounds, args, on_type, span, scope: _, param_bounds, in_type_decl, within, inherited_by } = ob;
         if let Some(w) = within {
             let inside = |at: &Span| at.file_id == w.file_id && w.start <= at.start && at.end <= w.end;
             if self.errors.iter().any(|e| match e {
@@ -235,6 +243,7 @@ impl TypeChecker {
                             param_bounds: Default::default(),
                             in_type_decl,
                             within: None,
+                            inherited_by: inherited_by.clone(),
                         },
                         reported,
                     ),
@@ -370,7 +379,11 @@ impl TypeChecker {
                     }
                 }
                 let mut err = self.bound_error(&ty, ty_name, interface_name, span);
-                if on_type.is_some() {
+                if let (Some(newtype), TypeError::InterfaceNotSatisfied { context, .. }) = (&inherited_by, &mut err) {
+                    if !matches!(context, super::InterfaceBoundContext::NumericBound | super::InterfaceBoundContext::CopyBound) {
+                        *context = super::InterfaceBoundContext::NewtypeInherits { newtype: newtype.clone() };
+                    }
+                } else if on_type.is_some() {
                     if let TypeError::InterfaceNotSatisfied { context, .. } = &mut err {
                         let declarable = match context {
                             super::InterfaceBoundContext::GenericBound => Some(true),
