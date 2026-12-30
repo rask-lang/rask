@@ -42,6 +42,33 @@ func again<T>(a: T, x) {
     }
 }
 
+// Two that call only each other are both uncalled.
+func ping<T>(a: T, x) {
+    if x.len() > 3 { pong(a, x) }
+}
+
+func pong<T>(a: T, x) {
+    let n = x
+    if n.len() > 5 { ping(a, x) }
+}
+
+// An uncalled generic calling a called one. Checked before the real call,
+// its error type went into `measure`'s one variable for `x`, and `measure`
+// lost the `string` its caller gave it.
+func relay<T>(a: T, x) {
+    return measure(a, x)
+}
+
+func measure<T>(a: T, x) {
+    let n = x
+    return n.len()
+}
+
+// An uncalled generic calling a function checked per call makes no copy.
+func hand<T>(a: T, x) {
+    return used(x)
+}
+
 // A function nothing calls and something does: only the called one runs.
 func used(x) {
     return x.len()
@@ -50,4 +77,5 @@ func used(x) {
 test "a called function next to uncalled ones" {
     assert used("four") == 4
     assert used([1, 2, 3]) == 3
+    assert measure(1, "abc") == 3
 }
