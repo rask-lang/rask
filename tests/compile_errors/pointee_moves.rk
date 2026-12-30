@@ -19,48 +19,48 @@ enum Shape { Circle(f64), Poly(Vec<f64>) }
 
 func pushed(p: *string, ns: *Vec<string>) {
     mut v: Vec<Vec<string>> = Vec.new()
-    v.push(unsafe *ns)                 // [E1023]
+    v.push(unsafe *ns)                 // [E1029]
 }
 
 func returned(p: *Vec<i64>) -> Vec<i64> {
     let c = unsafe *p
-    return c                           // [E1023]
+    return c                           // [E1029]
 }
 
 func bound_mut(p: *Vec<i64>) {
-    mut w = unsafe *p                  // [E1023]
+    mut w = unsafe *p                  // [E1029]
     w.push(1)
 }
 
 func in_field(p: *Vec<string>) -> Holder {
-    return Holder(names: unsafe *p)    // [E1023]
+    return Holder(names: unsafe *p)    // [E1029]
 }
 
 func parts(pn: *Named, pv: *Vec<Vec<i64>>, pt: *(Vec<i64>, i64), ps: *Shape, po: *(Vec<i64>?)) {
     mut tags: Vec<Vec<string>> = Vec.new()
-    tags.push((unsafe *pn).tags)       // [E1023]
+    tags.push((unsafe *pn).tags)       // [E1029]
     let m = unsafe *pn
-    tags.push(m.tags)                  // [E1023]
+    tags.push(m.tags)                  // [E1029]
     let Named(id, tags as t) = unsafe *pn
-    tags.push(t)                       // [E1023]
+    tags.push(t)                       // [E1029]
     mut ints: Vec<Vec<i64>> = Vec.new()
-    ints.push((unsafe *pv)[0])         // [E1023]
-    ints.push((unsafe *pt).0)          // [E1023]
-    ints.push((unsafe *po)!)           // [E1023]
-    ints.push((unsafe *po) ?? Vec.new())   // [E1023]
+    ints.push((unsafe *pv)[0])         // [E1029]
+    ints.push((unsafe *pt).0)          // [E1029]
+    ints.push((unsafe *po)!)           // [E1029]
+    ints.push((unsafe *po) ?? Vec.new())   // [E1029]
     mut fs: Vec<Vec<f64>> = Vec.new()
     match unsafe *ps {
         Shape.Circle(r) => println("{r}"),
-        Shape.Poly(xs) => fs.push(xs), // [E1023]
+        Shape.Poly(xs) => fs.push(xs), // [E1029]
     }
 }
 
 func in_block(pn: *Named, pv: *Vec<Vec<i64>>, pt: *(Vec<i64>, i64)) {
     mut tags: Vec<Vec<string>> = Vec.new()
-    tags.push(unsafe { (*pn).tags })   // [E1023]
+    tags.push(unsafe { (*pn).tags })   // [E1029]
     mut ints: Vec<Vec<i64>> = Vec.new()
-    ints.push(unsafe { (*pv)[0] })     // [E1023]
-    ints.push(unsafe { (*pt).0 })      // [E1023]
+    ints.push(unsafe { (*pv)[0] })     // [E1029]
+    ints.push(unsafe { (*pt).0 })      // [E1029]
 }
 
 // `pn.tags` is `(*pn).tags` written short: the same part of `*pn`.
@@ -68,19 +68,19 @@ struct Outer { inner: Named }
 
 func auto_deref(pn: *Named, po: *Outer) -> Vec<string> {
     mut tags: Vec<Vec<string>> = Vec.new()
-    tags.push(unsafe { po.inner.tags })   // [E1023]
-    return unsafe { pn.tags }          // [E1023]
+    tags.push(unsafe { po.inner.tags })   // [E1029]
+    return unsafe { pn.tags }          // [E1029]
 }
 
 func block_returned(pn: *Named) -> Vec<string> {
     unsafe {
         let t = (*pn).tags
-        return t                       // [E1023]
+        return t                       // [E1029]
     }
 }
 
 func tried(po: *(Vec<i64>?)) -> Vec<i64>? {
-    return try (unsafe *po)            // [E1023]
+    return try (unsafe *po)            // [E1029]
 }
 
 func main() {

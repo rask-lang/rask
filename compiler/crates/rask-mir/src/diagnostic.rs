@@ -253,7 +253,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             }
 
             HeapDropLoses { ty } => Diagnostic::error(format!("dropping this `Heap` would lose the `{ty}` in it"))
-                .with_code("E1021")
+                .with_code("E1027")
                 .with_primary(self.span, format!("the box still holds a `{ty}` here, on at least one path"))
                 .with_fix("move it out first and consume it: `mut c = *h`, then `drop(h)` frees the empty box")
                 .with_why(format!(
@@ -489,7 +489,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 Diagnostic::error(format!(
                     "this gives `{part}`, which `{holder}` still holds, on one path and a new `{ty}` on another"
                 ))
-                .with_code("E1024")
+                .with_code("E1030")
                 .with_primary(self.span, "whatever holds this value would own it on one path and only borrow it on the other")
                 .with_secondary(*part_at, format!("`{part}` stays in `{holder}`, which frees it"))
                 .with_fix(format!(
@@ -596,7 +596,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     format!("`{path}` is part of `*{pointer}` and can't move out from behind the pointer: {owner}")
                 };
                 let d = Diagnostic::error(headline)
-                    .with_code("E1023")
+                    .with_code("E1029")
                     .with_primary(self.span, format!("this would own a `{ty}` that still lives where `{pointer}` points"));
                 // The read on an earlier line (`let c = unsafe *p`, then
                 // `return c`) is worth pointing at; inside the use it isn't.

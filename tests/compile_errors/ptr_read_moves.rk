@@ -12,22 +12,22 @@ import memory.Heap
 struct Named { id: i64, name: string }
 
 func count(p: *Vec<i64>) -> usize {
-    let v = unsafe p.read()    // [E1022]
+    let v = unsafe p.read()    // [E1028]
     return v.len()
 }
 
 func peek<T>(p: *T) -> T {
-    return unsafe p.read()     // [E1022]
+    return unsafe p.read()     // [E1028]
 }
 
 func main() {
     mut n = Named(id: 7, name: "a name".to_uppercase())
     let pn = &n
     mut ns: Vec<Named> = Vec.new()
-    ns.push(unsafe pn.read())  // [E1022]
+    ns.push(unsafe pn.read())  // [E1028]
     mut h = Heap(5)
     let ph = &h
-    let h2 = unsafe ph.read()  // [E1022]
+    let h2 = unsafe ph.read()  // [E1028]
     mut v: Vec<i64> = Vec.new()
     println("{count(&v)} {ns.len()} {*h2}")
     mut s = "fine".to_uppercase()
