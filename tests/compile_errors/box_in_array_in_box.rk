@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a write reaches a box in an array inside another box while
+// something still views inside that box
+// Rejects: replacing or emptying `h.hs[1]` frees what `x` (or the loop)
+// still reads
+//
+// A box inside a box shares the outer block's byte offsets, so `h.hs[1].v`
+// can't be told apart by offset from other bytes of `h`. The checker treats
+// it as the pointer it went through, `h.hs[1]`, which holds everything
+// behind it. Before that, these compiled and read freed memory.
+
+import memory.Heap
+
+struct Big {
+    a: i64
+    v: Vec<i64>
+}
+
+struct Outer {
+    hs: [Heap<Big>; 2]
+    k: i64
+}
+
+func big(n: i64) -> Heap<Big> {
+    return Heap(Big(a: n, v: Vec.from([n, n])))
+}
+
+func replaced_during_for() {
+    mut h: Heap<Outer> = Heap(Outer(hs: [big(1), big(2)], k: 1))
+    ensure drop(h)
+    for y in h.hs[1].v {
+        // ERROR: the box the loop reads is replaced [E0814]
+        h.hs[1] = big(7)
+        println("{y}")
+    }
+}
+
+func replaced_while_viewed() {
+    mut h: Heap<Outer> = Heap(Outer(hs: [big(1), big(2)], k: 1))
+    ensure drop(h)
+    let i = h.k
+    let x = h.hs[1].v
+    if x.len() > 0 {
+        // ERROR: `x` views inside the box this may replace [E0958]
+        h.hs[i] = big(7)
+    }
+    println("{x[0]}")
+}
+
+func emptied_while_viewed() {
+    mut h: Heap<Outer> = Heap(Outer(hs: [big(1), big(2)], k: 1))
+    ensure drop(h)
+    let i = h.k
+    let x = h.hs[1].v
+    if x.len() > 0 {
+        // ERROR: `x` views the Vec this may empty [E0958]
+        h.hs[i].v.clear()
+    }
+    println("{x[0]}")
+}
+
+func main() {
+    replaced_during_for()
+    replaced_while_viewed()
+    emptied_while_viewed()
+}

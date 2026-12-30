@@ -43,6 +43,37 @@ func a_write_from_outside() {
     bump()
 }
 
+// A write to one element of a fixed array is a write to the array, as one
+// to a tuple field is. The element store wasn't counted, so these compiled
+// (#2787).
+func two_closures_over_one_element() {
+    mut arr = [1, 2, 3]
+    let a = || { arr[0] += 1 }
+    // ERROR: `arr` is already captured for writing by `a` [E0878]
+    let b = || { arr[0] += 10 }
+    a()
+    b()
+}
+
+func an_element_read_between_two_calls() {
+    mut arr = [1, 2, 3]
+    let bump = || { arr[0] += 1 }
+    bump()
+    // ERROR: `arr` is reached while `bump` still holds it [E0878]
+    println("{arr[0]}")
+    bump()
+}
+
+func an_element_at_an_index_known_when_it_runs() {
+    mut arr = [1, 2, 3]
+    let i = 1
+    let bump = || { arr[i] += 1 }
+    bump()
+    // ERROR: `arr` is reached while `bump` still holds it [E0878]
+    println("{arr[1]}")
+    bump()
+}
+
 // FIX 1: read it after the closure is done — this is MC4, and it compiles
 func read_it_afterwards() {
     mut total = 0
