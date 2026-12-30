@@ -1330,10 +1330,14 @@ impl ToDiagnostic for crate::TypeError {
                         "this points at `{}`, the slot reads `{}`",
                         from_elem, to_elem
                     ))
-                    .with_fix(format!(
-                        "build the buffer at the element type the slot wants — a `Vec<{}>` here",
-                        to_elem
-                    ))
+                    // A pointer to a scalar usually comes from a buffer's
+                    // `as_ptr()`; a pointer to anything else from `&x`.
+                    .with_fix(match to {
+                        crate::Type::RawPtr(inner) if matches!(**inner, crate::Type::Generic { .. } | crate::Type::UnresolvedGeneric { .. } | crate::Type::UnresolvedNamed(_)
+                            | crate::Type::Named(_) | crate::Type::Tuple(_) | crate::Type::Array { .. }
+                            | crate::Type::String) => format!("point at a `{}`: `&x` where `x: {}`", to_elem, to_elem),
+                        _ => format!("build the buffer at the element type the slot wants — a `Vec<{}>` here", to_elem),
+                    })
                     .with_why("a pointer's element type is part of it: nothing converts the bytes, so the other side would read a different number of them at a different stride [mem.unsafe, struct.c-interop/TM2]")
             }
 

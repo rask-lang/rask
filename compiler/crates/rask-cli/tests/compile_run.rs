@@ -1108,6 +1108,11 @@ fn raw_pointer_null_checks_follow_build_mode_and_attributes() {
     assert!(!panicked(&release_plain, "null pointer"), "{release_plain:?}");
     let debug_unchecked = run(false, &["a", "b", "c"]);
     assert!(!panicked(&debug_unchecked, "null pointer"), "{debug_unchecked:?}");
+    // Through a field of the pointee: the address read is past null (#2785).
+    let field_method = run(false, &["a", "b", "c", "d"]);
+    assert!(panicked(&field_method, "null pointer read"), "{field_method:?}");
+    let field_write = run(false, &["a", "b", "c", "d", "e"]);
+    assert!(panicked(&field_write, "null pointer write"), "{field_write:?}");
 }
 
 /// struct.build/PR1-PR4: a profile from the root's `[profiles]` builds into
@@ -4195,6 +4200,20 @@ fn check_output_with(source: &str, flags: &[&str]) -> String {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     format!("{}{}", stdout, stderr)
+}
+
+// A mistake elsewhere in the program used to stop the branch a `comptime
+// func` call drops from being dropped, so its errors were reported on top
+// of the real one (#2766). Now only the real one is.
+#[test]
+fn comptime_call_drops_branch_despite_other_error() {
+    let out = check_output(
+        "comptime func small() -> bool {\n    return true\n}\n\n\
+         func other() -> i64 {\n    return \"oops\"\n}\n\n\
+         func main() {\n    comptime if small() {\n        println(\"small\")\n    } else {\n        let s: string = 1\n    }\n}\n",
+    );
+    assert!(out.contains("Check FAILED: 1 error"), "{out}");
+    assert!(out.contains(":6:5"), "the error is the one in `other`: {out}");
 }
 
 // E1015 names where an instance was made (#2567). A function value makes

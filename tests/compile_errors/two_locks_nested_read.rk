@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a read nested inside a `Local` read still takes its own lock
+// ERROR: this expression takes 2 locks at once [E0884]
+//
+// `lw` is a `Local` box, so reading it takes no lock (#2890). The `Shared`
+// inside it is a plain one, and so is `r`: the expression below holds both of
+// their locks at once. The two-locks check ran before the types of the chain
+// were solved, so `lw.read().inner` had no type yet, its `.read()` wasn't
+// counted, and this went through once `Local` reads stopped counting.
+
+import sync.Shared
+
+struct Big {
+    a: i64
+}
+
+struct Wrap {
+    inner: Shared<Big>
+}
+
+func main() {
+    let lw = Shared.local(Wrap(inner: Shared.new(Big(a: 1))))
+    let r = Shared.new(Big(a: 7))
+    println("{lw.read().inner.read().a} {r.read().a}")
+}
