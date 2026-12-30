@@ -3880,7 +3880,9 @@ impl Resolver {
                         } else {
                             self.resolutions.insert(expr.id, sym_id);
                         }
-                    } else {
+                    } else if !self.report_missing_module(parts[0], expr.span) {
+                        // An unimported module's `csv.CsvError.MissingColumn(…)`
+                        // is "`csv` is not in scope" and nothing more.
                         self.errors.push(ResolveError::undefined(name.clone(), expr.span));
                     }
                 } else {
