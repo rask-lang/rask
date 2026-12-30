@@ -43,7 +43,7 @@ extend Pt {
     }
 
     func size<comptime M: usize>(self) -> usize {
-        return M + self.x as usize
+        return M + 1
     }
 }
 
@@ -64,7 +64,9 @@ func methods_and_variants() {
     let d = Opt<4>.Empty
     // ERROR: `Heap` takes types, and `4` is not one [E1038]
     let e: Vec<Heap<4>> = Vec.new()
-    println("{a} {b} {c} {d is Opt.Empty} {e.len()}")
+    // ERROR: `Option` takes types, and `4` is not one [E1038]
+    let f: Vec<Option<4>> = Vec.new()
+    println("{a} {b} {c} {d is Opt.Empty} {e.len()} {f.len()}")
 }
 
 func by_type<T>() -> usize {
@@ -75,7 +77,9 @@ func by_type<T>() -> usize {
 func by_length<comptime N: usize>() -> usize {
     // ERROR: `Bag`'s `T` is a type, and `N` is a `comptime` length [E1038]
     let b: Bag<N> = Bag.new()
-    return b.items.len()
+    // ERROR: `(N, i64)` takes types, and `N` is not one [E1038]
+    let t: Vec<(N, i64)> = Vec.new()
+    return b.items.len() + t.len()
 }
 
 func main() {

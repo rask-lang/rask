@@ -5744,7 +5744,10 @@ impl TypeChecker {
         let on_type = matches!(object.kind, ExprKind::Type(_))
             || matches!(object.kind, ExprKind::Ident(_) | ExprKind::GenericName { .. })
                 && object.name().is_some_and(|n| {
-                    self.lookup_local(n).is_none() && self.types.get_type_id(n).is_some()
+                    // An alias names its target's type: `Sack<i64>.size()`
+                    // calls `Bag`'s method on no value.
+                    let ty_name = self.types.alias_head(n).unwrap_or_else(|| n.to_string());
+                    self.lookup_local(n).is_none() && self.types.get_type_id(&ty_name).is_some()
                 });
         self.note_method_call(call_id, span, on_value, on_type);
 

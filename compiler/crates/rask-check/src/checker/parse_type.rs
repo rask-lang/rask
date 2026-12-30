@@ -82,26 +82,36 @@ impl TypeChecker {
     /// or a field, `check_param_kinds` judges the declaration's own names.
     pub(super) fn misplaced_type_arg(&self, ty: &Type, span: Span) -> Option<TypeError> {
         let found = std::cell::RefCell::new(None);
+        let length = |arg: &Type| match arg {
+            Type::Len(_) => true,
+            Type::UnresolvedNamed(n) => self.is_length_param(n),
+            _ => false,
+        };
         ty.contains(&|t| {
-            // `Heap<4>`, `Channel<4>`: a compiler-provided type has no
-            // declaration and takes types only.
-            if let Type::UnresolvedGeneric { name, args } = t {
-                let length = args.iter().find_map(|GenericArg::Type(arg)| match &**arg {
-                    Type::Len(_) => Some(arg),
-                    Type::UnresolvedNamed(n) if self.is_length_param(n) => Some(arg),
-                    _ => None,
-                });
-                if let Some(arg) = length {
-                    *found.borrow_mut() = Some(TypeError::TypeArgKind {
-                        name: name.clone(),
-                        param: String::new(),
-                        wants_length: false,
-                        found: self.fmt_ty(arg),
-                        span,
-                    });
-                    return true;
+            // A compiler-provided type has no declaration and takes types
+            // only: `Heap<4>`, `Channel<4>`, `Option<4>`, `N or E`, `(N, i64)`.
+            let (name, parts): (String, Vec<&Type>) = match t {
+                Type::UnresolvedGeneric { name, args } => {
+                    (name.clone(), args.iter().map(|GenericArg::Type(a)| &**a).collect())
                 }
-                return false;
+                Type::Result { ok, .. } if t.is_option() => ("Option".to_string(), vec![&**ok]),
+                Type::Result { ok, err } => ("Result".to_string(), vec![&**ok, &**err]),
+                Type::Tuple(elems) | Type::Union(elems) => (self.fmt_ty(t), elems.iter().collect()),
+                Type::Array { elem, .. } | Type::RawPtr(elem) => (self.fmt_ty(t), vec![&**elem]),
+                Type::Fn { params, ret } => {
+                    (self.fmt_ty(t), params.iter().map(|p| &p.ty).chain([&**ret]).collect())
+                }
+                _ => (String::new(), Vec::new()),
+            };
+            if let Some(arg) = parts.into_iter().find(|a| length(a)) {
+                *found.borrow_mut() = Some(TypeError::TypeArgKind {
+                    name,
+                    param: String::new(),
+                    wants_length: false,
+                    found: self.fmt_ty(arg),
+                    span,
+                });
+                return true;
             }
             let Type::Generic { base, args } = t else { return false };
             for (i, GenericArg::Type(arg)) in args.iter().enumerate() {
