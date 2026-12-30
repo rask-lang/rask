@@ -482,7 +482,6 @@ mod empty {
     empty_of!(node_ids, std::collections::HashSet<NodeId>);
     empty_of!(folded, Folded);
     empty_of!(node_names, HashMap<NodeId, String>);
-    empty_of!(nominal_map, HashMap<String, Type>);
     empty_of!(map_key_fns, HashMap<NodeId, rask_mono::MapKeyFns>);
     empty_of!(decode_defaults, HashMap<(rask_layout::LayoutKey, String), crate::FuncId>);
     empty_of!(claim_generators, HashMap<rask_types::TypeId, crate::FuncId>);
@@ -591,8 +590,6 @@ impl<'a> MirContext<'a> {
             symbols: empty::symbols(),
             unreached_consts: empty::node_ids(),
             entry: None,
-            resource_types: empty::strings(),
-            nominal_underlying: empty::nominal_map(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
         }
     }
@@ -794,15 +791,6 @@ impl<'a> MirContext<'a> {
         self
     }
 
-    pub fn with_resource_types(mut self, types: &'a std::collections::HashSet<String>) -> Self {
-        self.resource_types = types;
-        self
-    }
-
-    pub fn with_nominal_underlying(mut self, map: &'a HashMap<String, Type>) -> Self {
-        self.nominal_underlying = map;
-        self
-    }
 
 }
 
@@ -980,15 +968,6 @@ pub struct MirContext<'a> {
     /// looks like plain arithmetic either way — so it reads what the checker
     /// settled on.
     pub operator_targets: NodeMap<'a, rask_check::OperatorTarget>,
-    /// Type names marked with `@resource` — used for resource tracking ops (C1/C2).
-    pub resource_types: &'a std::collections::HashSet<String>,
-    /// Nominal newtype name → the type it wraps, as a type string.
-    ///
-    /// `type Id = u64 implements …` has no layout of its own: it *is* a u64 with a
-    /// distinct identity, so it's transparent in MIR. Without this the name
-    /// resolved to a bare `Ptr` with nothing allocated behind it, and
-    /// construction stored through an uninitialised pointer (#445).
-    pub nominal_underlying: &'a HashMap<String, Type>,
     /// Module-level const name → the MIR type its global slot holds.
     ///
     /// Filled by `compute_const_slot_types` before any function is lowered.
@@ -1410,10 +1389,6 @@ impl<'a> MirContext<'a> {
         static EMPTY_OPERATOR_TARGETS:
             std::sync::LazyLock<HashMap<NodeId, rask_check::OperatorTarget>> =
             std::sync::LazyLock::new(HashMap::new);
-        static EMPTY_RESOURCE_TYPES: std::sync::LazyLock<std::collections::HashSet<String>> =
-            std::sync::LazyLock::new(std::collections::HashSet::new);
-        static EMPTY_NOMINAL: std::sync::LazyLock<HashMap<String, Type>> =
-            std::sync::LazyLock::new(HashMap::new);
         static EMPTY_TYPE_DEFS: std::sync::LazyLock<rask_check::TypeTable> =
             std::sync::LazyLock::new(Default::default);
         MirContext {
@@ -1470,8 +1445,6 @@ impl<'a> MirContext<'a> {
             type_params: &[],
             owner_bounds: &[],
             operator_targets: NodeMap::of(&EMPTY_OPERATOR_TARGETS),
-            resource_types: &EMPTY_RESOURCE_TYPES,
-            nominal_underlying: &EMPTY_NOMINAL,
             handle_releases: Default::default(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
             inferred_fn_ret: &EMPTY_INFERRED_RET,
@@ -2622,7 +2595,11 @@ impl<'a> MirContext<'a> {
             if matches!(ty, Type::String) {
                 return true;
             }
-            match ty.head_name(self.type_names).and_then(|n| self.nominal_underlying.get(n)) {
+            let nominal = match ty {
+                Type::Named(id) | Type::Generic { base: id, .. } => self.type_defs.get_nominal_underlying(*id),
+                _ => None,
+            };
+            match nominal {
                 Some(under) => ty = under,
                 None => return false,
             }
@@ -2849,6 +2826,10 @@ pub(crate) struct LocalMeta {
     pub scalar_through_ptr: Option<MirType>,
 }
 
+/// A struct or enum met by a derived `{:debug}`: its layout and, when known,
+/// its checked type with names resolved.
+pub(super) type DebugKey = (MirType, Option<rask_types::Type>);
+
 pub struct MirLowerer<'a> {
     builder: BlockBuilder,
     /// Variable name → (local id, type)
@@ -2881,6 +2862,10 @@ pub struct MirLowerer<'a> {
     json_shapes_building: Vec<(MirType, crate::LocalId)>,
     json_encoding: Vec<MirType>,
     json_encoders: Vec<(MirType, crate::FuncId)>,
+    /// The function rendering each struct and enum's derived `{:debug}`
+    /// (#2897), keyed by the checker's type as well: a generic declaration's
+    /// instances share one layout and render their fields differently.
+    debug_renderers: Vec<(DebugKey, crate::FuncId)>,
     /// Whether the task block just lowered boxes its result.
     ///
     /// Written by `lower_closure_expecting` and read by `lower_spawn`, right
@@ -2922,6 +2907,8 @@ pub struct MirLowerer<'a> {
     /// or map, the container too: a link stored into the element is recorded
     /// against it (`emit_link_store`).
     pub(crate) placed_locals: HashMap<LocalId, Option<stmt::ElementHolder>>,
+    /// The address each placed local sits at (`bind_place`).
+    pub(crate) place_addrs: HashMap<LocalId, LocalId>,
     /// Elements the enclosing `with` blocks of this function hold open. A
     /// nested `with` naming one of them again panics like two bindings of one
     /// `with` do (mem.borrowing/W3).
@@ -3047,6 +3034,10 @@ pub struct MirLowerer<'a> {
     /// How many `ensure` bodies are being lowered. Their statements are the
     /// cleanup, not statements standing between an acquisition and it.
     in_ensure_body: u32,
+    /// The value of the expression statement lowered last. An `ensure` body's
+    /// value is its last statement's, and an `else |e|` handler branches on it
+    /// (`lower_ensure_body`).
+    last_stmt_value: Option<TypedOperand>,
     /// This body is a `test` block's, lowered as a void function by
     /// `extract_tests`. A `try` here has no caller to propagate to and ends the
     /// test instead (#932). Read off the synthetic declaration's `test_body`
@@ -3661,6 +3652,7 @@ impl<'a> MirLowerer<'a> {
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::BindPlace { dst: local, addr }));
         self.addressed_locals.insert(local);
         self.placed_locals.insert(local, None);
+        self.place_addrs.insert(local, addr);
     }
 
     /// Read `array[at]` into `dst` for a walk over the array. An element that
@@ -5230,25 +5222,13 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn is_ref_capturable(ty: &MirType) -> bool {
-        // An option, result or union is an aggregate in a stack slot like a
-        // struct, unless it is a niche option (`Link<T>?`), which is one word.
-        // Counted as scalars, a `string?` an `ensure` read got a cell of its own
-        // and its writes were stores nothing released (#1917).
-        ty.niche_none().is_none()
-            && matches!(
-                ty,
-                MirType::Struct(_)
-                    | MirType::Enum(_)
-                    | MirType::Array { .. }
-                    | MirType::Tuple(_)
-                    | MirType::Option(_)
-                    | MirType::Result { .. }
-                    | MirType::Union(_)
-                    | MirType::Ptr
-                    | MirType::RawPtr
-                    | MirType::Container(_)
-                    | MirType::Buffer
-            )
+        // Everything that lives in a stack slot, by `passed_by_address`, plus
+        // the pointer-like words a hook must read where they are now. A
+        // separate list here drifted: a `string?` counted as a scalar got a
+        // cell of its own whose writes nothing released (#1917), and an
+        // `any I` box or a SIMD vector was snapshotted, so the unwind hook
+        // read the slot's address as the value (#2859).
+        ty.passed_by_address() || matches!(ty, MirType::Ptr | MirType::RawPtr | MirType::Container(_))
     }
 
     /// The type of a closure's local for a capture: the type of the outer
@@ -5706,6 +5686,7 @@ impl<'a> MirLowerer<'a> {
             json_encoding: Vec::new(),
             json_shapes_building: Vec::new(),
             json_encoders: Vec::new(),
+            debug_renderers: Vec::new(),
             spawn_result_boxed: false,
             task_sources: Vec::new(),
             c_callback: false,
@@ -5715,6 +5696,7 @@ impl<'a> MirLowerer<'a> {
             matched_var: None,
             arm_names: None,
             placed_locals: HashMap::new(),
+            place_addrs: HashMap::new(),
             open_with_elements: Vec::new(),
             assign_loan: None,
             linear_bindings: HashMap::new(),
@@ -5742,6 +5724,7 @@ impl<'a> MirLowerer<'a> {
             field_type_hint: None,
             catch_frames: Vec::new(),
             in_ensure_body: 0,
+            last_stmt_value: None,
             in_test_body: false,
             comptime_body: false,
             keeps_own_items: false,
@@ -5801,7 +5784,7 @@ impl<'a> MirLowerer<'a> {
                 vec![this],
                 MirType::Buffer,
             ),
-            "debug" => l.debug_render_value(&this, &self_ty, Some(ty), 0)?,
+            "debug" => l.debug_render_value(&this, &self_ty, Some(ty), &expr::no_links())?,
             "hash" if matches!(ty, Type::String) => {
                 call(&mut l, FunctionRef::borrowing("string_hash"), vec![this], MirType::U64)
             }
@@ -9067,21 +9050,6 @@ mod tests {
     }
 
     #[test]
-    fn lower_ensure_with_handler() {
-        let decl = make_fn("f", vec![], None, vec![
-            ensure_stmt(
-                vec![expr_stmt(call_expr("work", vec![]))],
-                Some(("err", vec![expr_stmt(call_expr("cleanup", vec![ident_expr("err")]))])),
-            ),
-            return_stmt(None),
-        ]);
-        let f = lower_one(&decl);
-        assert!(find_ensure_push(&f));
-        assert!(find_cleanup_return(&f));
-        assert!(f.locals.iter().any(|l| l.name.as_deref() == Some("err")));
-    }
-
-    #[test]
     fn lower_unwrap_panics_on_err() {
         let decl = make_fn("f", vec![("x", "i32")], Some("i32"), vec![
             return_stmt(Some(Expr {
@@ -9280,8 +9248,6 @@ mod tests {
         let empty_try_placement = HashMap::new();
         let empty_targets = HashMap::new();
         let empty_operator_targets = HashMap::new();
-        let empty_resource_types = std::collections::HashSet::new();
-        let empty_nominal = HashMap::new();
         let empty_type_defs = rask_check::TypeTable::default();
         let ctx = MirContext {
             // No checker in a hand-built lowering unit, so there's no GC9
@@ -9339,8 +9305,6 @@ mod tests {
             type_params: &[],
             owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
-            resource_types: &empty_resource_types,
-            nominal_underlying: &empty_nominal,
             handle_releases: Default::default(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
             inferred_fn_ret: &EMPTY_INFERRED_RET,
@@ -9400,8 +9364,6 @@ mod tests {
         let empty_try_placement = HashMap::new();
         let empty_targets = HashMap::new();
         let empty_operator_targets = HashMap::new();
-        let empty_resource_types = std::collections::HashSet::new();
-        let empty_nominal = HashMap::new();
         let empty_type_defs = rask_check::TypeTable::default();
         let ctx = MirContext {
             // No checker in a hand-built lowering unit, so there's no GC9
@@ -9459,8 +9421,6 @@ mod tests {
             type_params: &[],
             owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
-            resource_types: &empty_resource_types,
-            nominal_underlying: &empty_nominal,
             handle_releases: Default::default(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
             inferred_fn_ret: &EMPTY_INFERRED_RET,
@@ -9527,8 +9487,6 @@ mod tests {
         let empty_try_placement = HashMap::new();
         let empty_targets = HashMap::new();
         let empty_operator_targets = HashMap::new();
-        let empty_resource_types = std::collections::HashSet::new();
-        let empty_nominal = HashMap::new();
         let empty_type_defs = rask_check::TypeTable::default();
         let ctx = MirContext {
             // No checker in a hand-built lowering unit, so there's no GC9
@@ -9586,8 +9544,6 @@ mod tests {
             type_params: &[],
             owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
-            resource_types: &empty_resource_types,
-            nominal_underlying: &empty_nominal,
             handle_releases: Default::default(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
             inferred_fn_ret: &EMPTY_INFERRED_RET,

@@ -1281,8 +1281,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 stmt.kind,
                 MirStmtKind::Call { .. } | MirStmtKind::ClosureCall { .. } | MirStmtKind::InterfaceCall { .. }
             ) {
-                let used: BTreeSet<LocalId> = uses::stmt_uses(stmt).into_iter().collect();
-                let mut written: Vec<LocalId> = used.iter().filter_map(|r| ref_of.get(r).copied()).collect();
+                // Looked up per name the call reads, not scanned per reference
+                // the function holds: a long function has thousands (#2934).
+                let mut read = uses::stmt_uses(stmt);
+                read.sort_by_key(|l| l.0);
+                read.dedup();
+                let mut written: Vec<LocalId> = read.iter().filter_map(|r| ref_of.get(r).copied()).collect();
                 written.sort_by_key(|l| l.0);
                 written.dedup();
                 for slot in written.into_iter().filter(|s| frame.tracked(s)) {
@@ -1295,7 +1299,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 // is what holds the value afterwards. Without this, a closure
                 // the body moved out was counted still held by the name the
                 // variable was first given, and released under it.
-                let mut lent_cells: Vec<LocalId> = used
+                let mut lent_cells: Vec<LocalId> = read
                     .iter()
                     .filter_map(|c| reaches.get(c))
                     .flat_map(|cs| cs.iter().copied())
@@ -1308,10 +1312,10 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 // e`) writes into the array it names an element of, as
                 // `reset(mutate e)` does. Missed, the array's drop landed on
                 // a stale copy and freed the replaced box twice.
-                let mut into_arrays: Vec<LocalId> = used
+                let mut into_arrays: Vec<LocalId> = reaches
                     .iter()
-                    .filter_map(|c| reaches.get(c))
-                    .flat_map(|cs| cs.iter())
+                    .filter(|(c, _)| uses::stmt_reads(stmt, **c))
+                    .flat_map(|(_, cs)| cs.iter())
                     .filter(|c| placed.contains(c))
                     .filter_map(|c| ref_of.get(c).copied())
                     .filter(|r| frame.tracked(r))
@@ -1621,11 +1625,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 kills.push(vec![cell]);
                 continue;
             }
-            // Looked up from what the statement reads, not by asking the
-            // statement about every name: that was names × statements (#2982).
-            let used: BTreeSet<LocalId> = uses::stmt_uses(stmt).into_iter().collect();
-            let mut read: Vec<LocalId> = used.iter().copied().filter(|n| names.contains(n)).collect();
-            for c in used.iter().filter(|c| reaches.contains_key(c)) {
+            let mut read = uses::stmt_uses(stmt);
+            read.sort_by_key(|l| l.0);
+            read.dedup();
+            let used = read.clone();
+            read.retain(|n| names.contains(n));
+            for c in reaches.keys().filter(|c| used.binary_search_by_key(&c.0, |l| l.0).is_ok()) {
                 read.extend(reaches[c].iter().filter(|s| !read.contains(s)).copied().collect::<Vec<_>>());
             }
             reads.push(read);

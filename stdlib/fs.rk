@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 
-// fopen, access and opendir go through the runtime rather than libc, which is
-// where sim puts its filesystem overlay (sim/B5).
+// The C calls go through the runtime rather than straight to libc. Sim puts
+// its filesystem overlay there (sim/B5), and a symbol of libc's own declared
+// here would be a second declaration of it: `import c "string.h"` would then
+// get this file's `strlen` instead of the header's, and only in builds that
+// carry fs (#2984).
 extern "C" func rask_libc_fopen(path: *u8, mode: *u8) -> *u8?
 
-extern "C" func fclose(f: *u8) -> i32
+extern "C" func rask_libc_fclose(f: *u8) -> i32
 
-extern "C" func fread(ptr: *u8, size: usize, count: usize, stream: *u8) -> usize
+extern "C" func rask_libc_fread(ptr: *u8, size: usize, count: usize, stream: *u8) -> usize
 
-extern "C" func fwrite(ptr: *u8, size: usize, count: usize, stream: *u8) -> usize
+extern "C" func rask_libc_fwrite(ptr: *u8, size: usize, count: usize, stream: *u8) -> usize
 
-extern "C" func fseek(stream: *u8, offset: c_long, whence: c_int) -> c_int
+extern "C" func rask_libc_fseek(stream: *u8, offset: i64, whence: i32) -> i32
 
-extern "C" func ftell(stream: *u8) -> c_long
+extern "C" func rask_libc_ftell(stream: *u8) -> i64
 
-extern "C" func ferror(stream: *u8) -> i32
+extern "C" func rask_libc_ferror(stream: *u8) -> i32
 
 @memory_only
 extern "C" func rask_alloc(size: i64) -> *u8
@@ -38,14 +41,14 @@ extern "C" func rask_libc_mkdir(path: *u8, mode: u32) -> i32
 
 extern "C" func rask_libc_mkdir_or_dir(path: *u8, mode: u32) -> i32
 
-extern "C" func realpath(path: *u8, resolved: *u8) -> *u8?
+extern "C" func rask_libc_realpath(path: *u8, resolved: *u8) -> *u8?
 
 @memory_only
-extern "C" func strlen(s: *u8) -> usize
+extern "C" func rask_libc_strlen(s: *u8) -> usize
 
-extern "C" func getcwd(buf: *u8, size: usize) -> *u8?
+extern "C" func rask_libc_getcwd(buf: *u8, size: usize) -> *u8?
 
-extern "C" func getenv(name: *u8) -> *u8?
+extern "C" func rask_libc_getenv(name: *u8) -> *u8?
 
 /// File system operations.
 struct fs { }
@@ -162,13 +165,13 @@ extend fs {
     /// Return the canonical, absolute form of a path.
     public func absolute_path(path: string) -> string or IoError {
         let buf = unsafe rask_alloc(4096)
-        let result = unsafe realpath(path.as_ptr(), buf)
+        let result = unsafe rask_libc_realpath(path.as_ptr(), buf)
         if result is none {
             let err = IoError.at(path)
             unsafe rask_free(buf)
             return err
         }
-        let len = unsafe strlen(buf)
+        let len = unsafe rask_libc_strlen(buf)
         let s = unsafe string.from_raw(buf, len)
         unsafe rask_free(buf)
         return s
@@ -180,30 +183,30 @@ extend fs {
             return IoError.at(from)
         }
         let dst = unsafe rask_libc_fopen(to.as_ptr(), "wb\0".as_ptr()) ?? {
-            unsafe fclose(src)
+            unsafe rask_libc_fclose(src)
             return IoError.at(to)
         }
         let buf = unsafe rask_alloc(8192)
         loop {
-            let n = unsafe fread(buf, 1, 8192, src)
+            let n = unsafe rask_libc_fread(buf, 1, 8192, src)
             let failed = if n == 0 {
-                (unsafe ferror(src)) != 0
+                (unsafe rask_libc_ferror(src)) != 0
             } else {
-                (unsafe fwrite(buf, 1, n, dst)) < n || (unsafe ferror(dst)) != 0
+                (unsafe rask_libc_fwrite(buf, 1, n, dst)) < n || (unsafe rask_libc_ferror(dst)) != 0
             }
             // errno is read before either close can touch it.
             if failed {
                 let err = IoError.last_os_error()
                 unsafe rask_free(buf)
-                unsafe fclose(src)
-                unsafe fclose(dst)
+                unsafe rask_libc_fclose(src)
+                unsafe rask_libc_fclose(dst)
                 return err
             }
             if n == 0 { break }
         }
         unsafe rask_free(buf)
-        unsafe fclose(src)
-        if (unsafe fclose(dst)) != 0 {
+        unsafe rask_libc_fclose(src)
+        if (unsafe rask_libc_fclose(dst)) != 0 {
             return IoError.last_os_error()
         }
         return
@@ -386,12 +389,12 @@ extend fs {
     /// Current working directory.
     public func current_dir() -> Path {
         let buf = unsafe rask_alloc(4096)
-        let result = unsafe getcwd(buf, 4096)
+        let result = unsafe rask_libc_getcwd(buf, 4096)
         if result is none {
             unsafe rask_free(buf)
             return Path.from(".")
         }
-        let len = unsafe strlen(buf)
+        let len = unsafe rask_libc_strlen(buf)
         let s = unsafe string.from_raw(buf, len)
         unsafe rask_free(buf)
         return Path.from(s)
@@ -399,10 +402,10 @@ extend fs {
 
     /// User home directory. none if unknown.
     public func home_dir() -> Path? {
-        let ptr = unsafe getenv("HOME\0".as_ptr()) ?? {
+        let ptr = unsafe rask_libc_getenv("HOME\0".as_ptr()) ?? {
             return none
         }
-        let len = unsafe strlen(ptr)
+        let len = unsafe rask_libc_strlen(ptr)
         let s = unsafe string.from_raw(ptr, len)
         return Path.from(s)
     }
@@ -419,9 +422,9 @@ struct RawBytes {
 /// page, whatever they hold. A short `fread` is the end of the file unless
 /// `ferror` says otherwise.
 func read_to_end(f: *u8) -> RawBytes or IoError {
-    unsafe fseek(f, 0, 2)
-    let guess = unsafe ftell(f)
-    unsafe fseek(f, 0, 0)
+    unsafe rask_libc_fseek(f, 0, 2)
+    let guess = unsafe rask_libc_ftell(f)
+    unsafe rask_libc_fseek(f, 0, 0)
     mut cap: i64 = if guess > 0 { (guess as i64) + 1 } else { 4096 }
     mut buf = unsafe rask_alloc(cap)
     mut len: i64 = 0
@@ -430,16 +433,16 @@ func read_to_end(f: *u8) -> RawBytes or IoError {
             buf = unsafe rask_realloc(buf, cap, cap * 2)
             cap = cap * 2
         }
-        let n = unsafe fread(buf.add(len.wrap<usize>()), 1, (cap - len).wrap<usize>(), f)
+        let n = unsafe rask_libc_fread(buf.add(len.wrap<usize>()), 1, (cap - len).wrap<usize>(), f)
         if n == 0 {
             // errno is read before fclose can touch it.
-            if (unsafe ferror(f)) != 0 {
+            if (unsafe rask_libc_ferror(f)) != 0 {
                 let err = IoError.last_os_error()
-                unsafe fclose(f)
+                unsafe rask_libc_fclose(f)
                 unsafe rask_free(buf)
                 return err
             }
-            unsafe fclose(f)
+            unsafe rask_libc_fclose(f)
             return RawBytes(ptr: buf, len)
         }
         len = len + n.wrap<i64>()
@@ -451,15 +454,15 @@ func read_to_end(f: *u8) -> RawBytes or IoError {
 /// the close; a caller that only checked `fwrite` would report success for
 /// data that never arrived.
 func write_all_then_close(f: *u8, ptr: *u8, size: usize) -> void or IoError {
-    let wrote = unsafe fwrite(ptr, 1, size, f)
+    let wrote = unsafe rask_libc_fwrite(ptr, 1, size, f)
     // `ferror` as well as the count: an unbuffered stream can report the
     // whole count for a write that failed.
-    if wrote < size || (unsafe ferror(f)) != 0 {
+    if wrote < size || (unsafe rask_libc_ferror(f)) != 0 {
         let err = IoError.last_os_error()
-        unsafe fclose(f)
+        unsafe rask_libc_fclose(f)
         return err
     }
-    if (unsafe fclose(f)) != 0 {
+    if (unsafe rask_libc_fclose(f)) != 0 {
         return IoError.last_os_error()
     }
     return

@@ -111,7 +111,6 @@ fn lower_then<R>(
     let type_names = input.typed.types.type_name_map();
     let interface_methods = rask_check::interface_vtable_methods(&input.typed.types);
     let interface_take_self = rask_check::interface_take_self_methods(&input.typed.types);
-    let nominal_underlying = nominal_underlying(input.typed);
     // A generic instance's body shares the original's nodes; what differs is
     // in its own records, which lowering enters per function.
     let records = rask_mono::NodeRecords::from_typed(input.typed);
@@ -127,7 +126,6 @@ fn lower_then<R>(
     .with_interface_methods(interface_methods)
     .with_interface_take_self(interface_take_self)
     .with_mono_calls(input.mono)
-    .with_nominal_underlying(&nominal_underlying)
     .with_sources(input.sources);
     if matches!(entry, Entry::Comptime) {
         ctx = ctx.running_comptime();
@@ -794,21 +792,6 @@ fn module_const_keys(decls: &[Decl], typed: &TypedProgram) -> Vec<String> {
     decls.iter()
         .filter_map(|d| match &d.kind {
             DeclKind::Const(c) => Some(rask_mir::lower::const_key(&typed.link_symbols, d, c)),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Nominal newtype symbol (`type_name`) → the type it wraps.
-///
-/// `type Id = u64 implements …` has no layout: it *is* a u64 with its own
-/// identity, so MIR treats it as transparent (#445).
-pub(crate) fn nominal_underlying(typed: &TypedProgram) -> HashMap<String, rask_types::Type> {
-    typed.types.iter().enumerate()
-        .filter_map(|(i, def)| match def {
-            rask_types::TypeDef::NominalAlias { underlying, .. } => {
-                Some((typed.types.type_name(rask_types::TypeId(i as u32)), underlying.clone()))
-            }
             _ => None,
         })
         .collect()
@@ -1482,6 +1465,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         LinkLoss::RackFreed => MoveReason::LinkRackFreed,
                         LinkLoss::RackOutOfScope => MoveReason::LinkRackOutOfScope,
                         LinkLoss::ElementFreed => MoveReason::LinkElementFreed,
+                        LinkLoss::OwnerDeleted => MoveReason::LinkOwnerDeleted,
                     };
                     let kind = if let Some(reader) = reader {
                         K::LinkReaderDead { reader, link: name, deleted_at, maybe, reason }

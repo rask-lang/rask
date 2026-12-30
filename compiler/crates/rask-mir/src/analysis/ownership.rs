@@ -44,9 +44,6 @@ use imbl::shared_ptr::RcK;
 /// of `rask compile`'s time on a 1,250-block `main` (#2733).
 type Shared<K, V> = imbl::GenericOrdMap<K, V, RcK>;
 
-mod state;
-use state::State;
-
 use crate::analysis::cfg;
 use crate::analysis::dominators::DominatorTree;
 use crate::{
@@ -342,6 +339,141 @@ enum FlagSrc {
 /// Each flag a join set up, and what it is on the way in from each
 /// predecessor, by block index.
 type GuardDefs = BTreeMap<GuardKey, Vec<(usize, FlagSrc)>>;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct State {
+    /// Each name's set is shared too, so a copy that changes one name's set
+    /// doesn't copy the others'.
+    bind: Binds,
+    own: Shared<Value, bool>,
+    /// Owned values that are ours only where a runtime flag says so.
+    guard: Shared<Value, GuardKey>,
+}
+
+impl State {
+    fn binds(&self, name: LocalId) -> BTreeSet<Bind> {
+        (*self.shared_binds(name)).clone()
+    }
+
+    /// `binds`, without copying the set.
+    fn shared_binds(&self, name: LocalId) -> Rc<BTreeSet<Bind>> {
+        self.bind.get(&name).cloned().unwrap_or_else(|| Rc::new(BTreeSet::from([Bind::Other])))
+    }
+
+    fn owned(&self, v: Value) -> bool {
+        self.own.get(&v).copied().unwrap_or(false)
+    }
+
+    /// Some name in `live` might hold `v`.
+    fn needed(&self, v: Value, live: &BTreeSet<LocalId>) -> bool {
+        live.iter().any(|n| self.mentions(*n, v))
+    }
+
+    fn mentions(&self, name: LocalId, v: Value) -> bool {
+        self.bind.get(&name).is_some_and(|s| s.iter().any(|b| b.value() == Some(v)))
+    }
+
+    /// Names that certainly hold `v` itself. What else a holder views
+    /// (`ViewAlso`) doesn't change what it holds: a box lent a struct holds
+    /// the box, and its drop is the box's. A view of `v` itself does: on that
+    /// path the name's bytes are stale (`written_through`).
+    fn holders(&self, v: Value) -> Vec<LocalId> {
+        self.bind.mentioning(v).filter(|n| self.holds(*n) == Some(v)).collect()
+    }
+
+    /// `holders` of every value at once, in one pass over the names.
+    fn held(&self) -> BTreeMap<Value, Vec<LocalId>> {
+        let mut out: BTreeMap<Value, Vec<LocalId>> = BTreeMap::new();
+        for (n, set) in self.bind.iter() {
+            if let Some(v) = held_by(set) {
+                out.entry(v).or_default().push(*n);
+            }
+        }
+        out
+    }
+
+    /// The value `name` certainly holds: `name` is one of its `holders`.
+    fn holds(&self, name: LocalId) -> Option<Value> {
+        self.bind.get(&name).and_then(|s| held_by(s))
+    }
+}
+
+/// Each name's binds, with the names that mention each value kept beside
+/// them, so finding a value's holders doesn't scan every name. Equality is
+/// the binds': the index is a function of them.
+#[derive(Clone, Debug, Default)]
+struct Binds {
+    by_name: Shared<LocalId, Rc<BTreeSet<Bind>>>,
+    mentions: Shared<Value, Rc<BTreeSet<LocalId>>>,
+}
+
+impl PartialEq for Binds {
+    fn eq(&self, other: &Self) -> bool {
+        self.by_name == other.by_name
+    }
+}
+
+impl Binds {
+    fn get(&self, name: &LocalId) -> Option<&Rc<BTreeSet<Bind>>> {
+        self.by_name.get(name)
+    }
+
+    fn contains_key(&self, name: &LocalId) -> bool {
+        self.by_name.contains_key(name)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&LocalId, &Rc<BTreeSet<Bind>>)> {
+        self.by_name.iter()
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Rc<BTreeSet<Bind>>> {
+        self.by_name.values()
+    }
+
+    fn map(&self) -> &Shared<LocalId, Rc<BTreeSet<Bind>>> {
+        &self.by_name
+    }
+
+    /// Names whose binds mention `v` in any way.
+    fn mentioning(&self, v: Value) -> impl Iterator<Item = LocalId> + '_ {
+        self.mentions.get(&v).into_iter().flat_map(|s| s.iter().copied())
+    }
+
+    fn insert(&mut self, name: LocalId, set: Rc<BTreeSet<Bind>>) {
+        let old = self.by_name.insert(name, set.clone());
+        if old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &set)) {
+            return;
+        }
+        for v in old.iter().flat_map(|o| o.iter()).filter_map(|b| b.value()) {
+            if let Some(names) = self.mentions.get_mut(&v) {
+                Rc::make_mut(names).remove(&name);
+                if names.is_empty() {
+                    self.mentions.remove(&v);
+                }
+            }
+        }
+        for v in set.iter().filter_map(|b| b.value()) {
+            Rc::make_mut(self.mentions.entry(v).or_default()).insert(name);
+        }
+    }
+
+    /// Edit `name`'s binds in place; an unbound name starts from none.
+    fn update(&mut self, name: LocalId, f: impl FnOnce(&mut BTreeSet<Bind>)) {
+        let mut set = self.by_name.get(&name).map(|s| (**s).clone()).unwrap_or_default();
+        f(&mut set);
+        self.insert(name, Rc::new(set));
+    }
+}
+
+/// The value a name bound to `set` certainly holds: exactly one value of its
+/// own, and no view of that same value.
+fn held_by(set: &BTreeSet<Bind>) -> Option<Value> {
+    let mut not_views = set.iter().filter(|b| !matches!(b, Bind::View(_)));
+    match (not_views.next(), not_views.next()) {
+        (Some(Bind::Own(v)), None) if !set.contains(&Bind::View(*v)) => Some(*v),
+        _ => None,
+    }
+}
 
 /// Per block, per name: live before each statement, then before the
 /// terminator, then on the way out. `[block][position]`.
@@ -738,7 +870,7 @@ fn apply(
             Event::Make(n) => make(st, *n, bi, si),
             Event::Alias { dst, src } => {
                 let b = st.shared_binds(*src);
-                st.set_binds(*dst, b);
+                st.bind.insert(*dst, b);
             }
             Event::Part { dst, base } => {
                 let seen: BTreeSet<Bind> = st
@@ -750,7 +882,7 @@ fn apply(
                         Bind::Other => Bind::Other,
                     })
                     .collect();
-                st.set_binds(*dst, Rc::new(seen));
+                st.bind.insert(*dst, Rc::new(seen));
             }
             Event::View { dst, base } => {
                 let seen: BTreeSet<Bind> = st
@@ -762,9 +894,9 @@ fn apply(
                     })
                     .collect();
                 if viewed.insert(*dst) {
-                    st.set_binds(*dst, Rc::new(seen));
+                    st.bind.insert(*dst, Rc::new(seen));
                 } else {
-                    st.edit_binds(*dst, |cur| {
+                    st.bind.update(*dst, |cur| {
                         cur.extend(seen);
                         if cur.len() > 1 {
                             cur.remove(&Bind::Other);
@@ -779,7 +911,7 @@ fn apply(
                     .filter_map(|b| b.value())
                     .map(Bind::View)
                     .collect();
-                st.edit_binds(*dst, |cur| cur.extend(seen));
+                st.bind.update(*dst, |cur| cur.extend(seen));
             }
             Event::StoredViews { dst, base } => {
                 let held = st.binds(*base);
@@ -789,7 +921,7 @@ fn apply(
                             st.own.insert(v, false);
                         }
                     }
-                    st.set_binds(*dst, Rc::new(held));
+                    st.bind.insert(*dst, Rc::new(held));
                 }
             }
             Event::Lends { dst, base } => {
@@ -803,7 +935,7 @@ fn apply(
                 if seen.is_empty() {
                     seen.insert(Bind::Other);
                 }
-                st.set_binds(*dst, Rc::new(seen));
+                st.bind.insert(*dst, Rc::new(seen));
             }
             Event::WrapsPart { dst, base } => {
                 for b in st.binds(*dst) {
@@ -820,7 +952,7 @@ fn apply(
                         Bind::Other => Bind::Other,
                     })
                     .collect();
-                st.set_binds(*dst, Rc::new(seen));
+                st.bind.insert(*dst, Rc::new(seen));
             }
             // A field joined with other values on its way into a join
             // (`frees.rs` pushes these): when the name holds the field on
@@ -860,11 +992,11 @@ fn apply(
                         st.guard.insert(Value { block: bi as u32, at: si as u32, name: *dst }, g);
                     }
                 } else {
-                    st.set_binds(*dst, Rc::new(BTreeSet::from([Bind::Other])));
+                    st.bind.insert(*dst, Rc::new(BTreeSet::from([Bind::Other])));
                 }
             }
             Event::Other(n) => {
-                st.set_binds(*n, Rc::new(BTreeSet::from([Bind::Other])));
+                st.bind.insert(*n, Rc::new(BTreeSet::from([Bind::Other])));
             }
             Event::HandOver(n) => hand_over(st, moved, *n),
             Event::Fill(n) => {
@@ -872,10 +1004,12 @@ fn apply(
                 let only = (held.len() == 1).then(|| *held.iter().next().unwrap());
                 match only {
                     // Writing into something that isn't ours is a field of it.
-                    Some(Bind::Other) if st.is_bound(*n) => {}
+                    Some(Bind::Other) if st.bind.contains_key(n) => {}
                     Some(Bind::Own(v))
                         if st.owned(v)
-                            && !st.naming_as(Bind::Own(v)).any(|m| m != *n && live_after.contains(&m)) =>
+                            && !live_after.iter().any(|m| {
+                                m != n && st.bind.get(m).is_some_and(|s| s.contains(&Bind::Own(v)))
+                            }) =>
                     {
                         updates.insert((bi, si));
                         written_through(st, *n);
@@ -899,7 +1033,7 @@ fn apply(
                         }
                         Some(first) => {
                             let b = st.shared_binds(first);
-                            st.set_binds(taken, b);
+                            st.bind.insert(taken, b);
                         }
                     }
                 }
@@ -924,9 +1058,13 @@ fn written_through(st: &mut State, n: LocalId) {
         })
         .collect();
     for v in mine {
-        let holders: Vec<LocalId> = st.naming_as(Bind::Own(v)).filter(|m| *m != n).collect();
+        let holders: Vec<LocalId> = st
+            .bind
+            .mentioning(v)
+            .filter(|m| *m != n && st.bind.get(m).is_some_and(|set| set.contains(&Bind::Own(v))))
+            .collect();
         for m in holders {
-            st.edit_binds(m, |set| {
+            st.bind.update(m, |set| {
                 set.remove(&Bind::Own(v));
                 set.insert(Bind::View(v));
             });
@@ -1070,7 +1208,7 @@ fn hand_over(st: &mut State, moved: &MovedParts, n: LocalId) {
                 }
             }
         }
-        st.set_binds(n, Rc::new(BTreeSet::from([Bind::Other])));
+        st.bind.insert(n, Rc::new(BTreeSet::from([Bind::Other])));
         return;
     }
     // A field moved out of a struct the frame owns leaves the rest of it
@@ -1078,7 +1216,7 @@ fn hand_over(st: &mut State, moved: &MovedParts, n: LocalId) {
     // The name stops standing for the struct, so that what it was handed to
     // doesn't keep the rest of it needed.
     if field_taken_from(st, moved, n).is_some() {
-        st.set_binds(n, Rc::new(BTreeSet::from([Bind::Other])));
+        st.bind.insert(n, Rc::new(BTreeSet::from([Bind::Other])));
         return;
     }
     for b in st.binds(n) {
@@ -1100,13 +1238,16 @@ fn make(st: &mut State, n: LocalId, bi: usize, si: usize) {
     // of its own, named for a name still holding it, and is released when
     // that name dies.
     if st.owned(v) {
-        let holder = st.naming_as(Bind::Own(v)).find(|k| *k != n);
+        let holder = st
+            .bind
+            .mentioning(v)
+            .find(|k| *k != n && st.bind.get(k).is_some_and(|b| b.contains(&Bind::Own(v))));
         if let Some(holder) = holder {
             let old = Value { block: bi as u32, at: si as u32, name: holder };
-            let naming: Vec<LocalId> = st.naming(v).collect();
+            let naming: Vec<LocalId> = st.bind.mentioning(v).collect();
             for k in naming {
-                let binds = st.shared_binds(k);
-                let moved: BTreeSet<Bind> = binds
+                let moved: BTreeSet<Bind> = st
+                    .shared_binds(k)
                     .iter()
                     .map(|b| match *b {
                         Bind::Own(x) if x == v => Bind::Own(old),
@@ -1115,7 +1256,7 @@ fn make(st: &mut State, n: LocalId, bi: usize, si: usize) {
                         b => b,
                     })
                     .collect();
-                st.set_binds(k, Rc::new(moved));
+                st.bind.insert(k, Rc::new(moved));
             }
             st.own.insert(old, true);
             if let Some(g) = st.guard.remove(&v) {
@@ -1123,7 +1264,7 @@ fn make(st: &mut State, n: LocalId, bi: usize, si: usize) {
             }
         }
     }
-    st.set_binds(n, Rc::new(BTreeSet::from([Bind::Own(v)])));
+    st.bind.insert(n, Rc::new(BTreeSet::from([Bind::Own(v)])));
     st.own.insert(v, true);
     st.guard.remove(&v);
 }
@@ -1191,15 +1332,15 @@ fn join(
 
     let mut names: BTreeSet<LocalId> = BTreeSet::new();
     for st in &seen[1..] {
-        names.extend(seen[0].bound_differently(st));
+        names.extend(seen[0].bind.map().diff(st.bind.map()).map(|d| *diff_key(d)));
     }
     for n in names {
         let sets: Vec<Rc<BTreeSet<Bind>>> = seen.iter().map(|st| st.shared_binds(n)).collect();
         if sets.iter().all(|s| *s == sets[0]) {
             // Never bound on any path stays unbound, so a later store makes a
             // value rather than writing a field of something foreign.
-            if seen.iter().any(|st| st.is_bound(n)) {
-                out.set_binds(n, sets[0].clone());
+            if seen.iter().any(|st| st.bind.contains_key(&n)) {
+                out.bind.insert(n, sets[0].clone());
             }
             continue;
         }
@@ -1272,7 +1413,7 @@ fn join(
                 joined.push(j);
                 let mut held = views;
                 held.insert(Bind::Own(j));
-                out.set_binds(n, Rc::new(held));
+                out.bind.insert(n, Rc::new(held));
                 continue;
             }
         }
@@ -1280,7 +1421,7 @@ fn join(
         for s in sets {
             u.extend(s.iter().copied());
         }
-        out.set_binds(n, Rc::new(u));
+        out.bind.insert(n, Rc::new(u));
     }
 
     // A value ours on every way in stays ours. One ours on some ways in and
@@ -1341,13 +1482,13 @@ fn join(
     // name to be released under at the return (#2038).
     for (v, ours) in &flagged {
         let mut narrowed: Vec<(LocalId, Bind)> = Vec::new();
-        for (n, set) in out.bindings() {
+        for (n, set) in out.bind.iter() {
             if set.len() < 2 {
                 continue;
             }
             let mut held: Option<Bind> = None;
             let fits = seen.iter().enumerate().all(|(k, st)| {
-                let s = st.binds(n);
+                let s = st.binds(*n);
                 if !ours[k] {
                     return s.iter().all(|b| b.value().is_none_or(|w| !st.owned(w)));
                 }
@@ -1361,11 +1502,11 @@ fn join(
                 }
             });
             if let (true, Some(b)) = (fits, held) {
-                narrowed.push((n, b));
+                narrowed.push((*n, b));
             }
         }
         for (n, b) in narrowed {
-            out.set_binds(n, Rc::new(BTreeSet::from([b])));
+            out.bind.insert(n, Rc::new(BTreeSet::from([b])));
         }
     }
     Some(out)
@@ -1393,7 +1534,7 @@ fn edge_view(bi: usize, p: usize, sh: &Shape, exit: &State, kills: &Kills) -> St
             .and_then(|(_, l)| *l)
             .map(|l| exit.shared_binds(l))
             .unwrap_or_else(|| Rc::new(BTreeSet::from([Bind::Other])));
-        st.set_binds(*dst, b);
+        st.bind.insert(*dst, b);
     }
     st
 }
@@ -1434,12 +1575,12 @@ fn killed_at(st: &mut State, kills: &Kills, bi: usize, si: usize) {
 fn entry_state(facts: &Facts, kills: &Kills) -> State {
     let mut st = State::default();
     for n in &facts.foreign {
-        st.set_binds(*n, Rc::new(BTreeSet::from([Bind::Other])));
+        st.bind.insert(*n, Rc::new(BTreeSet::from([Bind::Other])));
     }
     // Made before the first statement. `u32::MAX` is a join's, so one short.
     for n in &facts.owned {
         let v = Value { block: 0, at: u32::MAX - 1, name: *n };
-        st.set_binds(*n, Rc::new(BTreeSet::from([Bind::Own(v)])));
+        st.bind.insert(*n, Rc::new(BTreeSet::from([Bind::Own(v)])));
         st.own.insert(v, !kills.entry.contains(&v));
     }
     st
@@ -1924,10 +2065,10 @@ fn at_scope_ends(
                 // nothing releases but the struct (`let f = h.b` in a block
                 // reads `h.b` into a temporary outside the block's names).
                 let kept = st
-                    .naming_as(Bind::Own(v))
-                    .chain(st.naming_as(Bind::View(v)))
-                    .filter(|n| !locals.contains(n))
-                    .any(|n| flowed_out(&inner, n));
+                    .bind
+                    .iter()
+                    .filter(|(n, b)| !locals.contains(n) && b.iter().any(|b| matches!(b, Bind::Own(x) | Bind::View(x) if *x == v)))
+                    .any(|(n, _)| flowed_out(&inner, *n));
                 if kept {
                     continue;
                 }
@@ -2005,7 +2146,7 @@ fn on_edges(
                         let mut unnamed = || {
                             entries[bi].as_ref().is_some_and(|e| {
                                 !named_at[bi]
-                                    .get_or_insert_with(|| e.held_values())
+                                    .get_or_insert_with(|| e.bind.values().filter_map(|s| held_by(s)).collect())
                                     .contains(&v)
                             })
                         };
@@ -2083,7 +2224,10 @@ fn mixed_holder(st: &State, moved: &MovedParts, v: Value) -> Option<LocalId> {
     if !st.guard.contains_key(&v) {
         return None;
     }
-    st.naming_as(Bind::Own(v))
+    st.bind
+        .iter()
+        .filter(|(_, s)| s.contains(&Bind::Own(v)))
+        .map(|(n, _)| *n)
         .filter(|n| part_or_own(st, moved, *n).is_some())
         .min()
 }
@@ -2153,6 +2297,85 @@ pub enum MarkKind {
 pub struct Mark {
     pub at: MarkAt,
     pub kind: MarkKind,
+}
+
+/// The keys whose entries differ between two versions of a map. Cheap when
+/// `b` is `a` with a few edits, because the versions share every untouched
+/// node.
+fn changed_keys<K: Ord + Clone, V: PartialEq + Clone>(a: &Shared<K, V>, b: &Shared<K, V>) -> Vec<K> {
+    a.diff(b)
+        .map(|d| match d {
+            imbl::ordmap::DiffItem::Add(k, _) | imbl::ordmap::DiffItem::Remove(k, _) => k.clone(),
+            imbl::ordmap::DiffItem::Update { new: (k, _), .. } => k.clone(),
+        })
+        .collect()
+}
+
+/// The values armed in a block so far, by value and by the name each is armed
+/// under.
+struct Armed {
+    by_value: BTreeMap<Value, LocalId>,
+    by_name: BTreeMap<LocalId, BTreeSet<Value>>,
+}
+
+impl Armed {
+    fn new(by_value: BTreeMap<Value, LocalId>) -> Self {
+        let mut by_name: BTreeMap<LocalId, BTreeSet<Value>> = BTreeMap::new();
+        for (v, n) in &by_value {
+            by_name.entry(*n).or_default().insert(*v);
+        }
+        Armed { by_value, by_name }
+    }
+
+    fn has(&self, v: Value) -> bool {
+        self.by_value.contains_key(&v)
+    }
+
+    fn name(&self, v: Value) -> Option<LocalId> {
+        self.by_value.get(&v).copied()
+    }
+
+    fn values(&self) -> impl Iterator<Item = Value> + '_ {
+        self.by_value.keys().copied()
+    }
+
+    fn under(&self, name: LocalId) -> impl Iterator<Item = Value> + '_ {
+        self.by_name.get(&name).into_iter().flatten().copied()
+    }
+
+    /// The armed values statement `si` of block `bi` made.
+    fn made_at(&self, bi: usize, si: usize) -> BTreeSet<Value> {
+        let (block, at) = (bi as u32, si as u32);
+        let lo = Value { block, at, name: LocalId(0) };
+        let hi = Value { block, at, name: LocalId(u32::MAX) };
+        self.by_value.range(lo..=hi).map(|(v, _)| *v).collect()
+    }
+
+    fn insert(&mut self, v: Value, name: LocalId) {
+        if let Some(old) = self.by_value.insert(v, name) {
+            self.unlink(v, old);
+        }
+        self.by_name.entry(name).or_default().insert(v);
+    }
+
+    fn remove(&mut self, v: Value) {
+        if let Some(old) = self.by_value.remove(&v) {
+            self.unlink(v, old);
+        }
+    }
+
+    fn unlink(&mut self, v: Value, name: LocalId) {
+        if let Some(set) = self.by_name.get_mut(&name) {
+            set.remove(&v);
+            if set.is_empty() {
+                self.by_name.remove(&name);
+            }
+        }
+    }
+
+    fn into_map(self) -> BTreeMap<Value, LocalId> {
+        self.by_value
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2256,27 +2479,37 @@ fn unwind_marks(
         }
         entry_arm[bi] = Some(arm.clone());
 
+        // Each statement looks only at the values it can have changed: armed
+        // ones it made, handed over, released or moved off their armed name,
+        // and the owned ones not armed yet. Scanning every armed value per
+        // statement made a long function quadratic (#2934).
+        let mut armed = Armed::new(arm);
+        let mut unarmed: BTreeSet<Value> =
+            entry.own.iter().filter(|(v, o)| **o && !armed.has(**v)).map(|(v, _)| *v).collect();
         let mut st = entry.clone();
         let len = func.blocks[bi].statements.len();
         for si in 0..len {
             if is_phi(func, bi, si) {
                 continue;
             }
-            // Only the values this statement reads, makes, changes through a
-            // name, or releases right after it are looked at. Any other armed
-            // value is still owned and held by the name it was armed under,
-            // and any other unarmed one still can't be armed. Visiting every
-            // value at every statement made a function with N live strings
-            // cost N per statement (#2982).
-            let mut touched: BTreeSet<Value> =
-                facts.reads[bi][si].iter().flat_map(|n| st.binds(*n)).filter_map(Bind::value).collect();
-            read.extend(touched.iter().copied());
+            note_reads(&st, &mut read, &facts.reads[bi][si]);
+            // The maps are persistent, so these copies are cheap, and so is
+            // diffing them against what the statement left.
             let before = st.clone();
             apply(&mut st, &facts.moved_parts, &facts.events[bi][si], bi, si, &live.at[bi][si + 1], &mut HashSet::new());
             forget_made(&mut read, &facts.events[bi][si], bi, si);
-            touched.extend(st.changed_since(&before));
-            touched.extend(facts.events[bi][si].iter().map(|e| Value { block: bi as u32, at: si as u32, name: e.name() }));
-            touched.extend(kills.at.get(&(bi, si)).into_iter().flatten().copied());
+            let applied = st.clone();
+            let mut touched: BTreeSet<Value> = changed_keys(&before.own, &st.own).into_iter().collect();
+            let renamed = changed_keys(before.bind.map(), st.bind.map());
+            let mut check: BTreeSet<Value> = armed.made_at(bi, si);
+            if hooked.is_empty() {
+                check.extend(touched.iter().copied().filter(|v| armed.has(*v)));
+                for n in &renamed {
+                    check.extend(armed.under(*n));
+                }
+            } else {
+                check.extend(armed.values());
+            }
             // Handed over, or no longer held by the name it was armed under:
             // gone before the statement runs, because a callee that panics
             // with it is the one that owns it. A value made again here (a
@@ -2288,21 +2521,22 @@ fn unwind_marks(
             // is the value from the call on (`WriteThrough`), and leaving the
             // slot empty for the call left a panic in the callee nothing to
             // release.
-            for &v in &touched {
-                let Some(&name) = arm.get(&v) else { continue };
+            for v in check {
+                let Some(name) = armed.name(v) else { continue };
                 let made_here = v.block as usize == bi && v.at as usize == si;
                 // Now held by a slot a hook holds: armed under that slot from
                 // here, by the arm below, rather than under a name the hook
                 // can't see written.
                 let moved_to_hooked_slot = st.owned(v)
                     && !hooked.contains(&name)
-                    && st.holders(v).iter().any(|h| hooked.contains(h));
+                    && hooked.iter().any(|h| st.holds(*h) == Some(v));
                 if moved_to_hooked_slot {
                     marks.push(Mark {
                         at: MarkAt::In { block: bi, at: si, late: true },
                         kind: MarkKind::Disarm { slot: slot(v, name) },
                     });
-                    arm.remove(&v);
+                    armed.remove(v);
+                    touched.insert(v);
                     continue;
                 }
                 if made_here || !st.owned(v) || st.holds(name) != Some(v) {
@@ -2310,12 +2544,12 @@ fn unwind_marks(
                         at: MarkAt::In { block: bi, at: si, late: true },
                         kind: MarkKind::Disarm { slot: slot(v, name) },
                     });
-                    arm.remove(&v);
+                    armed.remove(v);
+                    touched.insert(v);
                     if made_here || !st.owned(v) {
                         continue;
                     }
-                    let now = st.holders(v);
-                    let Some(next) = before.holders(v).into_iter().filter(|m| now.contains(m)).min() else {
+                    let Some(next) = before.holders(v).into_iter().filter(|m| st.holds(*m) == Some(v)).min() else {
                         continue;
                     };
                     let guard = flags.of(st.guard.get(&v).copied());
@@ -2323,23 +2557,31 @@ fn unwind_marks(
                         at: MarkAt::In { block: bi, at: si, late: true },
                         kind: MarkKind::Arm { slot: slot(v, next), name: next, made: v.made(), guard },
                     });
-                    arm.insert(v, next);
+                    armed.insert(v, next);
                 }
             }
             // Released right after it.
             killed_at(&mut st, kills, bi, si);
-            for &v in &touched {
-                let Some(&name) = arm.get(&v) else { continue };
+            for v in changed_keys(&applied.own, &st.own) {
+                touched.insert(v);
+                let Some(name) = armed.name(v) else { continue };
                 if !st.owned(v) {
                     marks.push(Mark {
                         at: MarkAt::In { block: bi, at: si + 1, late: false },
                         kind: MarkKind::Disarm { slot: slot(v, name) },
                     });
-                    arm.remove(&v);
+                    armed.remove(v);
                 }
             }
-            for &v in &touched {
-                if !st.owned(v) || arm.contains_key(&v) || !armable(v, &read) || st.holders(v).iter().any(|h| facts.caller_slots.contains(h)) {
+            for v in touched {
+                if st.owned(v) && !armed.has(v) {
+                    unarmed.insert(v);
+                } else {
+                    unarmed.remove(&v);
+                }
+            }
+            for v in unarmed.clone() {
+                if !armable(v, &read) || facts.caller_slots.iter().any(|h| st.holds(*h) == Some(v)) {
                     continue;
                 }
                 if let Some(name) = pick_arm(&st, v) {
@@ -2348,10 +2590,12 @@ fn unwind_marks(
                         at: MarkAt::In { block: bi, at: si + 1, late: false },
                         kind: MarkKind::Arm { slot: slot(v, name), name, made: v.made(), guard },
                     });
-                    arm.insert(v, name);
+                    armed.insert(v, name);
+                    unarmed.remove(&v);
                 }
             }
         }
+        let mut arm = armed.into_map();
         // A cleanup return released everything still ours just before it; the
         // `ensure` bodies it runs next can still panic.
         apply(&mut st, &facts.moved_parts, &facts.terminator_events[bi], bi, len, &live.out[bi], &mut HashSet::new());

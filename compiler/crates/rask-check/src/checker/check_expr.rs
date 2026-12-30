@@ -5900,7 +5900,23 @@ impl TypeChecker {
                 if self.lookup_local(name).is_none() =>
             {
                 let id = *id;
-                self.static_receiver(id, object.written_type_args(), object.span)
+                // Arguments written after a method that has none of its own
+                // spell the type's: `Bag.new<i64>()` is `Bag<i64>.new()`, as
+                // `Vec.new<i64>()` is. Left to the method, they bound nothing
+                // and the receiver's `T` stayed open (#2935).
+                let spelled_after = type_args.filter(|_| {
+                    object.written_type_args().is_empty()
+                        && !self.declared_type_params(id).is_empty()
+                        && self.method_takes_no_type_params(id, method)
+                });
+                let written = match spelled_after {
+                    Some(after) => {
+                        self.written_method_type_args.remove(&call_id);
+                        after
+                    }
+                    None => object.written_type_args(),
+                };
+                self.static_receiver(id, written, object.span)
                     .unwrap_or(obj_ty)
             }
             _ => obj_ty,
@@ -9318,6 +9334,11 @@ impl TypeChecker {
             Type::Var(_) | Type::Error | Type::Never => ContainerElem::Deferred,
             // A name with no arguments carries no element type; the body pins it.
             Type::UnresolvedNamed(_) => ContainerElem::Deferred,
+            // A `Heap<C>` is walked through its payload, written `*hp`. The
+            // loop took it for a user generic and ran zero times over a
+            // `Heap<Vec<i64>>`, or crashed lowering over a `Heap<Rack<N>>`
+            // (#2892). Method calls don't see through a box either.
+            _ if ty.heap_payload().is_some() => ContainerElem::NotIterable,
             Type::Generic { .. } | Type::UnresolvedGeneric { .. } => {
                 // Each of these yields its first argument, and each arrives in
                 // either spelling: written (`UnresolvedGeneric`) or resolved to
@@ -9357,8 +9378,14 @@ impl TypeChecker {
                     // died in lowering with a type error about the element
                     // (#1067).
                     _ if self.channel_element_type(ty).is_some() => ContainerElem::NotIterable,
-                    // A user generic may implement the iterator protocol, and
-                    // its element type isn't readable from here.
+                    // A program's own generic type has nothing to walk: there
+                    // is no iterator interface to implement (type.sequence),
+                    // only methods that return a `Sequence<T>`. Left to the
+                    // body, `for x in bag` passed the checker and crashed
+                    // lowering (#2893).
+                    _ if matches!(ty, Type::Generic { base, .. } if !self.types.declared_in_stdlib(*base)) => {
+                        ContainerElem::NotIterable
+                    }
                     _ => ContainerElem::Deferred,
                 }
             }
@@ -9702,8 +9729,7 @@ pub(super) enum ContainerElem {
     /// The element type, read off the container.
     Known(Type),
     /// A container whose element type isn't readable here but which the body
-    /// legitimately pins — a bare `Range`, a type variable, a user generic that
-    /// may implement the iterator protocol.
+    /// legitimately pins — a bare `Range` or a type variable.
     Deferred,
     /// Resolved to something no `for` loop can walk.
     NotIterable,

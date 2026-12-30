@@ -4951,6 +4951,38 @@ func main() {
     assert!(ok, "should type-check: {}", out);
 }
 
+// A libc header's declarations are the header's, whatever else is in the
+// build. fs.rk used to declare `strlen -> usize` and `fclose(*u8)` itself, and
+// those replaced the header's when fs was imported: `c.strlen` changed type
+// and `c.fclose(fp)` refused the header's own `FILE *` (#2984).
+#[test]
+fn c_import_type_does_not_depend_on_stdlib_imports() {
+    for prelude in ["", "import fs\n"] {
+        let rask = rask_binary();
+        let tmp = std::env::temp_dir().join(format!("rask_cstrlen_{}_{}.rk", std::process::id(), next_tmp_id()));
+        let source = format!(
+            "import c \"stdio.h\"\nimport c \"string.h\"\n{prelude}\n\
+             func main() {{\n\
+             \x20   let s = \"hello\".to_cstring()!\n\
+             \x20   let n: c_size = unsafe c.strlen(s.as_ptr())\n\
+             \x20   let m: usize = n.wrap<usize>()\n\
+             \x20   let back: c_size = m.wrap<c_size>()\n\
+             \x20   let fp = unsafe c.fopen(s.as_ptr(), \"r\".to_cstring()!.as_ptr())\n\
+             \x20   if fp != none {{\n\
+             \x20       unsafe c.fclose(fp)\n\
+             \x20   }}\n\
+             \x20   println(\"{{m}} {{back}}\")\n\
+             }}\n"
+        );
+        std::fs::write(&tmp, &source).unwrap();
+        let out = Command::new(&rask).arg("run").arg(&tmp).output().expect("failed to run rask run");
+        let _ = std::fs::remove_file(&tmp);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "with {prelude:?}: {text}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "5 5", "with {prelude:?}: {text}");
+    }
+}
+
 // CI3: a C call needs `unsafe`, reached through the namespace or not.
 #[test]
 fn c_import_call_needs_unsafe() {
@@ -12914,5 +12946,173 @@ fn a_name_like_a_script_const_reads_nothing() {
             ("first\ninit\n1 6 5 9 3 2 0 5\nlimit 3\n", 0),
             "{mode}: {err}"
         );
+    }
+}
+
+/// A delete that can't say which node it took (`r.delete(v[0])`) took one
+/// from `r`: links into other racks still name live nodes (#2894).
+#[test]
+fn an_unvouched_delete_spares_other_racks() {
+    let expected = "7 8 0\n";
+    assert_eq!(run_native("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "native");
+    assert_eq!(run_interp("unvouched_delete_spares_other_racks.rk"), (expected.to_string(), 0), "interp");
+}
+
+// A failed `check` on a thread or task the test started fails the test. The
+// failure count was per thread, so the worker counted it and the runner, which
+// reads its own count, passed the test (#2898). The last test shows the count
+// starts again at zero.
+#[test]
+fn a_check_failing_on_another_thread_fails_the_test() {
+    const SRC: &str = r#"import thread.Thread
+
+test "check fails on a thread" {
+    let h = Thread.spawn {
+        check 1 == 2
+        return 1
+    }
+    let r = try h.join()
+    check r == 1
+}
+
+test "check fails in a task" {
+    using Multitasking {
+        let h = spawn {
+            check 3 == 4
+            return 1
+        }
+        let r = try h.join()
+        check r == 1
+    }
+}
+
+test "runs clean after them" {
+    check 1 == 1
+}
+"#;
+    for interp in [false, true] {
+        let out = run_rask_test_source(SRC, interp);
+        assert!(out.contains("3 tests, 1 passed, 2 failed"), "interp={interp}:\n{out}");
+        assert!(out.contains("left: 1, right: 2"), "interp={interp}:\n{out}");
+        assert!(out.contains("left: 3, right: 4"), "interp={interp}:\n{out}");
+    }
+}
+
+// A detached thread that fails a check after its test ended doesn't fail
+// the test running then. The check failure count is shared by every thread,
+// so without telling the tests apart the bystander took the blame.
+#[test]
+fn a_detached_thread_does_not_fail_a_later_test() {
+    const SRC: &str = r#"import thread.Thread
+import time
+import time.Duration
+
+test "leaves a thread behind" {
+    let h = Thread.spawn {
+        let _ = time.sleep(Duration.millis(100))
+        check 1 == 2
+        return 1
+    }
+    h.detach()
+}
+
+test "bystander" {
+    let _ = time.sleep(Duration.millis(400))
+    check true
+}
+"#;
+    for interp in [false, true] {
+        let out = run_rask_test_source(SRC, interp);
+        assert!(out.contains("2 tests, 2 passed, 0 failed"), "interp={interp}:\n{out}");
+    }
+}
+
+// `{:debug}` of a type that holds itself goes as deep as the value. The
+// rendering was expanded inline and cut at four levels, so these two trees,
+// which differ at the bottom, printed the same text (#2897). Covers a type
+// that holds itself through a Vec, two that hold each other, one through a
+// Heap, and a generic one; a rack cycle through links still stops, and a
+// recursive value inside a rack node renders whole. A Vec of boxes renders
+// what they hold.
+#[test]
+fn debug_renders_a_recursive_value_whole() {
+    const SRC: &str = r#"import memory.Heap
+import memory.Rack
+import memory.Link
+
+enum Expr { Int(i64), Call(string, Vec<Expr>) }
+
+struct Dept { name: string, teams: Vec<Team> }
+struct Team { n: i64, depts: Vec<Dept> }
+
+enum List { Cons(i64, Heap<List>), Nil }
+
+struct Tree<T> {
+    v: T
+    kids: Vec<Tree<T>>
+}
+
+struct Node {
+    v: i64
+    next: Link<Node>?
+}
+
+struct Step {
+    e: Expr
+    next: Link<Step>?
+}
+
+func deep(n: i64) -> Expr {
+    if n == 0 {
+        return Expr.Int(99)
+    }
+    return Expr.Call("f{n}", Vec.from([deep(n - 1)]))
+}
+
+func main() {
+    println("{deep(5):debug}")
+    let d = Dept(name: "a", teams: Vec.from([Team(n: 1, depts: Vec.from([Dept(name: "b", teams: Vec.from([Team(n: 2, depts: Vec.new())]))]))]))
+    println("{d:debug}")
+    let l = List.Cons(1, Heap(List.Cons(2, Heap(List.Cons(3, Heap(List.Cons(4, Heap(List.Nil))))))))
+    println("{l:debug}")
+    let t = Tree(v: "x", kids: Vec.from([Tree(v: "y", kids: Vec.from([Tree(v: "z", kids: Vec.from([Tree(v: "w", kids: Vec.new())]))]))]))
+    println("{t:debug}")
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(v: 1, next: none))
+    let b = r.insert(Node(v: 2, next: a))
+    a.next = b
+    println("{a:debug}")
+    mut s: Rack<Step> = Rack.new()
+    let p = s.insert(Step(e: deep(2), next: none))
+    let q = s.insert(Step(e: deep(1), next: p))
+    println("{q:debug}")
+    mut hv: Vec<Heap<i64>> = Vec.new()
+    ensure hv.consume(|take h| drop(h))
+    hv.push(Heap(5))
+    hv.push(Heap(6))
+    println("{hv:debug}")
+    mut ht: Vec<Heap<Team>> = Vec.new()
+    ensure ht.consume(|take h| drop(h))
+    ht.push(Heap(Team(n: 3, depts: Vec.new())))
+    println("{ht:debug}")
+    mut ol: Vec<Link<Node>?> = Vec.new()
+    ol.push(r.insert(Node(v: 7, next: none)))
+    ol.push(none)
+    println("{ol:debug}")
+}
+"#;
+    let want = r#"Expr.Call("f5", [Expr.Call("f4", [Expr.Call("f3", [Expr.Call("f2", [Expr.Call("f1", [Expr.Int(99)])])])])])
+Dept(name: "a", teams: [Team(n: 1, depts: [Dept(name: "b", teams: [Team(n: 2, depts: [])])])])
+List.Cons(1, List.Cons(2, List.Cons(3, List.Cons(4, List.Nil))))
+Tree(v: "x", kids: [Tree(v: "y", kids: [Tree(v: "z", kids: [Tree(v: "w", kids: [])])])])
+Node(v: 1, next: Node(v: 2, next: Node(v: 1, next: …)))
+Step(e: Expr.Call("f1", [Expr.Int(99)]), next: Step(e: Expr.Call("f2", [Expr.Call("f1", [Expr.Int(99)])]), next: none))
+[5, 6]
+[Team(n: 3, depts: [])]
+[Node(v: 7, next: none), none]
+"#;
+    for interp in [false, true] {
+        let out = run_rask_run_source(SRC, interp);
+        assert!(out.contains(want), "interp={interp}:\n{out}");
     }
 }

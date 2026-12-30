@@ -916,6 +916,28 @@ void *rask_libc_fopen(const char *path, const char *mode) {
     return fopen(path, mode);
 }
 
+// The rest of what fs.rk calls in libc, passed straight through. fs.rk
+// declares these names rather than libc's so that a program's `import c`
+// of a libc header keeps the header's own declarations (#2984).
+int32_t rask_libc_fclose(void *f) { return fclose((FILE *)f); }
+int32_t rask_libc_ferror(void *f) { return ferror((FILE *)f); }
+size_t rask_libc_fread(void *ptr, size_t size, size_t count, void *f) {
+    return fread(ptr, size, count, (FILE *)f);
+}
+size_t rask_libc_fwrite(const void *ptr, size_t size, size_t count, void *f) {
+    return fwrite(ptr, size, count, (FILE *)f);
+}
+int32_t rask_libc_fseek(void *f, int64_t offset, int32_t whence) {
+    return fseek((FILE *)f, (long)offset, whence);
+}
+int64_t rask_libc_ftell(void *f) { return (int64_t)ftell((FILE *)f); }
+size_t rask_libc_strlen(const char *s) { return strlen(s); }
+char *rask_libc_getcwd(char *buf, size_t size) { return getcwd(buf, size); }
+char *rask_libc_getenv(const char *name) { return getenv(name); }
+char *rask_libc_realpath(const char *path, char *resolved) {
+    return realpath(path, resolved);
+}
+
 static int path_stat(const char *path, struct stat *st) {
 #ifdef RASK_SIM
     if (rask_sim_active()) return rask_sim_fs_stat(path, st);

@@ -282,6 +282,8 @@ pub struct Program {
     pub capture_uses: HashMap<FuncId, HashMap<u32, Span>>,
     /// The parameters what each function returns can point into.
     pub pointer_returns: pointers::PointerReturns,
+    /// Which parameters' pointers each function stores into another's.
+    pub pointer_keeps: pointers::PointerKeeps,
     /// The parameters whose raw pointer each function writes a new one over.
     pub pointer_stores: pointers::PointerStores,
     /// Per function, which parameters are declared `deleting`.
@@ -293,6 +295,10 @@ pub struct Program {
     pub declared_drops: HashSet<FuncId>,
     /// What calling each closure body deletes of what its caller holds.
     pub link_kills: HashMap<FuncId, dead_links::Kill>,
+    /// Per function, the `take` link parameters whose node it deletes.
+    pub take_kills: dead_links::TakeKills,
+    /// Functions whose every return is a link to a node they inserted.
+    pub fresh_links: HashSet<FuncId>,
     pub capture_writes: deleting::CaptureWrites,
     /// Where each function sends the closures handed to it: back to its
     /// caller, or through a `mutate` parameter.
@@ -317,12 +323,20 @@ impl Program {
         let mut frames: Vec<Frame> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| Frame::new(f, target)).collect();
         let seq_kept = seq_kept_of(&mut frames);
         let replaces = replaces_of(fns, target);
-        let (pointer_stores, pointer_returns) = {
-            let none = (pointers::PointerStores::new(), pointers::PointerReturns::new());
-            let known = pointers::Known { replaces: &replaces, stores: &none.0, bodies: &bodies, returns: &none.1, modes, fields: edges.fields() };
+        let (pointer_stores, pointer_returns, pointer_keeps) = {
+            let none = (pointers::PointerStores::new(), pointers::PointerReturns::new(), pointers::PointerKeeps::new());
+            let known = pointers::Known {
+                replaces: &replaces,
+                stores: &none.0,
+                bodies: &bodies,
+                returns: &none.1,
+                keeps: &none.2,
+                modes,
+                fields: edges.fields(),
+            };
             let stores = pointers::stores_of(&frames, &known);
-            let returns = pointers::returns_of(&frames, &pointers::Known { stores: &stores, ..known });
-            (stores, returns)
+            let (returns, keeps) = pointers::flows_of(&frames, &pointers::Known { stores: &stores, ..known });
+            (stores, returns, keeps)
         };
         let rack_params: HashMap<FuncId, Vec<bool>> = fns
             .iter()
@@ -371,7 +385,9 @@ impl Program {
             declared_drops.extend(more);
         }
         let rack_flow = rack_flow::rack_flow_of(fns, &rack_params, &deleting, modes);
-        let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow };
+        let take_kills = dead_links::take_kills_of(&frames, modes, &edges);
+        let fresh_links = deleting::fresh_links_of(&frames);
+        let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow, took: &take_kills, fresh: &fresh_links };
         let capture_writes: deleting::CaptureWrites = fns
             .iter()
             .map(|f| (f.id, deleting::capture_writes(f)))
@@ -393,8 +409,11 @@ impl Program {
             rack_params,
             rack_flow,
             link_kills,
+            take_kills,
+            fresh_links,
             capture_writes,
             pointer_returns,
+            pointer_keeps,
             pointer_stores,
             replaces,
             reads: reads_of(fns, target, &bodies),
@@ -1864,6 +1883,11 @@ fn kept_whole(frame: &Frame, root: LocalId) -> Option<KeptWhole> {
     if matches!(frame.ty_of(root), Some(MirType::Heap(_))) {
         return Some(KeptWhole::Heap);
     }
+    // `l.field` is the node's field, read in place (mem.racks/RK2): the
+    // rack still holds the node, and frees the field with it.
+    if matches!(frame.ty_of(root), Some(MirType::Link(_))) {
+        return Some(KeptWhole::Node);
+    }
     if param.is_none() && matches!(frame.ty_of(root), Some(MirType::Ptr)) {
         return Some(KeptWhole::Other);
     }
@@ -2777,6 +2801,14 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
             (None, Some((off, len))) => frame.written(hold.source, off, len),
             (None, None) => frame.region(hold.source).unwrap_or(Region::new(hold.source, 0, u32::MAX)),
         };
+        // A plain `for` may not write what it walks (ctrl.loops/LP8). A walk
+        // over links is a walk over handles: writing a node through one
+        // writes the rack, not the list of links (mem.racks/RK12).
+        let read_only = hold.form == crate::HoldForm::For
+            && !func.loop_items.iter().any(|li| {
+                li.at == hold.at && link_like(frame.ty_of(li.local))
+            });
+        let mut reported = HashSet::new();
         let report = |operation, via, at| Finding::HeldChanged {
             collection: hold.collection.clone(),
             form: hold.form,
@@ -2787,7 +2819,9 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
         };
         for &(b, i) in &hold.body {
             let Some(stmt) = index.get(&b).and_then(|&bi| func.blocks[bi].statements.get(i)) else { continue };
-            if let (Some((item, name)), MirStmtKind::Call { func: callee, args, .. }) = (&hold.binding, &stmt.kind) {
+            let bound = if matches!(stmt.kind, MirStmtKind::Call { .. }) { hold.bindings.as_slice() } else { &[] };
+            for (item, name) in bound {
+                let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind else { break };
                 let root = frame.place(*item).root;
                 // Handed on whole, or moved out of where it sits
                 // (`consume(row)` takes the element out of its slot).
@@ -2816,6 +2850,7 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                         held_at: hold.at,
                         at: stmt.span,
                     });
+                    break;
                 }
             }
             // The walked collection handed on whole (`keep.push(rows)`): the
@@ -2836,6 +2871,13 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                     continue;
                 }
             }
+            // One source statement lowers to several (`arr[0] = v` releases
+            // the old element, then stores): one mistake, one error.
+            let key = (stmt.span.start, stmt.span.end);
+            if reported.contains(&key) {
+                continue;
+            }
+            let before = found.len();
             if let Some((_, word, via)) = frame.resizes(stmt, replaces).into_iter().find(|(r, ..)| r.overlaps(held)) {
                 found.push(report(word, via.map(|v| v.name(modes)), stmt.span));
             } else if frame.writes(stmt, replaces).iter().any(|w| w.overlaps(held)) {
@@ -2844,10 +2886,52 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                     _ => None,
                 };
                 found.push(report("replace", via, stmt.span));
+            } else if read_only && value_loop_writes(frame, replaces, modes, stmt).iter().any(|w| w.overlaps(held)) {
+                // A value loop lends each item where it sits, so any write
+                // to the collection may free or change the item it reads.
+                let via = match &stmt.kind {
+                    MirStmtKind::Call { func, .. } if func.shape.is_none() => Some(modes.written(func)),
+                    _ => None,
+                };
+                found.push(report("write into", via, stmt.span));
+            }
+            if found.len() > before {
+                reported.insert(key);
             }
         }
     }
     found
+}
+
+/// A `Link<T>` or `Link<T>?`.
+fn link_like(ty: Option<&MirType>) -> bool {
+    match ty {
+        Some(MirType::Link(_)) => true,
+        Some(MirType::Option(inner)) => matches!(inner.as_ref(), MirType::Link(_)),
+        _ => false,
+    }
+}
+
+/// Everything one statement writes in place, for a plain `for` that may
+/// write nothing it walks (ctrl.loops/LP8): what `changes` sees (stores,
+/// element writes, resizes, `mutate` loans, each lifted from an element to
+/// its container), stores through an address into the walked storage
+/// (`arr[0].x = 7`, `rows[0].n = 5`), and a callee's writes into the
+/// elements of what it's handed.
+///
+/// An element read out of a container stands for the whole container: which
+/// element it is isn't known, so walking `g[0]` while writing `g[1]` is
+/// refused along with `g[0][0] = …`, which frees the item being read.
+fn value_loop_writes(frame: &Frame, replaces: &Replaces, modes: &Modes, stmt: &MirStmt) -> Vec<Region> {
+    let mut out = frame.changes(stmt, replaces, modes);
+    out.extend(frame.element_stores(stmt));
+    if let MirStmtKind::Store { addr, offset, store_size, .. } = &stmt.kind {
+        out.push(frame.pointee(*addr, *offset, *store_size));
+    }
+    let lift = |r: Region| frame.containers.get(&r.root).copied().unwrap_or(r);
+    out.extend(frame.through_call(replaces, stmt).filter(|(_, w, _)| *w != Wrote::Bytes).map(|(r, ..)| lift(r)));
+    out.extend(frame.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Bytes).filter_map(|(r, ..)| frame.containers.get(&r.root).copied()));
+    out
 }
 
 /// A box view's holder given away or written over while the view's block
@@ -3058,6 +3142,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         stores: &program.pointer_stores,
         bodies: &program.bodies,
         returns: &program.pointer_returns,
+        keeps: &program.pointer_keeps,
         modes,
         fields: program.edges.fields(),
     };

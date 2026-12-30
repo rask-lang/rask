@@ -682,7 +682,7 @@ impl BlockBuilder {
             .position(|p| p.id == id)
             .is_some_and(|i| f.param_modes.get(i).is_some_and(|m| *m != ParamMode::Take));
         f.loop_items.iter().any(|h| h.local == id)
-            || f.holds.iter().any(|h| h.binding.as_ref().is_some_and(|(l, _)| *l == id))
+            || f.holds.iter().any(|h| h.bindings.iter().any(|(l, _)| *l == id))
             || param_lent
             || f.inlined_params.iter().any(|q| q.local == id && q.mode != ParamMode::Take)
             || f.borrowed_captures.iter().any(|c| c.local == id)
@@ -833,9 +833,9 @@ impl BlockBuilder {
         collection: String,
         form: crate::HoldForm,
         at: Span,
-        binding: Option<(LocalId, String)>,
+        bindings: Vec<(LocalId, String)>,
     ) -> usize {
-        self.function.holds.push(crate::Hold { source, part, collection, form, at, binding, body: Vec::new() });
+        self.function.holds.push(crate::Hold { source, part, collection, form, at, bindings, body: Vec::new() });
         let h = self.function.holds.len() - 1;
         self.open_holds.push(h);
         h
@@ -950,18 +950,6 @@ impl BlockBuilder {
     /// A block's terminator, as written so far.
     pub fn block_terminator(&self, block: BlockId) -> MirTerminator {
         self.function.blocks[block.0 as usize].terminator.clone()
-    }
-
-    /// Get the destination local of the last Call statement in the current block.
-    /// Used to check the result of an ensure body's cleanup call.
-    pub fn last_call_dst(&self) -> Option<LocalId> {
-        let block = &self.function.blocks[self.current_block.0 as usize];
-        for stmt in block.statements.iter().rev() {
-            if let MirStmtKind::Call { dst, .. } = &stmt.kind {
-                return *dst;
-            }
-        }
-        None
     }
 
     /// Check if the current block still has the default Unreachable terminator.

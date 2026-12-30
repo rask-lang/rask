@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A helper that deletes the link it was handed by `take` kills the caller's
+// other copies of that link (#2899). They used to stay alive and read the
+// freed node.
+
+import memory.{Rack, Link}
+
+struct Kid {
+    y: i64
+}
+
+struct Ent {
+    x: i64
+    toys: Rack<Kid>
+}
+
+func ent(x: i64) -> Ent {
+    return Ent(x: x, toys: Rack.new())
+}
+
+func kill(mutate r: Rack<Ent>, take l: Link<Ent>) {
+    r.delete(l)
+}
+
+func kill_through(mutate r: Rack<Ent>, take l: Link<Ent>) {
+    let m = l
+    kill(mutate r, m)
+}
+
+func a_copy_of_the_link() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let a2 = a
+    kill(mutate r, a)
+    println("{a2.x}") // ERROR: E0328
+}
+
+func through_a_chain() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let a2 = a
+    kill_through(mutate r, a)
+    println("{a2.x}") // ERROR: E0328
+}
+
+func into_the_node_s_rack() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let k = a.toys.insert(Kid(y: 42))
+    kill(mutate r, a)
+    println("{k.y}") // ERROR: E0328
+}
+
+func another_node_is_fine() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(ent(1))
+    let b = r.insert(ent(2))
+    kill(mutate r, a)
+    println("{b.x}")
+}
+
+func main() {
+    a_copy_of_the_link()
+    through_a_chain()
+    into_the_node_s_rack()
+    another_node_is_fine()
+}
