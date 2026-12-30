@@ -15,7 +15,7 @@
 //! - a value handed to a receiver that keeps it (`v.push(n)`) limits the
 //!   receiver.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rask_ast::ty::ParamMode;
 
@@ -534,8 +534,10 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             // doesn't change while the borrow lasts.
             // A closure call changes what the closure, or one it's handed
             // (a `for` body run by a sequence), writes. Those closures and
-            // whatever carries them are the writers, not readers.
-            let mut writers: HashSet<LocalId> = HashSet::new();
+            // whatever carries them are writers of those parts, not readers
+            // of them; of any other part the call changes they are still
+            // readers (`run(f, mutate v)` with `f` reading `v`).
+            let mut writers: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
             let called_closure = matches!(stmt.kind, MirStmtKind::ClosureCall { .. });
             let parts = match &stmt.kind {
                 MirStmtKind::ClosureCall { closure, args, .. } => {
@@ -544,7 +546,9 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                     for c in called.filter(|c| frame.closure_fn.contains_key(c)) {
                         let wrote = footprint(c).0;
                         if !wrote.is_empty() {
-                            writers.extend(super::exclusive::holders_of(frame, program, modes, c));
+                            for h in super::exclusive::holders_of(frame, program, modes, c) {
+                                writers.entry(h).or_default().push(c);
+                            }
                             parts.extend(wrote.into_iter().map(|r| (r, (c != *closure).then_some(*closure))));
                         }
                     }
@@ -552,10 +556,12 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 }
                 // A closure handed to a function may run there
                 // (`run(|| s.a = …)`): it writes, it doesn't read.
-                MirStmtKind::Call { args, .. } => {
+                MirStmtKind::Call { args, .. } | MirStmtKind::InterfaceCall { args, .. } => {
                     for c in args.iter().filter_map(crate::analysis::uses::operand_local).filter(|c| frame.closure_fn.contains_key(c)) {
                         if !footprint(c).0.is_empty() {
-                            writers.extend(super::exclusive::holders_of(frame, program, modes, c));
+                            for h in super::exclusive::holders_of(frame, program, modes, c) {
+                                writers.entry(h).or_default().push(c);
+                            }
                         }
                     }
                     frame.changes(stmt, replaces, modes).into_iter().map(|r| (r, None)).collect()
@@ -570,7 +576,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 let here = crate::analysis::uses::stmt_uses(stmt);
                 let mut holders: Vec<_> = state.limits.iter().filter(|(h, lims)| {
                     **h != changed
-                        && !writers.contains(h)
+                        && !writers.get(h).is_some_and(|cs| cs.iter().any(|c| writes(*c, part)))
                         && !(called_closure && writes(**h, part))
                         && (live.contains(h) || here.contains(h))
                         && lims.iter().any(|lim| lim.0 == changed && !lim.1 && reaches(lim, part))

@@ -1396,7 +1396,7 @@ impl<'a> Frame<'a> {
                     out.extend(self.pointee_if(reach, *a, 0, len));
                 }
             }
-            MirStmtKind::Call { args, .. } | MirStmtKind::ClosureCall { args, .. } => {
+            MirStmtKind::Call { args, .. } | MirStmtKind::ClosureCall { args, .. } | MirStmtKind::InterfaceCall { args, .. } => {
                 let wrote = match reach {
                     Reach::May => Wrote::Bytes,
                     Reach::Sure => Wrote::Fills,
@@ -1713,6 +1713,9 @@ impl<'a> Frame<'a> {
                 Some((f, caps)) => (Some(*f), args, 1, caps),
                 None => (None, args, 0, &[]),
             },
+            // `r.run(|| …)` on an `any Runner`: which body runs isn't known,
+            // but the closure handed to it may run there.
+            MirStmtKind::InterfaceCall { args, .. } => (None, args, 0, &[]),
             _ => (None, &[], 0, &[]),
         };
         let handed = self.handed_closures(args).flat_map(move |(f, caps)| {
@@ -1866,18 +1869,6 @@ impl<'a> Frame<'a> {
     /// (`_4 = _3 + 8`, a field read that stays a view) reads nothing yet,
     /// and neither do the address of a store or a release.
     fn reads(&self, stmt: &MirStmt, reads: &Reads, bodies: &HashSet<FuncId>) -> Vec<Region> {
-        let mut out = self.own_reads(stmt, reads, bodies);
-        // A closure handed to a call may be run by the callee, and reads
-        // what its body reads.
-        if let MirStmtKind::Call { args, .. } | MirStmtKind::ClosureCall { args, .. } = &stmt.kind {
-            for (f, caps) in self.handed_closures(args).filter(|(f, _)| bodies.contains(f)) {
-                out.extend(self.read_through(reads, f, &[], 1, caps));
-            }
-        }
-        out
-    }
-
-    fn own_reads(&self, stmt: &MirStmt, reads: &Reads, bodies: &HashSet<FuncId>) -> Vec<Region> {
         let whole = |a: LocalId| self.view_target(a).or_else(|| self.region(a)).unwrap_or(Region::new(a, 0, u32::MAX));
         let locals = |ops: &[MirOperand]| ops.iter().filter_map(uses::operand_local).map(whole).collect::<Vec<_>>();
         match &stmt.kind {
