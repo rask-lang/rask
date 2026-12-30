@@ -8453,7 +8453,7 @@ impl TypeChecker {
     ///
     /// Callers guard on `type_is_shared` first; anything unreadable lands on the
     /// default, which is the safe side of both rules that read this.
-    fn shared_strategy_name(&self, ty: &Type) -> String {
+    pub(super) fn shared_strategy_name(&self, ty: &Type) -> String {
         let args = match ty {
             Type::UnresolvedGeneric { args, .. } | Type::Generic { args, .. } => args.as_slice(),
             _ => return "Readers".to_string(),

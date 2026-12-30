@@ -1120,7 +1120,10 @@ impl TypeChecker {
         match &expr.kind {
             ExprKind::MethodCall { object, method, args, .. } => {
                 // Check if this node itself is a sync access
-                if args.is_empty() && matches!(method.as_str(), "read" | "write") {
+                // A `Local` box takes no lock, so it can't be one of two
+                // locks that deadlock: `{l.read().c} {m.read().a}` on two
+                // `Shared.local` boxes is fine (#2890).
+                if args.is_empty() && matches!(method.as_str(), "read" | "write") && !self.takes_no_lock(object) {
                     if self.sync_type_of(object).is_some() {
                         out.push(SyncAccess {
                             method: method.clone(),
@@ -1181,6 +1184,14 @@ impl TypeChecker {
     }
 
     /// `Some("Shared")` when the expression is a `Shared` box.
+    /// A `Shared` under the `Local` strategy: its accessors take no lock.
+    fn takes_no_lock(&self, expr: &Expr) -> bool {
+        self.node_types
+            .get(&expr.id)
+            .map(|t| self.resolve_named(&self.ctx.apply(t)))
+            .is_some_and(|ty| self.is_shared_box(&ty) && self.shared_strategy_name(&ty) == "Local")
+    }
+
     pub(super) fn sync_type_of(&self, expr: &Expr) -> Option<String> {
         let ty = self.node_types.get(&expr.id)?;
         self.is_shared_box(&self.ctx.apply(ty)).then(|| "Shared".to_string())
