@@ -4761,8 +4761,18 @@ impl TypeChecker {
             // The receiver is borrowed for the call like a parameter (B3), so
             // it meets the arguments in the overlap check: `b.peek(mutate
             // b.data[..])` lent `b` to read while the call wrote its field.
+            // `b.absorb(b)` on a `mutate self` method handed the body a
+            // writable `self` and a read of the same value. A Copy receiver
+            // passed as an argument is a copy there, so the two can't alias;
+            // that covers every operator on a number (`x + x`).
             let recv_mode = self.method_self_params.get(&call.call).cloned();
-            if let Some(mode @ (rask_types::SelfParam::Value | rask_types::SelfParam::Mutate)) = recv_mode {
+            let recv_copy = call
+                .receiver
+                .name()
+                .and_then(|n| self.lookup_local(n))
+                .map(|t| self.resolve_named(&self.ctx.apply(&t)))
+                .is_some_and(|t| matches!(t, Type::Var(_)) || self.types.is_copy_in_scope(&t));
+            if let (Some(mode @ (rask_types::SelfParam::Value | rask_types::SelfParam::Mutate)), false) = (recv_mode, recv_copy) {
                 let mut args = vec![CallArg {
                     name: None,
                     name_span: call.receiver.span,
@@ -5015,7 +5025,27 @@ impl TypeChecker {
                 if !writes && !other_writes {
                     continue; // two reads never conflict
                 }
-                if !paths_overlap(path, other) || sibling_cuts(path, other) {
+                // A cut keeps its address and length from the call's entry,
+                // so a second name for its storage frees what it reads. There
+                // two index steps meet unless both are constants
+                // (mem.aliasing/AL1), and so do two links of one node type.
+                // Two whole cuts are left to the bounds check at the call
+                // (type.arrays/AR8).
+                let cut = path.iter().chain(other).any(|s| is_cut(s));
+                if cut {
+                    // Every link of one node type may name the same node:
+                    // after `let b = a`, `a.v` and `b.v` are one field.
+                    let loose = |p: &Vec<String>| {
+                        let mut p = p.clone();
+                        if let Some(node) = self.link_node(&p[0]) {
+                            p[0] = format!("@{node}");
+                        }
+                        p
+                    };
+                    if !cut_paths_overlap(&loose(path), &loose(other)) || (path.last().is_some_and(|s| is_cut(s)) && other.last().is_some_and(|s| is_cut(s))) {
+                        continue;
+                    }
+                } else if !paths_overlap(path, other) {
                     continue;
                 }
                 let (write_path, read_path) = if *writes {
@@ -5032,6 +5062,13 @@ impl TypeChecker {
                 return; // one report per call is enough to act on
             }
         }
+    }
+
+    /// The node type a local of type `Link<T>` points at, for comparing.
+    fn link_node(&self, name: &str) -> Option<String> {
+        let ty = self.lookup_local(name)?;
+        let ty = self.resolve_named(&self.ctx.apply(&ty));
+        Some(self.link_node_type(&ty)?.to_string())
     }
 
     /// The place an expression names, as a root plus field chain: `p.pos.x` is
@@ -5068,7 +5105,7 @@ impl TypeChecker {
                 if method == rask_ast::operators::SLICE_METHOD && args.len() == 3 =>
             {
                 let mut path = Self::access_path(object)?;
-                path.push(CUT_STEP.to_string());
+                path.push(cut_step(&args[0].expr, &args[1].expr, &args[2].expr));
                 Some(path)
             }
             _ => None,
@@ -5810,35 +5847,6 @@ impl TypeChecker {
 
         if let Some(ret) = self.check_method_call_on_a_name(call_id, object, method, args, type_args, span) {
             return ret;
-        }
-
-        // F3 with the receiver as one of the arguments: `b.absorb(b)` on a
-        // `mutate self` method handed the body a writable `self` and a
-        // read of the same value, and `self.items.clear()` showed through
-        // `other`. Only a receiver whose type is known here; one still open
-        // has nothing to say whether the method writes.
-        // A Copy receiver passed as an argument is a copy there, so the two
-        // can't alias; that covers every operator on a number (`x + x`).
-        let recv_copy = object
-            .name()
-            .and_then(|n| self.lookup_local(n))
-            .map(|t| self.resolve_named(&self.ctx.apply(&t)))
-            .is_none_or(|t| matches!(t, Type::Var(_)) || self.types.is_copy_in_scope(&t));
-        if let Some(var_name) = object.name().filter(|_| !recv_copy) {
-            if self.method_mutates_self(var_name, method) {
-                if let Some(recv_path) = Self::access_path(object) {
-                    if let Some(arg) = args.iter().find(|a| {
-                        Self::access_path(&a.expr).is_some_and(|p| paths_overlap(&recv_path, &p))
-                    }) {
-                        self.errors.push(TypeError::OverlappingArgumentBorrow {
-                            callee: format!("{}.{}", var_name, method),
-                            written: path_text(&recv_path),
-                            other: path_text(&Self::access_path(&arg.expr).unwrap_or_default()),
-                            span: arg.expr.span,
-                        });
-                    }
-                }
-            }
         }
 
         // ESAD Phase 1: Push borrow for the object being called
@@ -10093,25 +10101,64 @@ pub(super) fn path_text(path: &[String]) -> String {
         if i > 0 && !step.starts_with('[') {
             out.push('.');
         }
-        out.push_str(step);
+        out.push_str(&step.replace('?', "…"));
     }
     out
 }
 
-/// The step `access_path` gives a cut, `v[a..b]`.
-pub(super) const CUT_STEP: &str = "[..]";
+/// The step `access_path` gives a cut `v[a..b]`: `[a..b]` with each bound
+/// a constant, empty for an open end, or `?` when only known at run time.
+fn cut_step(start: &Expr, end: &Expr, through: &Expr) -> String {
+    let lo = match &start.kind {
+        ExprKind::Int(n, _) => n.to_string(),
+        _ => "?".to_string(),
+    };
+    let hi = match (&end.kind, &through.kind) {
+        (ExprKind::None, _) => String::new(),
+        (ExprKind::Int(n, _), ExprKind::Bool(true)) => (n + 1).to_string(),
+        (ExprKind::Int(n, _), _) => n.to_string(),
+        _ => "?".to_string(),
+    };
+    format!("[{lo}..{hi}]")
+}
 
-/// A cut may hold any element, so it meets every index step.
+pub(super) fn is_cut(step: &str) -> bool {
+    step.starts_with('[') && step.contains("..")
+}
+
+/// The elements a step covers as a half-open range, when the source pins
+/// them down: `[3]` is 3..4, `[1..]` is 1..end.
+fn step_range(step: &str) -> Option<(u64, Option<u64>)> {
+    let inner = step.strip_prefix('[')?.strip_suffix(']')?;
+    match inner.split_once("..") {
+        Some((lo, hi)) => Some((lo.parse().ok()?, if hi.is_empty() { None } else { Some(hi.parse().ok()?) })),
+        None => {
+            let k: u64 = inner.parse().ok()?;
+            Some((k, Some(k + 1)))
+        }
+    }
+}
+
+/// Two index or cut steps whose constant ranges show they share no element.
+fn disjoint_steps(x: &str, y: &str) -> bool {
+    let (Some((a0, a1)), Some((b0, b1))) = (step_range(x), step_range(y)) else { return false };
+    // An empty range overlaps nothing.
+    let empty = |lo: u64, hi: Option<u64>| hi.is_some_and(|h| h <= lo);
+    empty(a0, a1) || empty(b0, b1) || a1.is_some_and(|e| e <= b0) || b1.is_some_and(|e| e <= a0)
+}
+
+/// A cut may hold any element, so it meets every index step its bounds don't
+/// rule out.
 pub(super) fn paths_overlap(a: &[String], b: &[String]) -> bool {
     a.iter().zip(b.iter()).all(|(x, y)| {
-        x == y || (x == CUT_STEP && y.starts_with('[')) || (y == CUT_STEP && x.starts_with('['))
+        x == y || ((is_cut(x) && y.starts_with('[')) || (is_cut(y) && x.starts_with('['))) && !disjoint_steps(x, y)
     })
 }
 
-/// Two cuts of one place, `v[..2]` and `v[2..]`: whether they share elements
-/// depends on the bounds, which the overlap check at the call judges.
-fn sibling_cuts(a: &[String], b: &[String]) -> bool {
-    a.iter().zip(b.iter()).position(|(x, y)| x != y || x == CUT_STEP).is_some_and(|i| a[i] == CUT_STEP && b[i] == CUT_STEP)
+/// `paths_overlap` where any two index steps may name the same element
+/// unless their constants differ: `vv[i]` and `vv[j]` meet.
+fn cut_paths_overlap(a: &[String], b: &[String]) -> bool {
+    a.iter().zip(b.iter()).all(|(x, y)| x == y || (x.starts_with('[') && y.starts_with('[') && !disjoint_steps(x, y)))
 }
 
 /// Does this type hold a projection anywhere inside it?

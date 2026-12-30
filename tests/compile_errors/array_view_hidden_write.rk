@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a `[T]` whose source is written while a task, a loop or a
+// closure still reads through it (type.arrays/AR5, AR8; conc.async/B2).
+//
+// A task or closure that captures a cut reads the cut's source, and a loop
+// over a cut reads it on every turn.
+
+import thread.Thread
+
+func sum(xs: [i64]) -> i64 {
+    mut s = 0
+    for x in xs {
+        s += x
+    }
+    return s
+}
+
+func task_reads_cut() {
+    mut v = Vec.from([1, 2, 3, 4])
+    let r = v[..2]
+    let h = Thread.spawn {
+        println("{sum(r)}")
+        return
+    }
+    for i in 0..10 {
+        // ERROR: the task reads `v` through `r` while this pushes [E0960]
+        v.push(i)
+    }
+    h.join()!
+}
+
+func loop_over_cut() {
+    mut v = Vec.from([1, 2, 3])
+    let r = v[..]
+    // ERROR: the loop still walks `r` after the write to `v` inside it [E1021]
+    for x in r {
+        v[1] = x + 10
+    }
+}
+
+func with_closure(ys: [i64], g: func()) -> i64 {
+    g()
+    return ys[0]
+}
+
+func closure_writes_fixed_array() {
+    mut a = [1, 2, 3]
+    // ERROR: the closure writes `a` while `ys` reads it [E0870]
+    println("{with_closure(a[..], || { a[0] = 50 })}")
+}
+
+func main() {
+    task_reads_cut()
+    loop_over_cut()
+    closure_writes_fixed_array()
+}

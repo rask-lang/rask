@@ -454,8 +454,13 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // The views bound through each link: they read the node where it sits.
     let mut views_of: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
     for v in func.locals.iter().map(|l| l.id) {
-        let Some(w) = frame.view_in(v) else { continue };
-        let Some(root) = frame.region(w).map(|r| r.root) else { continue };
+        // An element view, or a `[T]` cut of a field in the node (`a.v[..]`).
+        let root = match frame.view_in(v) {
+            Some(w) => frame.region(w).map(|r| r.root),
+            None if func.array_views.contains_key(&v) => frame.view_target(v).map(|r| r.root),
+            None => None,
+        };
+        let Some(root) = root else { continue };
         if root != v && is_link(root) {
             views_of.entry(root).or_default().push(v);
         }
@@ -1784,6 +1789,17 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
             free_inner(&mut killed, from, state);
             let at = if killed.is_empty() { stmt.span } else { shown_at(stmt) };
+            // A `[T]` of the node handed to the same call keeps its address
+            // and length while the callee deletes the node under it:
+            // `fill_kill(mutate a.v[..], deleting w)`.
+            if let MirStmtKind::Call { args, .. } = &stmt.kind {
+                for &(l, how) in &killed {
+                    let views = views_of.get(&l).map_or(&[][..], Vec::as_slice);
+                    if args.iter().filter_map(uses::operand_local).any(|a| views.contains(&a)) {
+                        report(l, stmt.span, Death { at, maybe: false, how, through: None }, None);
+                    }
+                }
+            }
             for (l, how) in killed {
                 let death = Death { at, maybe: false, how, through: None };
                 state.insert(l, death);

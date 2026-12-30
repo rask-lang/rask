@@ -933,10 +933,18 @@ fn array_locals(func: &crate::MirFunction, params: impl Iterator<Item = LocalId>
     loop {
         let before = out.len();
         for s in func.blocks.iter().flat_map(|b| &b.statements) {
-            if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(src)) } = &s.kind {
-                if out.contains(src) {
+            match &s.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(src)) } if out.contains(src) => {
                     out.insert(*dst);
                 }
+                // A view's address read out of it (`for x in r` walks the
+                // address it took at the start) dies with it.
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(src), field_index: 0, .. } }
+                    if out.contains(src) && matches!(func.local_ty(*dst), Some(MirType::RawPtr)) =>
+                {
+                    out.insert(*dst);
+                }
+                _ => {}
             }
         }
         if out.len() == before {
@@ -1082,7 +1090,8 @@ pub(super) fn check(frame: &Frame, known: &Known, program: &super::Program) -> V
             }
             let view = arrays.contains(&ptr);
             found.push(Finding::PointerDangles {
-                name: shown.unwrap_or_else(|| if view { "the array" } else { "the pointer" }.to_string()),
+                // An unnamed `[T]` is a cut written in place: `for x in v[..]`.
+                name: shown.unwrap_or_else(|| if view { format!("{}[..]", name(pointee)) } else { "the pointer".to_string() }),
                 pointee: name(pointee),
                 loss,
                 lost_at,

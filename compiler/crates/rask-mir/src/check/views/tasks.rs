@@ -117,6 +117,9 @@ pub(super) fn footprint(frame: &Frame, program: &Program, closure: LocalId) -> (
         reads.extend(
             program.reads.get(&body).into_iter().flatten().filter_map(|&(via, block, off, len)| by_ref(frame, captures, via, block, off, len)),
         );
+        // A captured `[T]` is an address into what it was cut from, so the
+        // body may read all of that.
+        reads.extend(captures.iter().filter_map(|c| frame.view_target(c.local_id)));
     }
     (footprint_writes(frame, &program.replaces, closure), reads)
 }

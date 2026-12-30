@@ -1592,12 +1592,20 @@ fn replaces_of(fns: &[MirFunction], target: Target) -> Replaces {
                 let elements = frame.element_writes(stmt, &out).into_iter().map(|r| (r, Wrote::Elements));
                 let sizes = frame.resizes(stmt, &out).into_iter().map(|(r, word, _)| (r, Wrote::Size(word)));
                 let inside = frame.element_stores(stmt).into_iter().map(|r| (r, Wrote::ElementBytes));
+                // `a[i] = x` on a fixed array reached through a parameter or
+                // a by-reference capture writes the caller's array bytes.
+                let slots = match &stmt.kind {
+                    MirStmtKind::ArrayStore { base, .. } if !frame.view_ptr.contains_key(base) => {
+                        Some((frame.pointee(*base, 0, u32::MAX), Wrote::Bytes))
+                    }
+                    _ => None,
+                };
                 let inside_callee = frame
                     .through_call(&out, stmt)
                     .filter(|(_, w, _)| *w == Wrote::ElementBytes)
                     .map(|(r, ..)| (r, Wrote::ElementBytes))
                     .collect::<Vec<_>>();
-                for (r, e) in bytes.chain(elements).chain(sizes).chain(inside).chain(inside_callee) {
+                for (r, e) in bytes.chain(elements).chain(sizes).chain(inside).chain(inside_callee).chain(slots) {
                     if let Some(via) = frame.way_in(&r) {
                         mine.insert((via, r.block, r.off, r.len, e));
                     }
