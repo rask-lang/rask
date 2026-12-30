@@ -2,6 +2,8 @@
 // `unsafe e` with one expression names the place `e` does, so
 // `(unsafe *p).x = v` writes through `p` like `unsafe { (*p).x = v }`
 // (mem.unsafe/U3). It used to store into a copy of the pointee (#2861).
+// An owned field is a plain store that would leak the old value: E1012
+// (tests/compile_errors/pointer_store_owning.rk).
 
 struct Named { id: i64, tags: Vec<string> }
 struct Pt { x: i64, y: i64 }
@@ -14,14 +16,6 @@ test "a field through the pointer" {
     assert n.id == 3
     (unsafe *pn).id += 4
     assert n.id == 7
-}
-
-test "an owned field through the pointer" {
-    mut n = Named(id: 1, tags: ["a"])
-    let pn = &n
-    (unsafe *pn).tags = ["b", "c"]
-    assert n.tags.len() == 2
-    assert n.tags[1] == "c"
 }
 
 test "a nested field and the whole pointee" {

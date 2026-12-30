@@ -3291,17 +3291,12 @@ impl TypeChecker {
                     // payload that can't be cloned (a rack, a file, a
                     // resource) would be shared by the copy, and the commit
                     // frees the original under it.
-                    let payload = self.resolve_named(&self.ctx.apply(&elem_ty));
-                    if !matches!(payload, Type::Var(_) | Type::Error)
-                        && !crate::implements_interface(&self.types, &payload, "Cloneable")
-                    {
-                        self.errors.push(TypeError::StagedNotCloneable {
-                            name: Self::source_text_for(recv)
-                                .unwrap_or_else(|| "shared".to_string()),
-                            payload: self.types.display_type(&payload),
-                            span: binding.source.span,
-                        });
-                    }
+                    self.pending_staged.push(super::PendingStaged {
+                        name: Self::source_text_for(recv).unwrap_or_else(|| "shared".to_string()),
+                        payload: elem_ty.clone(),
+                        bounds: self.current_type_param_bounds.clone(),
+                        span: binding.source.span,
+                    });
                 }
                 // W9 (tool.warnings, W0907): two or more fields of the
                 // locked value written without staging. Checked here rather

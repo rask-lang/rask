@@ -114,3 +114,29 @@ test "a derived clone reaching the program's clone runs it too" {
         assert o.label == "renamed-label-long-enough"
     }
 }
+
+// A `T: Cloneable` payload clones through its bound, and an integer literal
+// inside the payload is judged once it has a type.
+func bump<T: Cloneable>(s: Shared<T, Mutex>, v: T) {
+    with s.staged() as x {
+        x = v.clone()
+    }
+}
+
+test "a bounded type parameter payload" {
+    let s = Shared.mutex(1)
+    bump(s, 5)
+    with s.read() as x {
+        assert x == 5
+    }
+}
+
+test "a payload with an unsuffixed literal inside" {
+    let d = Shared.mutex((1, "first-long-enough-string"))
+    with d.staged() as x {
+        x.0 = 2
+    }
+    with d.read() as x {
+        assert x.0 == 2 && x.1 == "first-long-enough-string"
+    }
+}
