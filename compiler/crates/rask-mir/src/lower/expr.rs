@@ -390,9 +390,19 @@ impl<'a> MirLowerer<'a> {
     /// under a name of its own (`clone__i64`) and is `Gx<i64>`'s alone.
     /// Matched by plain name across the declaration, `g.clone()` on a
     /// `Gx<i64>` missed that body and copied the fields (#2464).
+    ///
+    /// The checker's own answer comes first: it records the body it resolved
+    /// the call to. The lookup by type can't answer for a receiver that still
+    /// names a type parameter, as in the stand-in that checks a generic body
+    /// once (`reflect` takes only concrete types). Asked there, `self.s.clone()`
+    /// on a `Slot<T>` read as having no `clone`, was copied in place, and the
+    /// copy was refused as sharing `self.s` (#2971).
     fn receiver_declares_method(&self, call: rask_ast::NodeId, method: &str) -> bool {
         let Some(target) = self.ctx.call_targets.get(&call) else { return false };
-        let rask_check::Callee::Method { recv, .. } = &*target else { return false };
+        let rask_check::Callee::Method { recv, body, .. } = &*target else { return false };
+        if body.is_some() {
+            return true;
+        }
         target.recv_type_id().is_some()
             && rask_check::reflect::instance_method(self.ctx.type_defs, recv, method)
                 .is_some_and(|m| m.origin.has_body())

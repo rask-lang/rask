@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A private method whose bare `self` gives the receiver away is `take self`
+// (GC9). Only the direct shapes were inferred; these were refused with E0872
+// or E0909 and a fix saying to write `take self` (#2915):
+// a field bound to a local and then returned, a field returned from a branch
+// of an `if` or `match`, a field put in an enum variant, a `take self` method
+// called on a field, and any of them on a `@resource` receiver. A local is
+// matched by what it resolves to, not its name, so an inner block's
+// `let n = self.tags` doesn't make a later, unrelated `n` a field.
+
+struct Box { items: Vec<i32> }
+struct Player { tags: Vec<i32>, more: Vec<i32>, inner: Box }
+enum Wrap { One(Vec<i32>), Nothing }
+
+extend Box {
+    func finish(take self) -> Vec<i32> {
+        return self.items
+    }
+}
+
+extend Player {
+    func via_local(self) -> Vec<i32> {
+        let n = self.tags
+        return n
+    }
+    func wrapped(self) -> Wrap {
+        return Wrap.One(self.tags)
+    }
+    func pick(self, c: bool) -> Vec<i32> {
+        return if c { self.tags } else { self.more }
+    }
+    func pick_match(self, c: bool) -> Vec<i32> {
+        return match c {
+            true => self.tags,
+            false => self.more,
+        }
+    }
+    func inner_done(self) -> Vec<i32> {
+        return self.inner.finish()
+    }
+    func local_in_branch(self, c: bool) -> Vec<i32> {
+        return if c {
+            let x = self.inner.items
+            x
+        } else {
+            self.more
+        }
+    }
+
+    // These only borrow `self`: the `n` returned isn't the one bound to a
+    // field. Matching locals by name made each one `take self`, and the
+    // caller's later use of the receiver an error.
+    func keep(self, take n: Vec<i32>) -> Vec<i32> {
+        if self.tags.len() > 0 {
+            let n = self.tags
+            assert n.len() == 1
+        }
+        return n
+    }
+    func fresh_after_loop(self) -> Vec<i32> {
+        mut out = Vec<i32>.new()
+        for i in 0..2 {
+            let out = self.tags
+            assert out.len() == 1
+        }
+        out.push(3)
+        return out
+    }
+    func from_spare(self, take spare: Wrap) -> Vec<i32> {
+        let n = self.tags
+        assert n.len() == 1
+        return match spare {
+            Wrap.One(n) => n,
+            Wrap.Nothing => Vec<i32>.new(),
+        }
+    }
+}
+
+@resource
+struct Guard { id: i32 }
+
+extend Guard {
+    func release(take self) -> i32 {
+        return self.id
+    }
+    func close(self) -> i32 {
+        return self.release()
+    }
+}
+
+func player() -> Player {
+    mut t = Vec<i32>.new()
+    t.push(1)
+    mut m = Vec<i32>.new()
+    m.push(2)
+    m.push(3)
+    mut i = Vec<i32>.new()
+    i.push(4)
+    i.push(5)
+    i.push(6)
+    return Player(tags: t, more: m, inner: Box(items: i))
+}
+
+test "a field bound to a local and returned" {
+    assert player().via_local().len() == 1
+}
+
+test "a field put in an enum variant" {
+    let n = match player().wrapped() {
+        Wrap.One(v) => v.len(),
+        Wrap.Nothing => 0,
+    }
+    assert n == 1
+}
+
+test "a field returned from a branch" {
+    assert player().pick(false).len() == 2
+    assert player().pick(true).len() == 1
+    assert player().pick_match(false).len() == 2
+}
+
+test "a local bound inside a returned branch" {
+    assert player().local_in_branch(true).len() == 3
+}
+
+test "a field bound to a name the method later returns as something else" {
+    let p = player()
+    mut spare = Vec<i32>.new()
+    spare.push(8)
+    spare.push(9)
+    assert p.keep(spare).len() == 2
+    assert p.fresh_after_loop().len() == 1
+    assert p.from_spare(Wrap.Nothing).len() == 0
+    assert p.tags.len() == 1
+}
+
+test "a take method called on a field" {
+    assert player().inner_done().len() == 3
+}
+
+test "a resource receiver handed on" {
+    let g = Guard(id: 7)
+    assert g.close() == 7
+}
