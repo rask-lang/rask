@@ -11998,6 +11998,45 @@ fn bindc_a_struct_defined_in_a_return_type() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A C struct over sixteen bytes travels by value copied onto the stack, both
+/// into C and into a Rask function C calls. The interpreter used to hand C a
+/// pointer where the copy belonged, so C read the pointer's bytes as fields
+/// (#3070).
+#[test]
+fn a_large_c_struct_goes_by_value_on_both_backends() {
+    let dir = temp_project(
+        "large_c_struct",
+        &[
+            (
+                "pa/s.h",
+                "struct quad { long a; long b; long c; long d; };\n\
+                 static inline struct quad mk(long a) { struct quad q = { a, a + 1, a + 2, a + 3 }; return q; }\n\
+                 static inline long mix(struct quad q) { return q.a + q.b * 10 + q.c * 100 + q.d * 1000; }\n\
+                 static inline long call_with(long (*f)(struct quad), long a) {\n\
+                 \x20   struct quad q = { a, a + 1, a + 2, a + 3 }; return f(q);\n\
+                 }\n",
+            ),
+            (
+                "main.rk",
+                "import c \"pa/s.h\"\n\n\
+                 extern \"C\" func mix_back(q: c.Quad) -> c_long {\n\
+                 \x20   return q.a + q.b * 10 + q.c * 100 + q.d * 1000\n\
+                 }\n\n\
+                 func main() {\n\
+                 \x20   let q = unsafe c.mk(1)\n\
+                 \x20   println(\"there {unsafe c.mix(q)}\")\n\
+                 \x20   println(\"back {unsafe c.call_with(mix_back, 1)}\")\n\
+                 }\n",
+            ),
+        ],
+    );
+    for mode in ["--native", "--interp"] {
+        let (out, ok) = run_project(mode, &dir);
+        assert!(ok && out.contains("there 4321") && out.contains("back 4321"), "{mode}: {out}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An arithmetic C macro in `comptime` is computed while compiling (#1731).
 #[test]
 fn an_arithmetic_c_macro_runs_in_comptime() {
