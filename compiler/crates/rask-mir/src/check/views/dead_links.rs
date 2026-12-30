@@ -27,6 +27,7 @@ use super::graph::Edges;
 use super::rack_flow::RackFlow;
 use super::tasks::footprint_closures;
 use super::{Frame, Program, Region};
+use crate::analysis::dominators::DominatorTree;
 use crate::analysis::{cfg, uses};
 use crate::check::{keeps_arg, Finding, LinkLoss, LinkReader, Modes};
 use crate::{BlockId, ContainerKind, LocalId, MirConst, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType, NodesGone};
@@ -631,6 +632,82 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let reaches = |a: (usize, usize), b: (usize, usize)| {
         (a.0 == b.0 && a.1 < b.1) || after_entry[a.0].contains(&func.blocks[b.0].id)
     };
+    // Does the statement at `a` run exactly once on every path to `b`, not
+    // only before it on the paths it is on? A put or take under an `if`
+    // that `b` is past may not have run, and one in a loop `b` is past may
+    // have run many times.
+    let dom = DominatorTree::build(func);
+    let surely_before = |a: (usize, usize), b: (usize, usize)| {
+        (a.0 == b.0 && a.1 < b.1)
+            || comes_before(a, b) && !reaches(a, a) && dom.dominates(func.blocks[a.0].id, func.blocks[b.0].id)
+    };
+    // Order steps that each surely run before one point: they lie on one
+    // chain, so each pair is ordered.
+    let chain_order = |a: &(usize, usize), b: &(usize, usize)| {
+        if a == b {
+            std::cmp::Ordering::Equal
+        } else if comes_before(*a, *b) {
+            std::cmp::Ordering::Less
+        } else {
+            std::cmp::Ordering::Greater
+        }
+    };
+    // Two calls on one variable's vector work on the same vector unless
+    // the variable got a new one between them: after `mut w = v`,
+    // `v = Vec.new()`, `v.push(x)` and `w.pop()` work on different
+    // vectors though both read `v`. A call reads the variable at the call,
+    // or, through a copy (`w`), where the copy was made. `Some(true)`:
+    // surely a different vector; `Some(false)`: maybe.
+    // Also whether the copies go further back than could be followed.
+    let read_point = |at: (usize, usize)| -> Option<(LocalId, (usize, usize), bool)> {
+        let MirStmtKind::Call { args, .. } = &func.blocks[at.0].statements[at.1].kind else { return None };
+        let recv = args.first().and_then(uses::operand_local)?;
+        let p = frame.place(recv);
+        let (mut l, mut point) = (if p.dynamic { recv } else { p.root }, at);
+        for _ in 0..16 {
+            let Some(&s) = frame.copied_from.get(&l) else { break };
+            let Some(&[d]) = defs_of.get(&l).map(Vec::as_slice) else { return Some((l, point, true)) };
+            (l, point) = (s, d);
+        }
+        Some((l, point, false))
+    };
+    let renewed_between = |a: (usize, usize), b: (usize, usize)| -> Option<bool> {
+        let ((ra, pa, stuck_a), (rb, pb, stuck_b)) = (read_point(a)?, read_point(b)?);
+        // The copies lead on through a variable given more than one value
+        // (`t = w`, then `w = v`): which value each call saw isn't known.
+        if ra != rb {
+            return (stuck_a || stuck_b).then_some(false);
+        }
+        let defs = defs_of.get(&ra).map(Vec::as_slice).unwrap_or(&[]);
+        let (x, y) = if comes_before(pb, pa) { (pb, pa) } else { (pa, pb) };
+        // Only a vector made there is surely another one: `v = w`,
+        // `v = pass(v)` or `v = if c { w } else { .. }` may give the same
+        // vector back.
+        let made_new = |d: (usize, usize)| {
+            let mut at = d;
+            for _ in 0..8 {
+                match &func.blocks[at.0].statements[at.1].kind {
+                    MirStmtKind::Call { func: f, .. } => return f.effects().starts_empty,
+                    MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(u)), .. } => match defs_of.get(u).map(Vec::as_slice) {
+                        Some(&[next]) => at = next,
+                        _ => return false,
+                    },
+                    _ => return false,
+                }
+            }
+            false
+        };
+        let on_way: Vec<_> = defs.iter().copied().filter(|&d| reaches(pa, d) && reaches(d, pb) || reaches(pb, d) && reaches(d, pa)).collect();
+        // The later call sees the last value given: a vector made there,
+        // with nothing given after it that may run before the call.
+        let last_made = |d: (usize, usize)| {
+            made_new(d) && surely_before(x, d) && surely_before(d, y) && !on_way.iter().any(|&e| e != d && reaches(d, e) && reaches(e, y))
+        };
+        if on_way.iter().any(|&d| last_made(d)) {
+            return Some(true);
+        }
+        (!on_way.is_empty()).then_some(false)
+    };
 
     // The element a call took out of a container (`v[0] = r2` hands back
     // the old `v[0]`), with the index or key it was taken at, if the call
@@ -812,7 +889,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         vec_calls
             .iter()
             .filter(|&&(c, p, _)| !c.nested && c.same(on) && p != put && p != taken && !comes_before(p, put) && !comes_before(taken, p))
-            .map(|&(c, p, s)| (p, if c.exact() && on.exact() { s } else { VecStep::Unknown }))
+            .filter_map(|&(c, p, s)| match renewed_between(put, p) {
+                Some(true) => None,
+                Some(false) => Some((p, VecStep::Unknown)),
+                None => Some((p, if c.exact() && on.exact() { s } else { VecStep::Unknown })),
+            })
             .collect()
     };
     let step_at = |on: Spot, at: (usize, usize)| {
@@ -918,9 +999,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         })
     };
     // How many elements the vector at `on` holds just before `put`: known
-    // when it was made empty earlier in the same block and only pushes,
-    // pops and reads ran on it since (`v.push(a)`, `v.push(r)`: `r` is
-    // `v[1]`).
+    // when it was made empty on every path to `put` and only pushes, pops
+    // and reads that surely ran in between touched it since (`v.push(a)`,
+    // `v.push(r)`: `r` is `v[1]`).
     let len_before = |on: Spot, put: (usize, usize)| -> Option<i64> {
         if !on.exact() {
             return None;
@@ -938,13 +1019,17 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 _ => break,
             }
         }
-        let made = made.filter(|m| m.0 == put.0 && m.1 < put.1 && on.at.off == 0)?;
+        let made = made.filter(|&m| surely_before(m, put) && on.at.off == 0)?;
         let mut n = 0i64;
-        for &(c, p, step) in &vec_calls {
-            if c.nested || !c.same(on) || p == put || comes_before(put, p) {
-                continue;
+        let mut steps: Vec<_> = vec_calls.iter().filter(|&&(c, p, _)| !c.nested && c.same(on) && p != put && !comes_before(put, p)).collect();
+        steps.sort_unstable_by(|a, b| chain_order(&a.1, &b.1));
+        for &&(c, p, step) in &steps {
+            match renewed_between(p, put) {
+                Some(true) => continue,
+                Some(false) => return None,
+                None => {}
             }
-            if !c.exact() || p.0 != put.0 || p.1 < made.1 || p.1 > put.1 {
+            if !c.exact() || !surely_before(made, p) || !surely_before(p, put) {
                 return None;
             }
             match step {
@@ -970,11 +1055,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // (`for i in 0..2 { v.pop() }`) isn't followed.
         let in_order = !reaches(put, put)
             && !reaches(until, until)
-            && steps.iter().all(|&(p, _)| p.0 == put.0 && p.1 > put.1 && (until.0 != put.0 || p.1 < until.1));
+            && steps.iter().all(|&(p, _)| surely_before(put, p) && surely_before(p, until));
         let follow = |start: Slot| -> Slot {
             let mut pos = if in_order { start } else { Slot::Lost };
             let mut steps = steps.clone();
-            steps.sort_unstable_by_key(|&(p, _)| p.1);
+            steps.sort_unstable_by(|a, b| chain_order(&a.0, &b.0));
             for (p, step) in steps {
                 pos = pos.after(step, &constant);
                 if pos == Slot::Out {
@@ -1051,10 +1136,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 _ => return None,
             }
         }
-        if !steps.iter().all(|&(p, _)| p.0 == put.0 && p.1 > put.1 && (taken.0 != put.0 || p.1 < taken.1)) {
+        if !steps.iter().all(|&(p, _)| surely_before(put, p) && surely_before(p, taken)) {
             return None;
         }
-        steps.sort_unstable_by_key(|&(p, _)| p.1);
+        steps.sort_unstable_by(|a, b| chain_order(&a.0, &b.0));
         for (p, step) in steps {
             for pos in std::iter::once(&mut end).chain(front.as_mut()) {
                 *pos = pos.after(step, &constant);
@@ -1096,7 +1181,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
             put_in
                 .iter()
-                .filter(|&&(_, c, put, _, _)| c.same(recv) && comes_before(put, taken))
+                .filter(|&&(_, c, put, _, _)| c.same(recv) && comes_before(put, taken) && renewed_between(put, taken) != Some(true))
                 .filter_map(|&(v, c, put, index, put_elem)| {
                     let held = holders.get(&v).or_else(|| holders.get(&came_from(v))).copied()?;
                     let how = match (c.nested, recv.nested) {
