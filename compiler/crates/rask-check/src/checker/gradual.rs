@@ -613,7 +613,7 @@ impl TypeChecker {
         }
         let within = self.gradual.current;
         let bounds = self.current_type_param_bounds.clone();
-        let lengths = self.current_comptime_params.clone();
+        let lengths = self.current_comptime_params.clone().unwrap_or_default();
         self.gradual.waiting.push(Waiting { of, instance, receiver, ident, call, span, within, bounds, lengths });
     }
 

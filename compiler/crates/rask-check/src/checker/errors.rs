@@ -1252,6 +1252,19 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// A number where a type parameter wants a type, `Bag<4>`, or a type where
+    /// a `comptime` parameter wants a length, `Buf<i64>` (#3021).
+    #[error("`{name}`'s `{param}` takes a {}, found `{found}`", if *wants_length { "length" } else { "type" })]
+    TypeArgKind {
+        /// The generic type or function the argument is written for.
+        name: String,
+        param: String,
+        /// The parameter is `comptime N: usize`.
+        wants_length: bool,
+        found: String,
+        span: Span,
+    },
+
     /// AT2: a conformance that doesn't say what an associated type answers with.
     #[error("`{ty}`'s `{interface_name}` conformance doesn't say what `{assoc}` is")]
     MissingAssocType {
@@ -2929,6 +2942,7 @@ impl TypeError {
             | DuplicateMethod { .. }
             | BuiltinMethodClash { .. }
             | TypeArgCount { .. }
+            | TypeArgKind { .. }
             | MissingAssocType { .. }
             | UnknownAssocType { .. }
             | InherentMethodOnPrimitive { .. }

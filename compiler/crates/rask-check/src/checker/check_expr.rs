@@ -3489,7 +3489,7 @@ impl TypeChecker {
                     Ok(n) => ArrayLen::Known(n),
                     Err(_) => return Type::Error,
                 },
-                ExprKind::Ident(name) if self.current_comptime_params.contains(name) => {
+                ExprKind::Ident(name) if self.is_length_param(name) => {
                     ArrayLen::Of(Box::new(Type::UnresolvedNamed(name.clone())))
                 }
                 ExprKind::Ident(name) if self.names_module_const(name) => match self
@@ -4237,16 +4237,17 @@ impl TypeChecker {
                                 let wants_len = comptime.contains(&name);
                                 let is_len = match &resolved {
                                     Type::Len(_) => true,
-                                    Type::UnresolvedNamed(n) => self.current_comptime_params.contains(n),
+                                    Type::UnresolvedNamed(n) => self.is_length_param(n),
                                     _ => false,
                                 };
                                 if !matches!(resolved, Type::Error) && wants_len != is_len {
-                                    let msg = if wants_len {
-                                        format!("`{name}` is a `comptime` length, and `{}` is a type", self.fmt_ty(&resolved))
-                                    } else {
-                                        format!("`{name}` is a type parameter, and `{}` is a number", self.fmt_ty(&resolved))
-                                    };
-                                    self.errors.push(TypeError::GenericError(msg, span));
+                                    self.errors.push(TypeError::TypeArgKind {
+                                        name: func.name().unwrap_or_default().to_string(),
+                                        param: name.clone(),
+                                        wants_length: wants_len,
+                                        found: self.fmt_ty(&resolved),
+                                        span,
+                                    });
                                 } else if !matches!(resolved, Type::Error) {
                                     let _ = self.unify(&fresh, &resolved, span);
                                 }
@@ -5361,7 +5362,7 @@ impl TypeChecker {
             // `N + 1` that desugars to `N.add(1)` call the value's methods.
             if self.lookup_local(name).is_none()
                 && self.types.is_type_param_in_scope(name)
-                && !self.current_comptime_params.contains(name)
+                && !self.is_length_param(name)
             {
                 self.type_param_static_calls.insert(call_id);
                 let arg_types: Vec<_> = args.iter().map(|a| self.infer_expr(&a.expr)).collect();
@@ -9609,7 +9610,7 @@ impl TypeChecker {
     fn constant_index(&self, index: &Expr) -> Option<i128> {
         use rask_ast::comptime_if::{self, Fact};
         let mut fact = |e: &Expr| match &e.kind {
-            ExprKind::Ident(name) if !self.current_comptime_params.contains(name) && self.names_module_const(name) => {
+            ExprKind::Ident(name) if !self.is_length_param(name) && self.names_module_const(name) => {
                 self.module_const_decl(e.id).and_then(|d| self.types.const_int_of(d)).map(Fact::int)
             }
             _ => None,

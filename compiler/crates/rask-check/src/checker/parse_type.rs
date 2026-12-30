@@ -56,6 +56,10 @@ impl TypeChecker {
             }
             return Err(None);
         }
+        if let Some(e) = self.misplaced_type_arg(&resolved, span) {
+            self.errors.push(e);
+            return Err(None);
+        }
         if let Some((ty, bytes)) = self.types.first_too_large(&resolved) {
             self.errors.push(TypeError::ValueTooLarge { ty, bytes, span });
             return Err(Some(resolved));
@@ -66,6 +70,55 @@ impl TypeChecker {
             return Err(Some(resolved));
         }
         Ok(resolved)
+    }
+
+    /// A type argument of the wrong kind anywhere in `ty`: a number for a
+    /// type parameter, `Bag<4>`, or a type for a `comptime` length,
+    /// `Buf<i64>`. Lowering has no way to build either, and crashed on both
+    /// (#3021).
+    ///
+    /// A type parameter written as the argument is judged only inside a
+    /// function body, where every length in scope is known. In a signature
+    /// or a field, `check_param_kinds` judges the declaration's own names.
+    pub(super) fn misplaced_type_arg(&self, ty: &Type, span: Span) -> Option<TypeError> {
+        let found = std::cell::RefCell::new(None);
+        ty.contains(&|t| {
+            let Type::Generic { base, args } = t else { return false };
+            for (i, GenericArg::Type(arg)) in args.iter().enumerate() {
+                let is_length = match &**arg {
+                    Type::Len(_) => true,
+                    Type::UnresolvedNamed(n) if self.is_length_param(n) => true,
+                    // In a body every length in scope is known, so any other
+                    // parameter is a type.
+                    Type::UnresolvedNamed(n) if self.types.is_type_param_in_scope(n) => {
+                        if self.current_comptime_params.is_none() {
+                            continue;
+                        }
+                        false
+                    }
+                    Type::Var(_) | Type::Error => continue,
+                    _ => false,
+                };
+                let wants_length = self.types.arg_is_length(*base, i);
+                if is_length != wants_length {
+                    let param = self
+                        .types
+                        .get(*base)
+                        .and_then(|d| d.type_params().get(i).cloned())
+                        .unwrap_or_default();
+                    *found.borrow_mut() = Some(TypeError::TypeArgKind {
+                        name: self.types.type_name(*base),
+                        param,
+                        wants_length,
+                        found: self.fmt_ty(arg),
+                        span,
+                    });
+                    return true;
+                }
+            }
+            false
+        });
+        found.into_inner()
     }
 
     /// Resolve written types with `params` in scope on top of whatever

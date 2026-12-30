@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a number for a type parameter, or a type for a `comptime`
+// length (E1038).
+//
+// Nothing checked the kind of a type argument, so `Bag<4>.new()` crashed
+// MIR lowering and `Buf<i64>.new()` failed there with "unresolved variable
+// `N`" (#3021).
+
+struct Bag<T> {
+    items: Vec<T>
+}
+
+extend Bag<T> {
+    func new() -> Bag<T> {
+        return Bag(items: Vec.new())
+    }
+}
+
+struct Buf<comptime N: usize> {
+    n: usize
+}
+
+extend Buf<N> {
+    func new() -> Buf<N> {
+        return Buf(n: N)
+    }
+}
+
+func by_type<T>() -> usize {
+    // ERROR: `Buf`'s `N` is a `comptime` length, and `T` is a type [E1038]
+    return Buf<T>.new().n
+}
+
+func by_length<comptime N: usize>() -> usize {
+    // ERROR: `Bag`'s `T` is a type, and `N` is a `comptime` length [E1038]
+    let b: Bag<N> = Bag.new()
+    return b.items.len()
+}
+
+func main() {
+    // ERROR: `Bag`'s `T` is a type, and `4` is a number [E1038]
+    let a = Bag<4>.new()
+    // ERROR: `Bag`'s `T` is a type, and `4` is a number [E1038]
+    let b = Bag.new<4>()
+    // ERROR: `Buf`'s `N` is a `comptime` length, and `i64` is a type [E1038]
+    let c = Buf<i64>.new()
+    // ERROR: `Buf`'s `N` is a `comptime` length, and `i64` is a type [E1038]
+    let d: Buf<i64> = Buf.new()
+    println("{a.items.len()} {b.items.len()} {c.n} {d.n} {by_type<i64>()} {by_length<3>()}")
+}

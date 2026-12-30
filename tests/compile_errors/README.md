@@ -477,6 +477,7 @@ go down.
 | [simd_lane_type_numeric.rk](simd_lane_type_numeric.rk) | A generic call that makes a vector of a program's own `Numeric` type (E1007). `T: Numeric` admits more than a lane holds; it typechecked and segfaulted |
 | [variant_payload_length.rk](variant_payload_length.rk) | A variant payload whose length disagrees with the enum's `comptime N` (E0308). The message said "expected `4`, found `3`" and named no type |
 | [comptime_length_argument.rk](comptime_length_argument.rk) | A `Buf<3>` passed where a `Buf<4>` goes (E0308). The message suggested giving the argument more values |
+| [type_arg_wrong_kind.rk](type_arg_wrong_kind.rk) | A number for a type parameter, `Bag<4>`, or a type for a `comptime` length, `Buf<i64>` (E1038, #3021). Nothing checked the kind, so lowering crashed |
 | [array_operand.rk](array_operand.rk) | A number times a fixed array (E0382). `k * arr` typechecked and natively multiplied by the array's address |
 | [collection_operand.rk](collection_operand.rk) | A number plus a `Vec<f32>` (E0382). `k + v` typechecked and printed a different garbage number on each backend |
 | [simd_lane_index.rk](simd_lane_index.rk) | A lane index known at compile time past the last lane: a literal, a const, a sum, read, written or `+=` (E1006). It compiled and panicked at run time |
