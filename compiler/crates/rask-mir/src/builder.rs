@@ -84,6 +84,7 @@ impl BlockBuilder {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -574,6 +575,11 @@ impl BlockBuilder {
     /// `local` holds a `Local` box, or something with one inside.
     pub fn note_local_box(&mut self, local: LocalId) {
         self.function.local_boxes.insert(local);
+    }
+
+    /// `local`'s checked type holds a rack (`rack_locals`).
+    pub fn note_rack_local(&mut self, local: LocalId) {
+        self.function.rack_locals.insert(local);
     }
 
     pub fn note_carrying_task(&mut self, closure: LocalId, at: rask_ast::Span, sources: Vec<(u32, LocalId)>) {
