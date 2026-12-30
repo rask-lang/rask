@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a newtype's `implements` list names an interface nobody declared
+// Rejects: no interface named `Bogus`
+//
+// The list on `type X = T implements …` was read only by the lookups that
+// wanted a particular interface, so an unknown name compiled silently (#2717).
+// The same name on a conformance header was already an error.
+
+// ERROR: the newtype lists an interface that doesn't exist [E0833]
+type Id = i64 implements Bogus
+
+// THE FIX: list interfaces that exist.
+type Count = i64 implements Equal
+
+func main() {
+    let _x = Id(1)
+    let c = Count(2)
+    println("{c == Count(2)}")
+}

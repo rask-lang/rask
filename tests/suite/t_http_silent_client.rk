@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A client that connects to an HTTP server and sends nothing. `serve` used
+// to read each request before handing it to a task, so one silent client
+// stalled every connection after it, and nothing ever gave up on it (#2727).
+// The request is now read in the connection's own task, within the server's
+// read limit, and a client past the limit gets 408 (std.http/S5).
+
+import http
+import http.{HttpError, HttpServer, Request, Response}
+import net
+import time.Duration
+
+func hello(req: Request) -> Response {
+    return Response.ok("hello {req.url}")
+}
+
+test "a silent client doesn't hold up the next one" {
+    using Multitasking {
+        let listening = http.listen("127.0.0.1:0")!
+        ensure listening.close()
+        let addr = listening.local_addr()
+        let server = spawn { listening.serve(hello) }
+        ensure server.cancel()
+        let silent = net.tcp_connect(addr)!
+        ensure silent.close()
+        assert http.get("http://{addr}/next")!.body == "hello /next"
+    }
+}
+
+test "serve answers a client past the read limit with 408" {
+    using Multitasking {
+        let listening = http.listen("127.0.0.1:0")!.with_read_timeout(Duration.millis(50))
+        ensure listening.close()
+        let addr = listening.local_addr()
+        let server = spawn { listening.serve(hello) }
+        ensure server.cancel()
+        mut silent = net.tcp_connect(addr)!
+        ensure silent.close()
+        let reply = string.from_utf8(silent.read_bytes()!.freeze())!
+        assert reply.starts_with("HTTP/1.1 408")
+    }
+}
+
+func accept_one(server: HttpServer) -> bool {
+    let (_, responder) = server.accept() catch e => {
+        return e is HttpError.Timeout
+    }
+    let _ = responder.respond(Response.ok(""))
+    return false
+}
+
+test "accept gives up on a silent client too" {
+    using Multitasking {
+        let server = http.listen("127.0.0.1:0")!.with_read_timeout(Duration.millis(50))
+        ensure server.close()
+        let silent = net.tcp_connect(server.local_addr())!
+        ensure silent.close()
+        assert accept_one(server)
+    }
+}
+
+func main() {}

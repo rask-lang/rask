@@ -78,7 +78,7 @@ impl Interpreter {
 
     /// Queue each field `fields` binds out of the struct in `slot` that
     /// isn't Copy. One the type doesn't name keeps the whole move.
-    pub(super) fn move_struct_parts(&mut self, fields: &[(String, Pattern)], slot: Slot, ty: &Type) {
+    pub(super) fn move_struct_parts(&mut self, fields: &[(String, rask_ast::Span, Pattern)], slot: Slot, ty: &Type) {
         let declared = self.struct_field_types(ty);
         let held = match slot.get() {
             Some(Value::Struct(ref s)) => Some(s.clone()),
@@ -89,7 +89,7 @@ impl Interpreter {
             return;
         };
         let mut parts = Vec::new();
-        for (name, _) in fields {
+        for (name, _, _) in fields {
             let Some((_, fty)) = declared.iter().find(|(n, _)| n == name) else {
                 self.pending_moves.push(slot);
                 return;

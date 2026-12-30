@@ -51,6 +51,8 @@ pub enum SymbolKind {
         params: Vec<TypeExpr>,
         /// Return type as written (None = void).
         ret_ty: Option<TypeExpr>,
+        /// The extern's declaration (`Decl::id`): a C macro's body is held by it.
+        decl: rask_ast::NodeId,
     },
     /// A struct type.
     Struct {
@@ -196,6 +198,9 @@ pub enum BuiltinFunctionKind {
     Skip,
     /// expect_fail - invert pass/fail for test
     ExpectFail,
+    /// expect_text - compare text with a literal the test runner writes
+    /// (std.testing/T21)
+    ExpectText,
     /// drop - consume a `Heap<T>`, freeing what it points at
     /// (mem.owned/OW3)
     Drop,
@@ -321,6 +326,7 @@ pub const BUILTIN_FUNCTIONS: &[BuiltinFnEntry] = &[
     bf("clamp", BuiltinFunctionKind::Clamp, false),
     bf("skip", BuiltinFunctionKind::Skip, false),
     bf("expect_fail", BuiltinFunctionKind::ExpectFail, false),
+    bf("expect_text", BuiltinFunctionKind::ExpectText, false),
     bf("drop", BuiltinFunctionKind::Drop, false),
 ];
 

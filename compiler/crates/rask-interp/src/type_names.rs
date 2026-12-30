@@ -32,7 +32,9 @@ pub fn name_types_apart(decls: &mut [Decl], typed: &TypedProgram) {
     let types = &typed.types;
     rename_types(decls, &types.shadowing_symbols(), typed);
     rewrite_decls(decls, &mut ModuleTypePatterns(types));
-    rewrite_decls(decls, &mut Aliases(types));
+    for decl in decls.iter_mut() {
+        rewrite_decl(decl, &mut Aliases(types, decl.span));
+    }
     rewrite_decls(decls, &mut AnySymbols(types));
 }
 
@@ -139,11 +141,12 @@ impl Rewrite for ModuleTypePatterns<'_> {
     }
 }
 
-struct Aliases<'a>(&'a TypeTable);
+/// A declaration's types, read in the package of the file it sits in.
+struct Aliases<'a>(&'a TypeTable, rask_ast::Span);
 
 impl Rewrite for Aliases<'_> {
     fn ty(&mut self, t: &mut TypeExpr) {
-        *t = self.0.expand_aliases(t);
+        *t = self.0.expand_aliases_at(t, self.1);
     }
 }
 
@@ -156,7 +159,7 @@ impl Rewrite for AnySymbols<'_> {
         let Type::InterfaceObject { decl, .. } = self.0.interface_object(&name) else { return };
         let symbol = self.0.interface_symbol(&name, decl);
         if symbol != name {
-            **inner = TypeExpr::Named { path: vec![symbol], args: inner.args().to_vec() };
+            **inner = TypeExpr::Named { path: vec![symbol], args: inner.args().to_vec(), at: rask_ast::WrittenAt::NONE };
         }
     }
 }

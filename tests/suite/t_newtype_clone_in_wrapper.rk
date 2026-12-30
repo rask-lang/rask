@@ -9,7 +9,7 @@
 
 type Cb = func() -> i64 implements Cloneable
 type Names = Vec<string> implements Cloneable
-type Ws<T> = Vec<T> implements Cloneable
+type Ws<T: Cloneable> = Vec<T> implements Cloneable
 type UserId = u64 implements Equal, Hashable
 
 func make(n: i64) -> Cb {
@@ -107,7 +107,7 @@ func dup<T: Cloneable>(x: T) -> T {
     return x.clone()
 }
 
-struct Bag<T> {
+struct Bag<T: Cloneable> {
     w: Ws<T>
     n: i64
 }
