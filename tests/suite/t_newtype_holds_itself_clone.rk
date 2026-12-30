@@ -13,3 +13,10 @@ test "cloning a self-holding newtype copies its insides" {
     assert t.value[1].value.len() == 1
     assert u.value[1].value.len() == 2
 }
+
+test "cloning a Vec of newtypes copies each one" {
+    let a: Vec<Tree> = [Tree([])]
+    mut b = a.clone()
+    b[0].value.push(Tree([]))
+    assert a[0].value.len() == 0
+}
