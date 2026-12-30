@@ -2781,13 +2781,15 @@ impl<'a> FunctionBuilder<'a> {
             } else { false }
         } else { false };
 
-        // An aggregate-typed *parameter* is a pointer to the caller's data.
-        // Params get no stack slot of their own, so they miss the copy above and
-        // the pointer itself would land in the field — `create_task(priority:
-        // Priority)` stored the caller's stack address where the enum tag
-        // belongs, and reading it back trapped on an out-of-range tag. Copy the
-        // pointee, same as a slot-backed aggregate.
-        let is_aggregate = is_aggregate || Self::copy_from_aggregate_param(
+        // A local of a type that lives at an address holds that address even
+        // without a slot of its own: a parameter points at the caller's data,
+        // and a value a closure borrowed points into the frame that built it.
+        // Both missed the copy above and the pointer itself landed in the
+        // field. `create_task(priority: Priority)` stored a stack address where
+        // the enum tag belongs, and a closure's `(p, a)` gave a `Pt` whose
+        // bytes were the address of the caller's `p` (#2840). Copy the pointee,
+        // same as a slot-backed aggregate.
+        let is_aggregate = is_aggregate || Self::copy_from_address_local(
             builder, addr_val, *offset, value, store_size, ctx,
         );
 
@@ -2923,13 +2925,10 @@ impl<'a> FunctionBuilder<'a> {
         }
     }
 
-    /// Copy a struct/enum/tuple parameter's bytes into a field. Returns false
-    /// when `value` isn't such a parameter and the caller should store a scalar.
-    ///
-    /// Only parameters qualify: every other aggregate local is slot-backed, and
-    /// one that isn't means the MIR type doesn't match the representation —
-    /// dereferencing it would turn a wrong value into a crash.
-    fn copy_from_aggregate_param(
+    /// Copy the bytes of an aggregate whose storage is the caller's (a
+    /// parameter, or a by-ref closure capture) into a field. Returns false
+    /// when `value` isn't one and the caller should store a scalar.
+    fn copy_from_address_local(
         builder: &mut ClifFunctionBuilder,
         addr_val: Value,
         offset: u32,
@@ -2937,25 +2936,14 @@ impl<'a> FunctionBuilder<'a> {
         store_size: u32,
         ctx: &CodegenCtx,
     ) -> bool {
-        let MirOperand::Local(src_id) = value else { return false };
-        if ctx.stack_slot_map.contains_key(src_id) {
+        let Some((src_addr, real_size)) = Self::borrowed_aggregate_return(builder, Some(value), ctx) else {
             return false;
-        }
-        let Some(local) = ctx.params.iter().find(|l| l.id == *src_id) else { return false };
-        if !matches!(
-            local.ty,
-            MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. } | MirType::SimdVector { .. }
-        ) {
-            return false;
-        }
-        let (real_size, _) = (rask_layout::size_of(&local.ty, ctx.target()), rask_layout::align_of(&local.ty, ctx.target()));
+        };
         // Copy only what the value actually has.
         let size = store_size.min(real_size);
         if size == 0 {
             return false;
         }
-        let Some(src_var) = ctx.var_map.get(src_id) else { return false };
-        let src_addr = builder.use_var(*src_var);
         Self::copy_bytes(builder, src_addr, 0, addr_val, offset as i32, size);
         true
     }

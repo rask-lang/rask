@@ -3415,6 +3415,16 @@ fn run_return_of_void_call_with_writing_closure() {
     assert_eq!(out.trim(), "3\n2");
 }
 
+// A closure that borrows a small `@copies` struct holds its address. Putting
+// it in a tuple, array, vector or enum payload stored that address as the
+// struct's bytes (#2840).
+#[test]
+fn run_borrowed_copies_struct_into_aggregate() {
+    let (out, code) = compile_and_run("closure_borrowed_copies_into_aggregate.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "240 241 242\n5");
+}
+
 // conc.sync/SH7. `Shared.local` is the opt-out — no lock at all — and this rule
 // is what makes it safe to reach for: taking one to a second task doesn't
 // compile. The default and both explicit locks pass, so the test also pins down
