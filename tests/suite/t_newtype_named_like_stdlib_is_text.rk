@@ -9,7 +9,8 @@
 // `"get"`; the playground's interpreter printed `get`, failed json.encode
 // with "cannot convert nominal to JSON", and json.decode with "`Method`
 // isn't a type json.decode knows how to build". It had no case for a
-// newtype in any of the three, whatever the name.
+// newtype in any of the three, whatever the name, nor in the step that
+// swaps in a type's own `encode`.
 
 import json
 
@@ -18,6 +19,20 @@ type Signal = i64 implements Equal, Debug
 
 struct Request {
     method: Method
+}
+
+// Its own `encode` decides its wire form.
+type Signal2 = i64 implements Debug, Equal
+
+Signal2 implements Encode {
+    func encode(self) -> string {
+        return "sig-{self.value}"
+    }
+}
+
+struct Cfg {
+    s: Signal2
+    ss: Vec<Signal2>
 }
 
 test "a newtype named like a stdlib enum formats as its value" {
@@ -37,6 +52,12 @@ test "a newtype named like a stdlib enum debug-prints" {
 
 test "a newtype named like a stdlib enum encodes as JSON" {
     assert json.encode(Request(method: Method("get"))) == "\{\"method\":\"get\"\}"
+}
+
+test "a newtype's own encode writes it" {
+    assert json.encode(Signal2(80)) == "\"sig-80\""
+    let c = Cfg(s: Signal2(1), ss: [Signal2(2)])
+    assert json.encode(c) == "\{\"s\":\"sig-1\",\"ss\":[\"sig-2\"]\}"
 }
 
 test "a newtype named like a stdlib enum decodes from JSON" {

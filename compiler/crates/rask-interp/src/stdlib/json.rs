@@ -153,6 +153,15 @@ impl Interpreter {
                 }
                 Ok(Value::Map(Arc::new(Mutex::new(out))))
             }
+            // A newtype with its own `encode` is written as what that answers;
+            // otherwise the value it wraps may have one.
+            Value::Nominal { type_name, inner } => {
+                if self.writes_itself(type_name) {
+                    let wire = self.call_rask_method(type_name, "encode", value.clone(), vec![], None)?;
+                    return self.written_as(&wire);
+                }
+                Ok(Value::Nominal { type_name: type_name.clone(), inner: Box::new(self.written_as(inner)?) })
+            }
             other => Ok(other.clone()),
         }
     }
