@@ -36,6 +36,32 @@ func mk<T>(n) -> Vec<T> {
     return v
 }
 
+// A caller's names that the callee also uses: inside the copy the
+// callee's `T` is the `i64`, the caller's is the caller's own (#3039
+// review: both were one name, and the copy ran with the wrong types).
+func second<T, U>(take a: T, take b: U, k) -> U {
+    let _q = k
+    return b
+}
+
+func relay_same<T>(take b: T) -> T {
+    return second(7, b, 1)
+}
+
+func put2<T, U>(take a: T, take b: U, mutate xs, mutate ys) {
+    xs.push(a)
+    ys.push(b)
+}
+
+func relay_swapped<U, T>(take a: U, take b: T, mutate xs: Vec<U>, mutate ys: Vec<T>) {
+    put2(a, b, mutate xs, mutate ys)
+}
+
+// A `comptime` value stays a parameter of every copy (#3039 review).
+func rep<comptime N: i64>(x) -> i64 {
+    return N + x
+}
+
 test "the untyped parameter meets the call's T" {
     mut v: Vec<i64> = Vec.new()
     put(7, mutate v)
@@ -74,4 +100,19 @@ test "a generic caller passes its own type parameter" {
 test "a written type argument reaches the copy" {
     let v = mk<i64>(3)
     assert v.len() == 0
+}
+
+test "a caller's T beside the callee's T" {
+    assert relay_same("str") == "str"
+    assert relay_same(2.5) == 2.5
+    mut xs: Vec<i64> = Vec.new()
+    mut ys: Vec<string> = Vec.new()
+    relay_swapped(5, "s", mutate xs, mutate ys)
+    assert xs[0] == 5
+    assert ys[0] == "s"
+}
+
+test "a comptime value in a copy" {
+    assert rep<3>(4) == 7
+    assert rep<5>(4) == 9
 }

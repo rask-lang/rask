@@ -257,6 +257,9 @@ pub struct TypeChecker {
     /// MN2: where each method name on a type was first defined by a block in
     /// this program, so a second block defining it is reported as a duplicate.
     pub(super) declared_methods: HashMap<(rask_types::TypeId, String), (rask_ast::Span, Option<String>)>,
+    /// The `declared_methods` the compiler wrote for a `@binary` struct
+    /// (type.binary/G1–G3), so writing one again says that, not "two blocks".
+    pub(super) binary_methods: std::collections::HashSet<(rask_types::TypeId, String)>,
     pub(super) reported_ambiguous_conformances:
         std::collections::HashSet<(rask_types::TypeId, String, String)>,
     /// Current function's return type (for checking return statements).
@@ -331,8 +334,11 @@ pub struct TypeChecker {
     /// `current_type_param_bounds` from this before layering the method's own
     /// bounds on top (#838).
     pub(super) current_impl_type_param_bounds: HashMap<String, Vec<TypeExpr>>,
-    /// The current function's `comptime` parameters (`N` in `<comptime N: usize>`).
-    pub(super) current_comptime_params: Vec<String>,
+    /// The lengths in scope in the function body being checked: its own
+    /// `comptime` parameters (`N` in `<comptime N: usize>`) and its type's.
+    /// `None` outside a body, where a bare parameter name could be either a
+    /// type or a length.
+    pub(super) current_comptime_params: Option<Vec<String>>,
     /// Derived bodies written and not yet checked (`derive.rs`), with the
     /// type whose methods they are.
     pub(super) pending_derived: Vec<(Decl, Option<rask_types::TypeId>)>,
@@ -950,6 +956,7 @@ impl TypeChecker {
             conformance_disambiguation: HashMap::new(),
             conformance_interfaces: HashMap::new(),
             declared_methods: HashMap::new(),
+            binary_methods: std::collections::HashSet::new(),
             reported_ambiguous_conformances: std::collections::HashSet::new(),
             types,
             ctx: InferenceContext::new(),
@@ -979,7 +986,7 @@ impl TypeChecker {
             current_self_type: None,
             current_type_param_bounds: HashMap::new(),
             current_impl_type_param_bounds: HashMap::new(),
-            current_comptime_params: Vec::new(),
+            current_comptime_params: None,
             pending_derived: Vec::new(),
             in_derived_body: false,
             derive_span: rask_ast::Span::new(0, 0),

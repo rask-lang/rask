@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 
-//! type.binary/G1–G2: a `@binary` struct's `build`, `parse` and
+//! type.binary/G1–G3: a `@binary` struct's `build`, `build_into`, `parse` and
 //! `from_bytes`, written as ordinary Rask methods.
 //!
 //! The interpreter used to answer both in Rust and native had neither, so a
@@ -63,7 +63,7 @@ fn is_binary(s: &StructDecl) -> bool {
     s.attrs.iter().any(|a| a.is("binary"))
 }
 
-/// Give every `@binary` struct its `build`, `parse` and `from_bytes`, and
+/// Give every `@binary` struct its `build`, `build_into`, `parse` and `from_bytes`, and
 /// the program the import they reach `std.bits` through. The new methods' positions go in
 /// `injected`: their NodeIds come from a parse of their own, so the walk has
 /// to hand out fresh ones.
@@ -103,7 +103,7 @@ pub(crate) fn inject(decls: &mut Vec<Decl>, injected: &mut Injected) {
     }
 }
 
-/// `build`, `parse` and `from_bytes` for `s`, parsed as code of the file
+/// `build`, `build_into`, `parse` and `from_bytes` for `s`, parsed as code of the file
 /// `s` is in, or `None` when its fields don't say.
 fn methods(s: &StructDecl, file_id: u16) -> Option<Vec<FnDecl>> {
     let fields = wire(s)?;
@@ -143,6 +143,10 @@ fn build(fields: &[Wire], size: u32) -> String {
     let mut body = String::new();
     let _ = writeln!(body, "    public func build(self) -> Vec<u8> {{");
     let _ = writeln!(body, "        mut out: Vec<u8> = Vec.with_capacity({size})");
+    let _ = writeln!(body, "        self.build_into(mutate out)");
+    let _ = writeln!(body, "        return out");
+    let _ = writeln!(body, "    }}");
+    let _ = writeln!(body, "    public func build_into(self, mutate out: Vec<u8>) {{");
     for (k, f) in fields.iter().enumerate() {
         match f.spec.held {
             Held::Int(name) if name.starts_with('u') => {
@@ -181,7 +185,6 @@ fn build(fields: &[Wire], size: u32) -> String {
         let value = if pieces.is_empty() { "0".to_string() } else { pieces.join(" | ") };
         let _ = writeln!(body, "        out.push(({value}).wrap<u8>())");
     }
-    let _ = writeln!(body, "        return out");
     let _ = writeln!(body, "    }}");
     body
 }

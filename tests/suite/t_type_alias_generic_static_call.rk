@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A static call through a transparent alias whose target carries type
+// arguments is a call on the target at those arguments (#3022). Only an
+// alias naming a bare type reached the target's methods; `Sack<string>.new()`,
+// `Sack.new<string>()` and `IntBag.new()` all came back "couldn't work out
+// the type", and a stdlib target (`Ints = Vec<i64>`) did the same.
+
+struct Bag<T> {
+    items: Vec<T>
+}
+
+extend Bag<T> {
+    func new() -> Bag<T> {
+        return Bag(items: Vec.new())
+    }
+
+    func of(take x: T) -> Bag<T> {
+        mut v = Vec.new()
+        v.push(x)
+        return Bag(items: v)
+    }
+
+    func size(self) -> usize {
+        return self.items.len()
+    }
+}
+
+type alias Sack<T> = Bag<T>
+type alias IntBag = Bag<i64>
+// A chain of generic aliases applies each link's arguments.
+type alias Tote<T> = Sack<T>
+type alias Ints = Vec<i64>
+// Fixes one of `Map`'s arguments and passes the other on.
+type alias Pairs<T> = Map<string, T>
+
+test "arguments written on the alias" {
+    let a: Bag<string> = Sack<string>.new()
+    assert a.size() == 0
+}
+
+test "arguments written after the method spell the alias's" {
+    let b: Bag<string> = Sack.new<string>()
+    assert b.size() == 0
+}
+
+test "an alias that fixes every argument" {
+    let c: Bag<i64> = IntBag.of(4)
+    assert c.size() == 1
+}
+
+test "a bare alias that renames its target infers the arguments" {
+    let d: Bag<f64> = Sack.of(3.5)
+    assert d.size() == 1
+}
+
+test "a chain of generic aliases" {
+    let e: Bag<i64> = Tote<i64>.of(41)
+    assert e.size() == 1
+}
+
+test "a stdlib target" {
+    mut v = Ints.new()
+    v.push(2)
+    assert v.len() == 1
+}
+
+test "an alias that fixes some of its target's arguments" {
+    mut p = Pairs<i64>.new()
+    p.insert("a", 7)
+    mut q = Pairs.new<i64>()
+    q.insert("b", 8)
+    assert p["a"] + q["b"] == 15
+}
