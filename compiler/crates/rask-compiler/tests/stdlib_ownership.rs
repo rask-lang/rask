@@ -12,7 +12,7 @@ use rask_diagnostics::Severity;
 
 #[test]
 fn stdlib_bodies_pass_the_ownership_checker() {
-    let config = CompilerConfig::new(CfgConfig::from_host("debug", vec![]));
+    let config = CompilerConfig::new(CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]));
     let out = check_source("probe.rk", "func main() {}\n", &config);
     let checked = out.result.expect("an empty program checks");
     let modules = builtin_modules(&checked.decls);

@@ -183,7 +183,7 @@ The compiler provides a `cfg` constant for conditional compilation.
 | **CT12: cfg.arch** | `cfg.arch` | `string` | Target architecture: `"x86_64"`, `"aarch64"`, `"riscv64"` |
 | **CT13: cfg.env** | `cfg.env` | `string` | Target environment: `"gnu"`, `"musl"`, `"msvc"` |
 | **CT14: cfg.profile** | `cfg.profile` | `string` | Build profile: `"debug"`, `"release"`, or custom |
-| **CT15: cfg.debug** | `cfg.debug` | `bool` | Shorthand for `cfg.profile == "debug"` |
+| **CT15: cfg.debug** | `cfg.debug` | `bool` | The profile is `debug` or inherits from it (`struct.build/PR3`) |
 | **CT16: cfg.features** | `cfg.features` | `Set<string>` | Features enabled for this build |
 
 <!-- test: parse -->
