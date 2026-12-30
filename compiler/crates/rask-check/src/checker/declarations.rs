@@ -4626,10 +4626,58 @@ impl TypeChecker {
             }
             DeclKind::TypeAlias(a) => {
                 let params = a.type_params.iter().map(|p| p.name.clone()).collect();
-                self.with_type_params(params, |this| this.resolve_written(&a.target, decl.span));
+                let target = self.with_type_params(params, |this| this.resolve_written(&a.target, decl.span));
+                if let Some(target) = target.filter(|_| !a.is_transparent) {
+                    self.note_inherited_interfaces(a, &target, decl.span);
+                }
             }
             _ => {}
         }
+    }
+
+    /// A newtype's `implements` clause promises the wrapped type's methods
+    /// (type.aliases/T11, T12), so the wrapped type has to have them, its
+    /// parameters through their declared bounds. `type Wr<T> = T implements
+    /// Cloneable` cloned whatever `T` was; it needs `T: Cloneable` (T4).
+    /// An interface whose methods the newtype writes itself, in an `extend`,
+    /// asks nothing of the wrapped type. Checked once here, as a struct's
+    /// field types are; uses of the newtype still check their arguments.
+    fn note_inherited_interfaces(&mut self, a: &rask_ast::decl::TypeAliasDecl, target: &Type, span: Span) {
+        let Some(id) = self.types.get_type_id(&a.name) else { return };
+        let Some(TypeDef::NominalAlias { methods, .. }) = self.types.get(id) else { return };
+        let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+        let inherited: Vec<TypeExpr> = a
+            .with_interfaces
+            .iter()
+            .filter(|i| checker.names_an_interface(i))
+            .filter(|i| {
+                !checker
+                    .interface_methods_written(i)
+                    .iter()
+                    .all(|m| methods.iter().any(|own| own.name == m.name))
+            })
+            .cloned()
+            .collect();
+        if inherited.is_empty() {
+            return;
+        }
+        let mut param_bounds: std::collections::HashMap<String, Vec<TypeExpr>> =
+            self.types.param_bounds(id).iter().map(|(p, b)| (p.clone(), b.clone())).collect();
+        for p in &a.type_params {
+            param_bounds.entry(p.name.clone()).or_default();
+        }
+        self.pending_bound_checks.push(super::validate::BoundObligation {
+            ty: target.clone(),
+            bounds: inherited,
+            args: Vec::new(),
+            on_type: None,
+            span,
+            scope: Vec::new(),
+            param_bounds,
+            in_type_decl: true,
+            within: None,
+            inherited_by: Some(a.name.clone()),
+        });
     }
 }
 

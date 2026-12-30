@@ -2787,6 +2787,12 @@ impl ToDiagnostic for crate::TypeError {
                             format!("add the bound where `{1}` is declared:\n    <{1}: {0}>", interface_name, ty)
                         })
                         .with_why("a type parameter is one unknown type, and the body is checked once for every type it may stand for: it has only the conformances its bounds give it [type.generics/G1]"),
+                    Ctx::NewtypeInherits { newtype } => d
+                        .with_fix(format!(
+                            "write `{0}`'s methods for `{1}` in an `extend {1}` block, or drop `{0}` from its `implements` clause",
+                            interface_name, newtype
+                        ))
+                        .with_why("an interface a newtype lists runs the wrapped value's methods unless the newtype writes its own, so the wrapped type has to have them [type.aliases/T11]"),
                     Ctx::GenericBound => d
                         .with_fix(format!(
                             "pass a type that implements `{0}`, or declare the conformance:\n    {1} implements {0} {{ … }}",

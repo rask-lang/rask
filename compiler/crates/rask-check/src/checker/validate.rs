@@ -49,6 +49,9 @@ pub(super) struct BoundObligation {
     /// `to_map`'s `where K: Hashable`, and the binding's `Map<f64, i64>`
     /// would say so again.
     pub within: Option<Span>,
+    /// The bound is an interface this newtype's `implements` clause lists,
+    /// asked of the type it wraps (type.aliases/T11).
+    pub inherited_by: Option<String>,
 }
 
 /// A binding whose type was inferred, checked against the bounds its types
@@ -179,7 +182,7 @@ impl TypeChecker {
     }
 
     fn check_bound_obligation(&mut self, ob: BoundObligation, reported: &mut Vec<(String, String, Span)>) {
-        let BoundObligation { ty: var, bounds, args, on_type, span, scope: _, param_bounds, in_type_decl, within } = ob;
+        let BoundObligation { ty: var, bounds, args, on_type, span, scope: _, param_bounds, in_type_decl, within, inherited_by } = ob;
         if let Some(w) = within {
             let inside = |at: &Span| at.file_id == w.file_id && w.start <= at.start && at.end <= w.end;
             if self.errors.iter().any(|e| match e {
@@ -235,6 +238,7 @@ impl TypeChecker {
                             param_bounds: Default::default(),
                             in_type_decl,
                             within: None,
+                            inherited_by: inherited_by.clone(),
                         },
                         reported,
                     ),
@@ -370,7 +374,11 @@ impl TypeChecker {
                     }
                 }
                 let mut err = self.bound_error(&ty, ty_name, interface_name, span);
-                if on_type.is_some() {
+                if let (Some(newtype), TypeError::InterfaceNotSatisfied { context, .. }) = (&inherited_by, &mut err) {
+                    if !matches!(context, super::InterfaceBoundContext::NumericBound | super::InterfaceBoundContext::CopyBound) {
+                        *context = super::InterfaceBoundContext::NewtypeInherits { newtype: newtype.clone() };
+                    }
+                } else if on_type.is_some() {
                     if let TypeError::InterfaceNotSatisfied { context, .. } = &mut err {
                         let declarable = match context {
                             super::InterfaceBoundContext::GenericBound => Some(true),

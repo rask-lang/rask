@@ -2481,7 +2481,7 @@ pub enum IndexErrorKind {
 }
 
 /// Where an interface requirement came from — drives the advice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterfaceBoundContext {
     /// A value boxed as `any Interface`, by `as` or by filling a slot of that
     /// type. The box needs a vtable, so the concrete type has to have the
@@ -2514,6 +2514,9 @@ pub enum InterfaceBoundContext {
     /// `where_ok` is false for a struct's or enum's parameter, whose bound
     /// is only written inline.
     ParamLacksBound { where_ok: bool },
+    /// `type Fh = Handle implements Cloneable` over a `Handle` that isn't:
+    /// the clause runs the wrapped type's methods, so it has to have them.
+    NewtypeInherits { newtype: String },
 }
 
 /// Why an `as` cast is rejected — drives the diagnostic and suggested fix.
