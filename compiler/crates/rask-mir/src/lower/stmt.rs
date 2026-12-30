@@ -1860,13 +1860,8 @@ impl<'a> MirLowerer<'a> {
                 // side, and both tags of a flat `T? or E`.
                 let niche = self.option_niche(expr, &val_ty);
                 let is_niche = niche.is_some();
-                let test = self.emit_is_test(expr, &val, &val_ty, niche, pattern)?;
-                let matches = test.matches;
-                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-                    cond: MirOperand::Local(matches),
-                    then_block: body_block,
-                    else_block: exit_block,
-                }));
+                let test = self.emit_is_test(expr, &val, &val_ty, niche, pattern, exit_block)?;
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: body_block }));
 
                 self.builder.switch_to_block(body_block);
                 // Bind payload variables from the pattern

@@ -16,6 +16,7 @@ import os.SysError
 import time
 import time.Duration
 import net
+import net.TcpConnection
 
 func receive_one(rx: Receiver<i64>) -> string {
     match rx.receive() {
@@ -86,7 +87,11 @@ test "a task waiting to accept" {
             ensure listener.close()
             match listener.accept() {
                 IoError.Cancelled => { return "cancelled" }
-                _ => { return "accepted" }
+                TcpConnection as c => {
+                    let _ = c.close()
+                    return "accepted"
+                }
+                _ => { return "failed" }
             }
         }
         assert cancel_later(h) == "cancelled"

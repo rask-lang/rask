@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A clone of a closure read from a `mutate` parameter, followed by a write to
+// that parameter. The clone has an environment of its own and reads nothing
+// of the parameter, so the write is fine. The fix for #2923 first limited the
+// clone as if it read the whole parameter, and every write after it was
+// E0868.
+
+struct Button {
+    on_click: func() -> i64
+    clicks: i64
+}
+
+struct Holder {
+    a: func() -> i64
+    b: func() -> i64
+}
+
+func click(mutate b: Button) -> i64 {
+    let cb = b.on_click.clone()
+    b.clicks += 1
+    return cb()
+}
+
+func wrap_in_place(mutate g: func() -> i64) {
+    let old = g.clone()
+    g = || old() + 1
+}
+
+func swap_back(mutate g: func() -> i64) -> i64 {
+    let old = g.clone()
+    g = || 5
+    return old()
+}
+
+func dup(mutate h: Holder) {
+    h.b = h.a.clone()
+}
+
+test "a field written after its sibling closure is cloned" {
+    mut b = Button(on_click: || 42, clicks: 0)
+    assert click(mutate b) == 42
+    assert b.clicks == 1
+}
+
+test "a closure replaced by one that calls its clone" {
+    mut g = || 3
+    wrap_in_place(mutate g)
+    assert g() == 4
+}
+
+test "a closure replaced after it is cloned" {
+    mut g = || 3
+    assert swap_back(mutate g) == 3
+    assert g() == 5
+}
+
+test "one field set to a clone of another" {
+    mut h = Holder(a: || 3, b: || 0)
+    dup(mutate h)
+    assert (h.b)() == 3
+}

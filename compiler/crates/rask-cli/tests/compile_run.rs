@@ -957,6 +957,17 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// A name bound inside `unsafe p.q? as q` ends with the `unsafe`, so the
+/// branch's `q` is the parameter: one unused-binding error, no mismatch
+/// (#2932).
+#[test]
+fn an_unsafe_binding_ends_with_the_unsafe() {
+    let (failed, out) = compile_error_output("unsafe_binding_ends_with_block.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[").count(), 1, "{out}");
+    assert!(out.contains("error[E0220]"), "{out}");
+}
+
 /// A refused hand-on of a borrowed part is one error: the value went on,
 /// wrongly, so the leak checks don't also ask for the drop (#2542).
 #[test]
@@ -5911,9 +5922,9 @@ fn a_task_bound_closure_is_refused_at_spawn() {
     for (file, line) in [
         ("spawn_generic_closure_empty_vec.rk", 25),
         ("spawn_generic_closure_none_link.rk", 31),
-        ("spawn_generic_method_closure.rk", 34),
+        ("spawn_generic_method_closure.rk", 36),
         ("spawn_generic_tuple_header_closure.rk", 36),
-        ("spawn_generic_nested_header_closure.rk", 34),
+        ("spawn_generic_nested_header_closure.rk", 35),
         ("spawn_generic_fn_value_apply.rk", 31),
     ] {
         for mode in ["--interp", "--native"] {

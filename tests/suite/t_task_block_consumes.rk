@@ -174,10 +174,11 @@ test "the responder an HTTP server hands out" {
     }
 }
 
-// A closure the caller lent stays the caller's. A task whose handle may leave
-// the block can't borrow it, so each gets a clone of its own (http.serve's
+// A task whose handle may leave the block can't borrow the closure, and a
+// clone points where the original does (mem.closures/CV2), so the closure is
+// taken: each task gets a clone of a closure this frame owns (http.serve's
 // handler, one task per request).
-func run_twice(f: func() -> i64) -> i64 {
+func run_twice(take f: func() -> i64) -> i64 {
     let fa = f.clone()
     let a = spawn { fa() }
     ensure a.detach()
@@ -187,12 +188,12 @@ func run_twice(f: func() -> i64) -> i64 {
     return a.join()! + b.join()!
 }
 
-test "a lent closure called in two tasks" {
+test "a taken closure called in two tasks" {
     using Multitasking {
         let base = 4
         let f = || { return base }
-        assert run_twice(f) == 8
-        assert run_twice(f) == 8
+        assert run_twice(f.clone()) == 8
+        assert run_twice(f.clone()) == 8
         assert f() == 4
     }
 }

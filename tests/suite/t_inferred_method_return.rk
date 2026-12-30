@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A private method with no `->` returns what its returns give (GC2), the
+// same as a function, even when every parameter is written.
+//
+// Two ways this went wrong:
+// - With only the return left out, the method was read as returning `void`:
+//   `return self.items.len()` was a mismatch in `extend`, and in a struct
+//   body the call's value was lost (#3027).
+// - On a generic type, a written parameter naming the type's `T`
+//   (`xs: Vec<T>`) made the method look generic of its own. It got no copy
+//   per call, its call read `void`, and native printed garbage (#3024).
+
+struct Bag {
+    items: Vec<string>
+}
+
+extend Bag {
+    func count(self) {
+        return self.items.len()
+    }
+}
+
+struct Pile {
+    items: Vec<i64>
+
+    func total(self) {
+        mut t = 0
+        for v in self.items {
+            t += v
+        }
+        return t
+    }
+}
+
+struct Box2<T> {
+    items: Vec<T>
+}
+
+extend Box2<T> {
+    func out(self, k) {
+        return self.items.len() + k
+    }
+
+    func first(self, k) {
+        return self.items[k]
+    }
+}
+
+struct Holder<T> {
+    v: T
+
+    func count(self, xs: Vec<T>, k) {
+        return xs.len() + k
+    }
+}
+
+extend Holder<T> {
+    func echo(self, take x: T) {
+        return x
+    }
+
+    func get(self, k) {
+        return self.v
+    }
+}
+
+test "only the return left out, in extend" {
+    mut v = Vec<string>.new()
+    v.push("a")
+    let b = Bag(items: v)
+    assert b.count() == 1
+}
+
+test "only the return left out, in the struct body" {
+    let p = Pile(items: [1, 2, 3].to_vec())
+    let n = p.total()
+    assert n + 1 == 7
+}
+
+test "on a generic type" {
+    mut v = Vec<string>.new()
+    v.push("a")
+    let b = Box2<string>(items: v)
+    assert b.out(1) + 1 == 3
+    assert b.first(0) == "a"
+    mut w = Vec<i64>.new()
+    w.push(7)
+    let c = Box2<i64>(items: w)
+    assert c.first(0) + 1 == 8
+}
+
+test "a written parameter naming the type's T" {
+    let h = Holder<i64>(v: 4)
+    mut xs = Vec<i64>.new()
+    xs.push(1)
+    assert h.count(xs, 10) == 11
+    let hs = Holder<string>(v: "s")
+    assert hs.echo("zz") == "zz"
+    assert hs.get(1) == "s"
+}
