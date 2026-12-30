@@ -4426,10 +4426,8 @@ impl TypeChecker {
                 for arg in args { self.infer_expr(&arg.expr); }
                 match self.types.get(type_id) {
                     Some(TypeDef::Struct { name, fields, .. }) => {
-                        // As written: a program `Color` shadowing the
-                        // stdlib's carries a `Color#N` symbol in the table.
                         let (name, fields) = (
-                            self.types.written_name(name).to_string(),
+                            name.clone(),
                             fields.iter().map(|(f, _)| f.clone()).collect(),
                         );
                         self.errors.push(TypeError::TypeCalledAsFunction {
@@ -4441,7 +4439,7 @@ impl TypeChecker {
                         Type::Error
                     }
                     Some(TypeDef::Enum { name, .. }) => {
-                        let name = self.types.written_name(name).to_string();
+                        let name = name.clone();
                         self.errors.push(TypeError::TypeCalledAsFunction {
                             name,
                             kind: "an enum".to_string(),

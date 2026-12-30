@@ -4752,7 +4752,7 @@ impl<'a> MirLowerer<'a> {
         };
         let defs = &self.ctx.type_defs;
         let lender = match self.ctx.lookup_raw_type(object.id).as_deref() {
-            Some(Type::Named(id) | Type::Generic { base: id, .. }) => defs.written_name(&defs.type_name(*id)).to_string(),
+            Some(Type::Named(id) | Type::Generic { base: id, .. }) => defs.written_type_name(*id),
             Some(other) => defs.display_type_names(other).to_string(),
             None => String::new(),
         };
@@ -12328,8 +12328,7 @@ impl<'a> MirLowerer<'a> {
     /// program type sharing a stdlib type's name is laid out under a symbol
     /// of its own and prints as written.
     fn written_layout_name(&self, layout_name: &str, key: Option<&rask_layout::LayoutKey>) -> String {
-        let declared = key.map_or_else(|| layout_name.to_string(), |k| self.ctx.type_defs.type_name(k.id));
-        self.ctx.type_defs.written_name(&declared).to_string()
+        key.map_or_else(|| layout_name.to_string(), |k| self.ctx.type_defs.written_type_name(k.id))
     }
 
     /// One value inside a derived Debug: quoted for a string or char, recursive
