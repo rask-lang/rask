@@ -26,6 +26,27 @@ func twice(s: Shape) -> i32 {
     }
 }
 
+enum Apple { X, Y }
+enum Berry { X, Z }
+
+func pick(n: i64) -> Apple or Berry {
+    if n == 0 {
+        return Apple.X
+    }
+    return Berry.X
+}
+
+// `Apple.X` and `Berry.X` are different values, but the same one twice is dead.
+func fruit(n: i64) -> i32 {
+    return match pick(n) {
+        Apple.X => 1,
+        Berry.X => 2,
+        // ERROR: `Apple.X` is already tested above [E0949]
+        Apple.X => 3,
+        _ => 4,
+    }
+}
+
 func main() {
-    println("{area(Shape.Dot)} {twice(Shape.Dot)}")
+    println("{area(Shape.Dot)} {twice(Shape.Dot)} {fruit(1)}")
 }

@@ -870,7 +870,7 @@ fn check_loaded_scoped(
         }
     }
     };
-    name_template_instances(&mut diags[round_start..], &rounds.instances);
+    name_template_instances(&mut diags, round_start, &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
 
@@ -933,9 +933,24 @@ fn check_loaded_scoped(
 
 /// An error inside a template is an error in the copies written out from it
 /// (CT50): say which instances those are, since the template's text is what
-/// the error points at.
-fn name_template_instances(diags: &mut [Diagnostic], instances: &[(Span, String)]) {
-    for d in diags.iter_mut().filter(|d| matches!(d.severity, Severity::Error)) {
+/// the error points at. The copies keep the template's spans, so a mistake
+/// every instance makes comes once per copy, word for word: it's reported
+/// once.
+fn name_template_instances(diags: &mut Vec<Diagnostic>, from: usize, instances: &[(Span, String)]) {
+    let in_template = |d: &Diagnostic| {
+        d.labels.first().is_some_and(|l| {
+            instances.iter().any(|(t, _)| t.file_id == l.span.file_id && t.start <= l.span.start && l.span.end <= t.end)
+        })
+    };
+    let mut kept: Vec<Diagnostic> = Vec::new();
+    for d in diags.drain(from..).collect::<Vec<_>>() {
+        if in_template(&d) && kept.contains(&d) {
+            continue;
+        }
+        kept.push(d);
+    }
+    diags.extend(kept);
+    for d in diags[from..].iter_mut().filter(|d| matches!(d.severity, Severity::Error)) {
         let Some(at) = d.labels.first().map(|l| l.span) else { continue };
         let names: Vec<&str> = instances
             .iter()
@@ -1577,7 +1592,7 @@ fn check_package_scoped(
             }
         }
     };
-    name_template_instances(&mut diags[round_start..], &rounds.instances);
+    name_template_instances(&mut diags, round_start, &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
 

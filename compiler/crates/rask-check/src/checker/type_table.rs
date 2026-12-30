@@ -3403,15 +3403,22 @@ impl TypeTable {
     /// box nothing to call.
     pub fn box_clones(&self, interface: TypeId) -> bool {
         let Some(TypeDef::Interface { methods, .. }) = self.get(interface) else { return false };
-        methods.iter().any(|m| Self::is_box_clone(m, interface))
+        methods.iter().any(|m| self.is_box_clone(m, interface))
     }
 
-    /// `func clone(self) -> any I` on interface `I`.
-    pub fn is_box_clone(m: &rask_types::MethodSig, interface: TypeId) -> bool {
+    /// `func clone(self) -> any I` on interface `I`, as `I` declares it. A
+    /// generic `I` names its own box with its own parameters in order: in
+    /// `interface Sub<U>`, `any Sub<U>`. A `clone` giving `any Sub<i64>` hands
+    /// a `Sub<string>` box's copy back as a box of another type (#2687).
+    pub fn is_box_clone(&self, m: &rask_types::MethodSig, interface: TypeId) -> bool {
+        let Type::InterfaceObject { decl: Some(d), args, .. } = &m.ret else { return false };
+        let Some(TypeDef::Interface { type_params, .. }) = self.get(interface) else { return false };
         m.name == "clone"
             && m.self_param == rask_types::SelfParam::Value
             && m.params.is_empty()
-            && matches!(&m.ret, Type::InterfaceObject { decl: Some(d), .. } if *d == interface)
+            && *d == interface
+            && args.len() == type_params.len()
+            && args.iter().zip(type_params).all(|(a, p)| matches!(a, Type::UnresolvedNamed(n) if *n == p.name))
     }
 
     /// The `clone` an `any I` box's interface declares. One that returns

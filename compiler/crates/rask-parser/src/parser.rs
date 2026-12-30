@@ -451,8 +451,12 @@ impl Parser {
     }
 
     /// At a `<`: the index of the token after the `>` that would close it as
-    /// type arguments, or `None` when the scan reaches the end of the line or
-    /// leaves an enclosing group first.
+    /// type arguments, or `None` when what follows can't be type arguments.
+    ///
+    /// Only tokens a type can contain are accepted, so `lo < hi && v > (x)`
+    /// and `p.f < (1 >> 2)` stay comparisons. A `>` can't close the `<` while
+    /// a paren or bracket opened after it is still open, and a `>>` that would
+    /// close it with a `>` to spare (`a < b >> (1)`) is a shift.
     fn generic_args_end(&self) -> Option<usize> {
         let mut pos = self.pos + 1;
         let mut depth: i32 = 1;
@@ -460,17 +464,13 @@ impl Parser {
         let mut bracket_depth: i32 = 0;
 
         while pos < self.tokens.len() && depth > 0 {
+            let in_group = paren_depth > 0 || bracket_depth > 0;
             match &self.tokens[pos].kind {
                 TokenKind::Lt => depth += 1,
+                TokenKind::Gt if in_group && depth == 1 => return None,
+                TokenKind::GtGt if (in_group && depth == 2) || depth == 1 => return None,
                 TokenKind::Gt => depth -= 1,
-                TokenKind::GtGt => {
-                    depth -= 2;
-                    if depth < 0 {
-                        return (pos + 1 < self.tokens.len()).then_some(pos + 1);
-                    }
-                }
-                // Track parens/brackets so we don't scan past enclosing groups.
-                // f(g(x < y)) — the `)` closing g() should stop the scan.
+                TokenKind::GtGt => depth -= 2,
                 TokenKind::LParen => paren_depth += 1,
                 TokenKind::RParen => {
                     paren_depth -= 1;
@@ -484,10 +484,23 @@ impl Parser {
                 // An array type's `;` sits inside its brackets:
                 // `size_of<[u16; 3]>()`.
                 TokenKind::Semi if bracket_depth > 0 => {}
-                TokenKind::Eof | TokenKind::Newline | TokenKind::Semi => {
-                    return None;
-                }
-                _ => {}
+                // Everything else a type can be spelled with.
+                TokenKind::Ident(_)
+                | TokenKind::Int(..)
+                | TokenKind::Comma
+                | TokenKind::Dot
+                | TokenKind::Question
+                | TokenKind::Or
+                | TokenKind::Func
+                | TokenKind::Arrow
+                | TokenKind::Pipe
+                | TokenKind::Colon
+                | TokenKind::Star
+                | TokenKind::Void
+                | TokenKind::None
+                | TokenKind::MutateKw
+                | TokenKind::Take => {}
+                _ => return None,
             }
             pos += 1;
         }

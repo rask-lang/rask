@@ -1,0 +1,7 @@
+schema = "rask-package@1"
+
+[package]
+name = "libpkg"
+version = "0.1.0"
+description = "A generic type with a method that unrolls a comptime for"
+license = "MIT OR Apache-2.0"

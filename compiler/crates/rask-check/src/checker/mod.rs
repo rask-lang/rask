@@ -50,7 +50,7 @@ pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSit
 pub use parse_type::resolve_type_expr;
 
 pub use generics::{bind_header_patterns, header_pattern_names};
-pub use declarations::header_type_params;
+pub use declarations::{block_type_param_bounds, header_type_params};
 
 use borrow::ActiveBorrow;
 
@@ -325,8 +325,8 @@ pub struct TypeChecker {
     /// The `eq`/`hash` pairs written for wrapper types, and their symbols.
     pub(super) wrapper_fns: Vec<derive::WrapperFns>,
     pub(super) wrapper_symbols: HashMap<String, rask_resolve::SymbolId>,
-    /// The generic `clone` functions written for a `T or E` over a generic
-    /// type's own parameters (`generic_result_clone`).
+    /// The generic `clone` functions written for a wrapper naming type
+    /// parameters (`generic_wrapper_clone`).
     pub(super) generic_wrapper_clones: Vec<(Type, String)>,
     /// `TypedProgram::derived_generic_methods`.
     pub(super) derived_generic_methods: std::collections::HashSet<String>,
@@ -468,7 +468,6 @@ pub struct TypeChecker {
     /// A value boxed into `any I` while its type arguments were still open
     /// (`Wrap(v: 7)`): (value, interface, decl, interface args, span). Checked
     /// again once literals take their defaults.
-    pub(super) pending_box_checks: Vec<(Type, String, Option<rask_types::TypeId>, Vec<Type>, rask_ast::Span)>,
     /// The open variables behind each `UnsettledInstance` reported, by its
     /// span. A `let` binding left open is reported at the binding instead,
     /// so the uses it reaches drop theirs (`report_unsettled_instance`).
@@ -588,6 +587,10 @@ pub struct TypeChecker {
     /// ER16a: the step that took the `try`, with the error type it propagates.
     /// Set while a chain is being inferred, taken by the `try` node.
     pub(super) try_chain_unwrapped: Option<(NodeId, Type)>,
+    /// `return try x` with `x` still open: the success type the return
+    /// expects, for `x` to take if nothing else settles it (#961). Settled in
+    /// `solve_constraints`, after everything else has had its say.
+    pub(super) open_try_returns: Vec<(Type, Type, rask_ast::Span)>,
     /// ER16a: `try` node → the chain step it attaches to, when that isn't the
     /// operand itself. Lowering reads this to put the branch in the same place
     /// the checker did.
@@ -624,6 +627,7 @@ pub struct TypeChecker {
     /// CV1–CV10: cast/convert sites validated after literal defaults resolve
     /// their source types. Deferred so `1 as bool` sees `i32`, not a fresh var.
     pub(super) pending_casts: Vec<check_expr::PendingCast>,
+    pub(super) pending_boxings: Vec<check_expr::PendingBoxing>,
     /// `transmute` calls, settled once inference has: (source, target, span).
     /// Each `transmute`'s source and target, its span, and the type
     /// parameters in scope where it was written.
@@ -959,7 +963,6 @@ impl TypeChecker {
             lanewise_calls: HashSet::new(),
             pending_bound_checks: Vec::new(),
             pending_inferred_bounds: Vec::new(),
-            pending_box_checks: Vec::new(),
             unsettled_instance_vars: Vec::new(),
             pending_disjointness: Vec::new(),
             in_unsafe: false,
@@ -1000,6 +1003,7 @@ impl TypeChecker {
             flat_try_sites: std::collections::HashSet::new(),
             try_chain_steps: std::collections::HashSet::new(),
             try_chain_unwrapped: None,
+            open_try_returns: Vec::new(),
             try_chain_placement: HashMap::new(),
             else_binding_types: HashMap::new(),
             coalesce_index_operands: std::collections::HashSet::new(),
@@ -1012,6 +1016,7 @@ impl TypeChecker {
             extern_sigs: HashMap::new(),
             accumulate_errors: false,
             pending_casts: Vec::new(),
+            pending_boxings: Vec::new(),
             pending_transmutes: Vec::new(),
             pending_for_mutate: Vec::new(),
             pending_int_literals: Vec::new(),
@@ -1243,7 +1248,6 @@ impl TypeChecker {
         // literal defaults, so `Holder { item: 5 }` is checked as the `i64` it
         // became rather than skipped as an open variable (#1462).
         self.validate_pending_bound_checks();
-        self.validate_pending_box_checks();
 
         // Every callee is known now, so every label has something to name.
         self.validate_arg_labels();
@@ -1285,6 +1289,7 @@ impl TypeChecker {
         // CV1–CV10: validate casts/conversions now that literal source types
         // are concrete (e.g. `1 as bool` sees `i32`).
         self.validate_pending_casts();
+        self.validate_pending_boxings();
         self.validate_pending_range_bounds();
         self.validate_pending_value_sizes();
         self.validate_pending_array_values();
