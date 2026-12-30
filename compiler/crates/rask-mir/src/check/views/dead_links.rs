@@ -1083,7 +1083,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             let mut todo: Vec<LocalId> = holders.keys().copied().collect();
             while let Some(v) = todo.pop() {
                 let how = holders[&v];
-                for (_, h) in known.kept_from(v) {
+                // An element taken out is unwrapped before it is kept
+                // (`Box1(r: v.pop()!)` keeps the payload, not the pop's
+                // result), so what keeps the payload holds it too.
+                let payloads = frame.payload_of.iter().filter(|&(_, &w)| known.root(w) == v).map(|(&p, _)| p);
+                for h in std::iter::once(v).chain(payloads.collect::<Vec<_>>()).flat_map(|u| known.kept_from(u).map(|(_, h)| h).collect::<Vec<_>>()) {
                     if holders.get(&h).map_or(true, |&had| had != LinkLoss::RackFreed && how == LinkLoss::RackFreed) {
                         holders.insert(h, how);
                         todo.push(h);
