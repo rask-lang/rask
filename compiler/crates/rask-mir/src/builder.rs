@@ -15,6 +15,9 @@ pub struct BlockBuilder {
     /// Answers built from an element where its collection keeps it, with no
     /// viewing call to say so: a pick over a fixed array or an `enumerate`.
     lent_answers: std::collections::HashSet<LocalId>,
+    /// Values a read took out of a borrowed name's slot (`a` of `with v[0] as
+    /// a`, read by address): still the borrowed name's value, not a new one.
+    lent_takes: std::collections::HashSet<LocalId>,
     /// Copy values bound out of borrowed storage with references of their own.
     own_copies: std::collections::HashSet<LocalId>,
     /// The holds whose bodies are being lowered: every statement pushed
@@ -113,6 +116,7 @@ impl BlockBuilder {
             next_block_id: 1,
             current_span: Span::new(0, 0),
             lent_answers: Default::default(),
+            lent_takes: Default::default(),
             own_copies: Default::default(),
             open_holds: Vec::new(),
             scope_stack: Vec::new(),
@@ -390,10 +394,13 @@ impl BlockBuilder {
                 {
                     return Some(None);
                 }
-                // A borrowed name (a parameter, a loop item, a `with` alias)
-                // is no new value: this join only ever borrows, which the
-                // move check judges by the name.
-                crate::MirRValue::Use(crate::MirOperand::Local(v)) if self.lent(*v) => return None,
+                // A borrowed name (a parameter, a loop item, a `with` alias),
+                // or the value a read took out of one's slot, is no new
+                // value: this join only ever borrows, which the move check
+                // judges by the name.
+                crate::MirRValue::Use(crate::MirOperand::Local(v)) if self.lent(*v) || self.lent_takes.contains(v) => {
+                    return None
+                }
                 crate::MirRValue::Use(crate::MirOperand::Local(v)) => {
                     self.view(*v).filter(|w| w.held_where_read()).or_else(|| self.held_join_view(*v, &live))
                 }
@@ -468,6 +475,13 @@ impl BlockBuilder {
     /// `local` holds an element where its collection keeps it.
     pub fn note_lent_answer(&mut self, local: LocalId) {
         self.lent_answers.insert(local);
+    }
+
+    /// `local` is the value a read took out of borrowed name `from`'s slot.
+    pub fn note_lent_take(&mut self, local: LocalId, from: LocalId) {
+        if self.lent(from) {
+            self.lent_takes.insert(local);
+        }
     }
 
     /// Does `local` read what one of the call's arguments still holds: made

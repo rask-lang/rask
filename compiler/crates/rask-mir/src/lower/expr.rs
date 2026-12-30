@@ -2251,7 +2251,12 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Unsafe { body } => self.lower_unsafe(body),
 
             // CF25: loop expression — allocate result slot for break-with-value
-            ExprKind::Loop { body, label } => self.lower_loop_expr(expr, body, label.as_deref()),
+            ExprKind::Loop { body, label } => {
+                let is_stmt = self.discards_value(expr);
+                let lowered = self.lower_loop_expr(expr, body, label.as_deref())?;
+                self.note_branch_value(expr, is_stmt, &lowered.0);
+                Ok(lowered)
+            }
 
             // Comptime expression — try compile-time evaluation (CC1)
             ExprKind::Comptime { body } => self.lower_comptime(body),
@@ -3224,7 +3229,9 @@ impl<'a> MirLowerer<'a> {
             return None;
         }
         if self.addressed_locals.contains(&id) {
-            return Some((MirOperand::Local(self.take_through_address(id, ty)), ty.clone()));
+            let taken = self.take_through_address(id, ty);
+            self.builder.note_lent_take(taken, id);
+            return Some((MirOperand::Local(taken), ty.clone()));
         }
         let held = self.builder.is_param(id)
             && self.meta(name).is_some_and(|m| {
@@ -3257,6 +3264,7 @@ impl<'a> MirLowerer<'a> {
                 MirOperand::Constant(MirConst::Int(rask_layout::size_of(ty, self.ctx.target()) as i64)),
             ],
         }));
+        self.builder.note_lent_take(dst, id);
         Some((MirOperand::Local(dst), ty.clone()))
     }
 
@@ -14334,7 +14342,8 @@ impl<'a> MirLowerer<'a> {
     /// dropped as soon as it's made, a block's last value unless the block
     /// hands it on. A bare name is a variable, owed where it was bound, and
     /// a field of one (`p.b`) is owed by its owner, field by field.
-    /// The local an `if`/`match` joins its arms' values in is a join: each
+    /// The local an `if`/`match` joins its arms' values in, or a `loop` its
+    /// `break` values, is a join: each
     /// arm's value pays its debt by moving there (`check::moves`), even when
     /// the other arms diverge. When the value is linear the join owes a
     /// consume of its own and pays by moving on. A statement's value is noted

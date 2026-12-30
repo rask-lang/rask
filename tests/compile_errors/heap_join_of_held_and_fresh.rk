@@ -3,7 +3,8 @@
 // box on another. The name would own the box on one path and only borrow it
 // on the other, and nothing at run time records which path ran, so either the
 // fresh box leaks or the held one is freed twice (#2736). A field, or a join
-// of fields, is its struct's to free, so `drop` of one is refused too.
+// of fields, is its struct's to free, so `drop` of one is refused too. A
+// `loop`'s join used straight in an expression is judged the same way (#2930).
 import memory.Heap
 
 struct Item { tag: string, n: i64 }
@@ -68,6 +69,30 @@ func give_away_vec_join(k: i64) {
     v.push(mk(2))
     // ERROR: `drop` takes `v[0]`, which `v` still holds [E0906]
     drop(if k == 1 { v[0] } else { v[1] })
+}
+
+func give_away_loop_join() {
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    v.push(mk(1))
+    // ERROR: `drop` takes `v[0]`, which `v` still holds [E0906]
+    drop(loop { break v[0] })
+}
+
+func loop_element_or_fresh(k: i64) {
+    mut v: Vec<Heap<Item>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    v.push(mk(1))
+    // ERROR: a held part on one path, a new box on another [E1030]
+    println(show(loop {
+        if k == 1 { break v[0] }
+        break mk(7)
+    }))
+}
+
+func fresh_loop_value_lent() {
+    // ERROR: the loop's new box is only lent to `show`, and nothing frees it [E0840]
+    println(show(loop { break mk(5) }))
 }
 
 func main() {}
