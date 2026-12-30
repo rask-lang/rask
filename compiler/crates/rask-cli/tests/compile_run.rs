@@ -3138,11 +3138,15 @@ fn error_resource_unconsumed_in_test_body() {
     );
 }
 
-// conc.sync/SH7. `Shared.local` is the opt-out — no lock at all — and this rule
-// is what makes it safe to reach for: taking one to a second task doesn't
-// compile. The default and both explicit locks pass, so the test also pins down
-// that the error is about `Local` and not about `spawn`.
-// A `@local` value moved to another task (mem.resources/RL1, E0993), and a
+// A closure handed to a borrowing parameter inside a `return` borrows its
+// captures when the call answers plain data.
+#[test]
+fn run_closure_arg_in_return() {
+    let (out, code) = compile_and_run("closure_arg_in_return.rk");
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "17");
+}
+
 // A `??` whose fallback settles only in the retry of deferred calls (#2817).
 #[test]
 fn run_coalesce_late_fallback() {
@@ -3160,6 +3164,11 @@ fn run_task_beside_fresh_sequences() {
     assert_eq!(out.trim(), "2 2");
 }
 
+// conc.sync/SH7. `Shared.local` is the opt-out — no lock at all — and this rule
+// is what makes it safe to reach for: taking one to a second task doesn't
+// compile. The default and both explicit locks pass, so the test also pins down
+// that the error is about `Local` and not about `spawn`.
+// A `@local` value moved to another task (mem.resources/RL1, E0993), and a
 // `@local` family named on both sides of a joined task (RL3, E0961).
 #[test]
 fn error_a_local_value_cannot_be_sent() {

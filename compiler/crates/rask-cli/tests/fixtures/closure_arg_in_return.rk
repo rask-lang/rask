@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure handed to a borrowing parameter inside a `return` borrows what it
+// captures; the call answers an i64, so nothing carries the closure out, and a
+// later argument may still read the vector.
+
+func apply_f(f: |i64| -> i64, x: i64) -> i64 {
+    return f(x)
+}
+
+func first_plus_len(v: Vec<i64>) -> i64 {
+    let w: Vec<i64> = Vec.from([10, 20])
+    return apply_f(|a: i64| (w.get(0) ?? 0) + a + (v.get(0) ?? 0), w.len().to<i64>()!)
+}
+
+func main() {
+    println("{first_plus_len(Vec.from([5]))}")
+}
