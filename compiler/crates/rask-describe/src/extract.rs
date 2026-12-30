@@ -10,7 +10,8 @@ use rask_ast::decl::*;
 use crate::types::*;
 
 /// Extract a module description from parsed declarations.
-pub fn extract(decls: &[Decl], file: &str, opts: &DescribeOpts) -> ModuleDescription {
+pub fn extract(decls: &[Decl], source: &str, file: &str, opts: &DescribeOpts) -> ModuleDescription {
+    let cx = Cx { source, opts };
     let module_name = Path::new(file)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -27,6 +28,9 @@ pub fn extract(decls: &[Decl], file: &str, opts: &DescribeOpts) -> ModuleDescrip
     let mut constants: Vec<ConstantDesc> = Vec::new();
     let mut imports: Vec<ImportDesc> = Vec::new();
     let mut externs: Vec<ExternDesc> = Vec::new();
+    let mut aliases: Vec<AliasDesc> = Vec::new();
+    let mut unions: Vec<UnionDesc> = Vec::new();
+    let mut exports: Vec<ExportDesc> = Vec::new();
 
     // Pass 1: every type this file declares, registered before any `extend` is
     // merged. One pass meant an `extend` written above its struct found nothing
@@ -39,7 +43,7 @@ pub fn extract(decls: &[Decl], file: &str, opts: &DescribeOpts) -> ModuleDescrip
                 }
                 let idx = types.len();
                 struct_map.insert(s.name.clone(), idx);
-                types.push(extract_struct(s, opts));
+                types.push(extract_struct(s, &cx));
             }
             DeclKind::Enum(e) => {
                 if !opts.show_all && !e.is_pub {
@@ -47,7 +51,7 @@ pub fn extract(decls: &[Decl], file: &str, opts: &DescribeOpts) -> ModuleDescrip
                 }
                 let idx = enums.len();
                 enum_map.insert(e.name.clone(), idx);
-                enums.push(extract_enum(e, opts));
+                enums.push(extract_enum(e, &cx));
             }
             _ => {}
         }
@@ -61,13 +65,13 @@ pub fn extract(decls: &[Decl], file: &str, opts: &DescribeOpts) -> ModuleDescrip
                 if !opts.show_all && !t.is_pub {
                     continue;
                 }
-                interfaces.push(extract_interface(t));
+                interfaces.push(extract_interface(t, &cx));
             }
             DeclKind::Fn(f) => {
                 if !opts.show_all && !f.is_pub {
                     continue;
                 }
-                functions.push(extract_function(f));
+                functions.push(extract_function(f, &cx));
             }
             DeclKind::Const(c) => {
                 if !opts.show_all && !c.is_pub {
@@ -78,6 +82,8 @@ pub fn extract(decls: &[Decl], file: &str, opts: &DescribeOpts) -> ModuleDescrip
                     doc: c.doc.clone(),
                     type_str: c.ty.as_ref().map(|t| t.to_string()),
                     public: c.is_pub,
+                    value: literal(&c.init).then(|| cx.text(&c.init)).flatten(),
+                    init_span: (c.init.span.start, c.init.span.end),
                 });
             }
             DeclKind::Import(i) => {
@@ -89,7 +95,7 @@ pub fn extract(decls: &[Decl], file: &str, opts: &DescribeOpts) -> ModuleDescrip
                 });
             }
             DeclKind::Extern(e) => {
-                externs.push(extract_extern(e));
+                externs.push(extract_extern(e, &cx));
             }
             DeclKind::Impl(imp) => {
                 // Merge methods into their target type
@@ -97,8 +103,14 @@ pub fn extract(decls: &[Decl], file: &str, opts: &DescribeOpts) -> ModuleDescrip
                     .methods
                     .iter()
                     .filter(|m| opts.show_all || m.is_pub)
-                    .map(extract_function)
+                    .map(|m| extract_function(m, &cx))
                     .collect();
+                // TV1: a conformance is package-internal unless declared `public`.
+                let conformance = imp
+                    .interface
+                    .as_ref()
+                    .filter(|_| opts.show_all || imp.is_pub)
+                    .map(|i| conformance_text(i, &imp.where_bounds));
 
                 // `extend Wrapper<T>` targets the type `Wrapper`.
                 let target_name = imp.target_ty.name().unwrap_or_default();
@@ -106,9 +118,11 @@ pub fn extract(decls: &[Decl], file: &str, opts: &DescribeOpts) -> ModuleDescrip
 
                 if let Some(&idx) = struct_map.get(target) {
                     types[idx].methods.extend(methods);
+                    push_conformance(&mut types[idx].implements, conformance);
                 } else if let Some(&idx) = enum_map.get(target) {
                     enums[idx].methods.extend(methods);
-                } else if !methods.is_empty() {
+                    push_conformance(&mut enums[idx].implements, conformance);
+                } else if !methods.is_empty() || conformance.is_some() {
                     // The target isn't a public type declared in this file: it's a
                     // primitive (`extend char`), a package-visible container holding
                     // public functions (`struct math { }` plus `extend math`), or a
@@ -125,12 +139,43 @@ pub fn extract(decls: &[Decl], file: &str, opts: &DescribeOpts) -> ModuleDescrip
                         extended: Some(true),
                         type_params: None,
                         attrs: None,
+                        hidden_fields: None,
+                        implements: conformance.map(|c| vec![c]),
                         fields: Vec::new(),
                         methods,
                     });
                 }
             }
-            DeclKind::Test(_) | DeclKind::Benchmark(_) | DeclKind::Export(_) | DeclKind::Union(_) | DeclKind::TypeAlias(_) | DeclKind::CImport(_) | DeclKind::Annotation(_) => {}
+            DeclKind::TypeAlias(a) => {
+                if !opts.show_all && !a.is_pub {
+                    continue;
+                }
+                aliases.push(AliasDesc {
+                    name: a.name.clone(),
+                    public: a.is_pub,
+                    type_params: extract_type_params(&a.type_params),
+                    type_str: a.target.to_string(),
+                    transparent: a.is_transparent,
+                    implements: non_empty(a.with_interfaces.iter().map(|t| t.to_string()).collect()),
+                });
+            }
+            DeclKind::Union(u) => {
+                if !opts.show_all && !u.is_pub {
+                    continue;
+                }
+                unions.push(UnionDesc {
+                    name: u.name.clone(),
+                    doc: u.doc.clone(),
+                    public: u.is_pub,
+                    fields: u.fields.iter().filter(|f| opts.show_all || f.visibility.is_pub()).map(|f| extract_field(f, &cx)).collect(),
+                });
+            }
+            DeclKind::Export(e) => {
+                for item in &e.items {
+                    exports.push(ExportDesc { path: item.path.clone(), alias: item.alias.clone() });
+                }
+            }
+            DeclKind::Test(_) | DeclKind::Benchmark(_) | DeclKind::CImport(_) | DeclKind::Annotation(_) => {}
         }
     }
 
@@ -145,27 +190,82 @@ pub fn extract(decls: &[Decl], file: &str, opts: &DescribeOpts) -> ModuleDescrip
         functions,
         constants,
         externs,
+        aliases,
+        unions,
+        exports,
     }
 }
 
-fn extract_struct(s: &StructDecl, opts: &DescribeOpts) -> StructDesc {
+struct Cx<'a> {
+    source: &'a str,
+    opts: &'a DescribeOpts,
+}
+
+impl Cx<'_> {
+    /// An expression as `rask fmt` writes it, on one line, so reformatting
+    /// the file doesn't change an API line.
+    fn text(&self, e: &rask_ast::expr::Expr) -> Option<String> {
+        Some(rask_fmt::format_expr(self.source, e))
+    }
+}
+
+/// A value written as a literal (`64`, `-1.5`, `"rask"`), which a reader of
+/// the API can rely on. A computed one is the package's business.
+fn literal(e: &rask_ast::expr::Expr) -> bool {
+    use rask_ast::expr::{ExprKind, UnaryOp};
+    match &e.kind {
+        ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::String(_) | ExprKind::Char(_) | ExprKind::Bool(_) => true,
+        ExprKind::Unary { op: UnaryOp::Neg, operand } => matches!(operand.kind, ExprKind::Int(..) | ExprKind::Float(..)),
+        _ => false,
+    }
+}
+
+fn non_empty(v: Vec<String>) -> Option<Vec<String>> {
+    if v.is_empty() { None } else { Some(v) }
+}
+
+/// `Displayable`, or `Displayable where T: Displayable` for a conditional one.
+fn conformance_text(iface: &TypeExpr, where_bounds: &[TypeParam]) -> String {
+    let mut out = iface.to_string();
+    if !where_bounds.is_empty() {
+        let conds: Vec<String> = where_bounds.iter().map(type_param_text).collect();
+        out.push_str(" where ");
+        out.push_str(&conds.join(", "));
+    }
+    out
+}
+
+fn push_conformance(list: &mut Option<Vec<String>>, c: Option<String>) {
+    if let Some(c) = c {
+        list.get_or_insert_with(Vec::new).push(c);
+    }
+}
+
+fn extract_field(f: &Field, cx: &Cx) -> FieldDesc {
+    FieldDesc {
+        name: f.name.clone(),
+        type_str: f.ty.to_string(),
+        public: f.visibility.is_pub(),
+        doc: f.doc.clone(),
+        default: f.default.as_ref().and_then(|d| cx.text(d)),
+        attrs: non_empty(f.attrs.iter().map(|a| a.to_string()).collect()),
+    }
+}
+
+fn extract_struct(s: &StructDecl, cx: &Cx) -> StructDesc {
+    let opts = cx.opts;
     let fields: Vec<FieldDesc> = s
         .fields
         .iter()
         .filter(|f| opts.show_all || f.visibility.is_pub())
-        .map(|f| FieldDesc {
-            name: f.name.clone(),
-            type_str: f.ty.to_string(),
-            public: f.visibility.is_pub(),
-            doc: f.doc.clone(),
-        })
+        .map(|f| extract_field(f, cx))
         .collect();
 
     let methods: Vec<FunctionDesc> = s
         .methods
         .iter()
         .filter(|m| opts.show_all || m.is_pub)
-        .map(extract_function)
+        .map(|m| extract_function(m, cx))
         .collect();
 
     let type_params = extract_type_params(&s.type_params);
@@ -182,12 +282,15 @@ fn extract_struct(s: &StructDecl, opts: &DescribeOpts) -> StructDesc {
         public: s.is_pub,
         type_params,
         attrs,
+        hidden_fields: (!opts.show_all && s.fields.iter().any(|f| !f.visibility.is_pub())).then_some(true),
+        implements: None,
         fields,
         methods,
     }
 }
 
-fn extract_enum(e: &EnumDecl, opts: &DescribeOpts) -> EnumDesc {
+fn extract_enum(e: &EnumDecl, cx: &Cx) -> EnumDesc {
+    let opts = cx.opts;
     let variants: Vec<VariantDesc> = e
         .variants
         .iter()
@@ -206,11 +309,14 @@ fn extract_enum(e: &EnumDecl, opts: &DescribeOpts) -> EnumDesc {
                     type_str: f.ty.to_string(),
                     public: true,
                     doc: f.doc.clone(),
+                    default: None,
+                    attrs: non_empty(f.attrs.iter().map(|a| a.to_string()).collect()),
                 })
                 .collect();
             VariantDesc {
                 name: v.name.clone(),
                 fields,
+                value: v.discriminant.as_ref().map(|d| d.value),
             }
         })
         .collect();
@@ -219,7 +325,7 @@ fn extract_enum(e: &EnumDecl, opts: &DescribeOpts) -> EnumDesc {
         .methods
         .iter()
         .filter(|m| opts.show_all || m.is_pub)
-        .map(extract_function)
+        .map(|m| extract_function(m, cx))
         .collect();
 
     let type_params = extract_type_params(&e.type_params);
@@ -229,18 +335,41 @@ fn extract_enum(e: &EnumDecl, opts: &DescribeOpts) -> EnumDesc {
         doc: e.doc.clone(),
         public: e.is_pub,
         type_params,
+        attrs: non_empty(e.attrs.iter().map(|a| a.to_string()).collect()),
+        implements: None,
+        backing: e.backing_type.as_ref().map(|t| t.to_string()),
         variants,
         methods,
     }
 }
 
-fn extract_interface(t: &InterfaceDecl) -> InterfaceDesc {
-    let methods: Vec<FunctionDesc> = t.methods.iter().map(extract_function).collect();
+fn extract_interface(t: &InterfaceDecl, cx: &Cx) -> InterfaceDesc {
+    let methods: Vec<FunctionDesc> = t.methods.iter().map(|m| extract_function(m, cx)).collect();
+    let assoc_types = t
+        .assoc_types
+        .iter()
+        .map(|a| {
+            let mut out = format!("type {}", a.name);
+            if !a.bounds.is_empty() {
+                let bounds: Vec<String> = a.bounds.iter().map(|b| b.ty.to_string()).collect();
+                out.push_str(&format!(": {}", bounds.join(" + ")));
+            }
+            if let Some(d) = &a.default {
+                out.push_str(&format!(" = {d}"));
+            }
+            out
+        })
+        .collect();
 
     InterfaceDesc {
         name: t.name.clone(),
         doc: t.doc.clone(),
         public: t.is_pub,
+        type_params: extract_type_params(&t.type_params),
+        extends: non_empty(t.super_interfaces.iter().map(|i| i.to_string()).collect()),
+        assoc_types: non_empty(assoc_types),
+        duck: t.is_duck.then_some(true),
+        r#unsafe: t.is_unsafe.then_some(true),
         methods,
     }
 }
@@ -259,7 +388,7 @@ fn param_mode(p: &rask_ast::decl::Param) -> &'static str {
     }
 }
 
-fn extract_function(f: &FnDecl) -> FunctionDesc {
+fn extract_function(f: &FnDecl, cx: &Cx) -> FunctionDesc {
     let mut self_mode = None;
     let mut params: Vec<ParamDesc> = Vec::new();
 
@@ -278,6 +407,7 @@ fn extract_function(f: &FnDecl) -> FunctionDesc {
             name: p.name.clone(),
             type_str: p.ty.as_ref().map(|t| t.to_string()).unwrap_or_default(),
             mode: mode.to_string(),
+            default: p.default.as_ref().and_then(|d| cx.text(d)),
         });
     }
 
@@ -308,7 +438,7 @@ fn extract_function(f: &FnDecl) -> FunctionDesc {
     }
 }
 
-fn extract_extern(e: &ExternDecl) -> ExternDesc {
+fn extract_extern(e: &ExternDecl, cx: &Cx) -> ExternDesc {
     let params: Vec<ParamDesc> = e
         .params
         .iter()
@@ -318,6 +448,7 @@ fn extract_extern(e: &ExternDecl) -> ExternDesc {
                 name: p.name.clone(),
                 type_str: p.ty.as_ref().map(|t| t.to_string()).unwrap_or_default(),
                 mode: mode.to_string(),
+                default: p.default.as_ref().and_then(|d| cx.text(d)),
             }
         })
         .collect();
@@ -353,10 +484,26 @@ pub fn parse_return_type(ret_ty: Option<&TypeExpr>) -> ReturnsDesc {
     }
 }
 
+/// Each type parameter as written: `T`, `T: Comparable + Copy`,
+/// `comptime N: usize`, `Rhs = Self`.
 fn extract_type_params(tps: &[TypeParam]) -> Option<Vec<String>> {
-    if tps.is_empty() {
-        None
-    } else {
-        Some(tps.iter().map(|tp| tp.name.clone()).collect())
+    non_empty(tps.iter().map(type_param_text).collect())
+}
+
+fn type_param_text(tp: &TypeParam) -> String {
+    let mut out = String::new();
+    if tp.is_comptime {
+        out.push_str("comptime ");
     }
+    out.push_str(&tp.name);
+    if let Some(ty) = &tp.comptime_type {
+        out.push_str(&format!(": {ty}"));
+    } else if !tp.bounds.is_empty() {
+        let bounds: Vec<String> = tp.bounds.iter().map(|b| b.ty.to_string()).collect();
+        out.push_str(&format!(": {}", bounds.join(" + ")));
+    }
+    if let Some(d) = &tp.default {
+        out.push_str(&format!(" = {d}"));
+    }
+    out
 }
