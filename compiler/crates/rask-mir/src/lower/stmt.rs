@@ -3808,6 +3808,7 @@ impl<'a> MirLowerer<'a> {
         };
         let (pair_tys, _binding_ty, binding_local, elem_slot) =
             self.alloc_destructure_slots(&elem_ty, binding, single_name);
+        let mut placed = None;
         if let (MirType::Array { elem, .. }, true) = (&iter_ty, in_place) {
             // The binding is the element where it sits.
             let at = self.builder.alloc_temp(MirType::I64);
@@ -3821,13 +3822,18 @@ impl<'a> MirLowerer<'a> {
             }));
             let slot = self.offset_address(MirOperand::Local(collection), MirOperand::Local(at));
             self.bind_place(elem_slot, slot);
+            placed = Some(Placed { addr: slot, holder: None });
         } else if let MirType::Array { elem, .. } = &iter_ty {
             self.read_array_element(elem_slot, collection, idx, elem);
         } else if mutate && !is_map {
             // A `for mutate` binding is the element where it sits.
-            self.bind_element_in_place(
+            let slot = self.bind_element_in_place(
                 elem_slot, MirOperand::Local(collection), MirOperand::Local(idx), false,
             );
+            placed = Some(Placed {
+                addr: slot,
+                holder: Some(ElementHolder { coll: MirOperand::Local(collection), map: false, slot }),
+            });
         } else {
             // A map's binding comes from its entries snapshot; a `for mutate`
             // binds the value below.
@@ -3844,7 +3850,7 @@ impl<'a> MirLowerer<'a> {
         // the snapshot, because that is the entry it writes.
         if let ForBinding::Tuple(names) = binding {
             let lend_from = map_local.filter(|_| mutate);
-            self.split_destructured_element(names, &pair_tys, elem_slot, binding_local, lend_from);
+            self.split_destructured_element(names, &pair_tys, elem_slot, binding_local, lend_from, placed);
         }
 
         let ensure_depth = self.ensure_stack.len();
@@ -3954,6 +3960,9 @@ impl<'a> MirLowerer<'a> {
     /// `lend_from`: the map a `for mutate (k, v)` writes into. The value is
     /// then bound to the entry where it sits in the map, by key, instead of
     /// read off the entries snapshot.
+    /// `placed`: the element sits in the collection (`for mutate (a, b) in
+    /// xs`), so each name is bound to its field where it sits. Copied out,
+    /// writes to `a` and `b` changed copies and were lost (#2942).
     fn split_destructured_element(
         &mut self,
         names: &[String],
@@ -3961,7 +3970,30 @@ impl<'a> MirLowerer<'a> {
         elem_slot: crate::LocalId,
         binding_local: crate::LocalId,
         lend_from: Option<crate::LocalId>,
+        placed: Option<Placed>,
     ) {
+        if let Some(placed) = placed {
+            let offsets = rask_layout::tuple_offsets(pair_tys, self.ctx.target());
+            for (i, name) in names.iter().enumerate() {
+                let local = if i == 0 {
+                    binding_local
+                } else {
+                    let field_ty = pair_tys.get(i).cloned().unwrap_or_else(|| crate::fallback::unknown_type("lower/stmt:split_placed"));
+                    let local = self.builder.alloc_local(name.clone(), field_ty.clone());
+                    self.locals.insert(name.clone(), (local, field_ty));
+                    local
+                };
+                let off = offsets.get(i).copied().unwrap_or(0);
+                let addr = self.offset_address(MirOperand::Local(placed.addr), MirOperand::Constant(MirConst::Int(i64::from(off))));
+                self.bind_place(local, addr);
+                // A field holding links is counted against the container
+                // like the whole element is (`emit_link_store`).
+                if let Some(holder) = &placed.holder {
+                    self.placed_locals.insert(local, Some(holder.clone()));
+                }
+            }
+            return;
+        }
         let mut second = None;
         for (i, name) in names.iter().enumerate() {
             if i == 0 { continue; }
@@ -4779,7 +4811,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         if let ForBinding::Tuple(names) = for_binding {
-            self.split_destructured_element(names, &pair_tys, elem_slot, binding_local, None);
+            self.split_destructured_element(names, &pair_tys, elem_slot, binding_local, None, None);
         }
 
         let ensure_depth = self.ensure_stack.len();
@@ -5077,6 +5109,13 @@ fn same_place(a: &Expr, b: &Expr) -> bool {
 
 /// The container an element being written into lives in: `v` in
 /// `v[i].at = b`. A link stored anywhere inside the element is recorded
+/// Where a `for mutate` element sits: its address, and the container that
+/// owns it when that is a vector.
+pub(crate) struct Placed {
+    pub(crate) addr: crate::LocalId,
+    pub(crate) holder: Option<ElementHolder>,
+}
+
 /// against it (`emit_link_store`).
 #[derive(Clone)]
 pub(crate) struct ElementHolder {
