@@ -1288,12 +1288,7 @@ impl<'a> Monomorphizer<'a> {
         let typed = self.typed?;
         let ty = self.node_type(recv_id)?;
         let ty = &ty;
-        let args = match ty {
-            Type::Generic { base, args } if typed.types.type_name(*base) == "Vec" => args,
-            Type::UnresolvedGeneric { name, args } if name == "Vec" => args,
-            _ => return None,
-        };
-        let elem = match args.first()? {
+        let elem = match typed.types.lang_args(ty, rask_types::LangItem::Vec)?.first()? {
             rask_types::GenericArg::Type(inner) => inner,
         };
         // Asked the way MIR asks (`method_on`), so a generic instance's
@@ -1327,11 +1322,7 @@ impl<'a> Monomorphizer<'a> {
         };
         let ty = &ty;
 
-        let key = match ty {
-            Type::Generic { base, args } if typed.types.type_name(*base) == "Map" => args.first(),
-            Type::UnresolvedGeneric { name, args } if name == "Map" => args.first(),
-            _ => None,
-        };
+        let key = typed.types.lang_args(ty, rask_types::LangItem::Map).and_then(|a| a.first());
         let Some(rask_types::GenericArg::Type(key)) = key else { return };
         let key = key.as_ref().clone();
         let Some(fns) = self.key_fns(&key) else { return };
@@ -1362,7 +1353,7 @@ impl<'a> Monomorphizer<'a> {
                     let name = if method == "hash" { fns.hash.clone()? } else { fns.eq.clone()? };
                     reach.enqueue(name, Vec::new())
                 }
-                Type::Generic { base, .. } if typed.types.type_name(*base) == "Vec" => {
+                Type::Generic { .. } if typed.types.is_lang(key, rask_types::LangItem::Vec) => {
                     let qualified = format!("Vec_{method}");
                     let bindings = reach.bindings_for(key, &qualified);
                     if bindings.is_empty() {
@@ -2249,7 +2240,11 @@ impl<'a> Monomorphizer<'a> {
                         self.note_elem_clone(&elem);
                     }
                 }
-                if method == "from" && object.name() == Some("Vec") {
+                let makes_vec = self
+                    .node_type(expr.id)
+                    .zip(self.typed)
+                    .is_some_and(|(t, typed)| typed.types.is_lang(&t, rask_types::LangItem::Vec));
+                if method == "from" && makes_vec {
                     if let [arg] = args.as_slice() {
                         let held = !matches!(arg.expr.kind, ExprKind::Array(_));
                         if let (true, Some(Type::Array { elem, .. }), Some(made)) =

@@ -2139,7 +2139,32 @@ impl TypeTable {
         if candidates.len() < 2 && !Self::settled_args(args) {
             return candidates.first().copied();
         }
-        candidates.into_iter().find(|m| self.header_fit(m, id, args) == Fit::Yes)
+        // The block's `where` clause is part of what it fits: a Pair<Big>
+        // took `extend Pair<U> where U: Copy` and copied a field that moves
+        // (#2702).
+        candidates
+            .into_iter()
+            .find(|m| self.header_fit(m, id, args) == Fit::Yes && self.meets_block_where(m, id, args))
+    }
+
+    /// Whether an instance with these arguments meets `m`'s `where` clause.
+    /// The clause is in the block's names for the parameters (`extend
+    /// Boxy<U> where U: Equal`), or the declaration's for a derived method,
+    /// which has no block. Not yet known while an argument is still abstract.
+    pub fn meets_block_where(&self, m: &MethodSig, base: TypeId, args: &[GenericArg]) -> bool {
+        if m.owner_bounds.is_empty() {
+            return true;
+        }
+        let names = self.header_names(&m.owner_patterns, &m.header_params, base, args);
+        m.owner_bounds.iter().all(|(param, bounds)| {
+            let Some(t) = names.get(param) else {
+                return true;
+            };
+            crate::interfaces::is_abstract_arg(t)
+                || bounds.iter().all(|b| {
+                    crate::interfaces::InterfaceChecker::new(self).check_satisfies(t, b, Span::new(0, 0)).is_ok()
+                })
+        })
     }
 
     /// Type arguments with nothing left open: no type variable, no name
@@ -4545,6 +4570,23 @@ impl TypeTable {
     /// Is `ty` the lang item `item` (or an instance of it)?
     pub fn is_lang(&self, ty: &Type, item: rask_types::LangItem) -> bool {
         matches!(ty, Type::Named(id) | Type::Generic { base: id, .. } if self.lang(item) == Some(*id))
+    }
+
+    /// The lang item `ty` is, or is an instance of. A program's own
+    /// `struct Link<T>` answers `None`: it shares the name, not the
+    /// declaration.
+    pub fn lang_of(&self, ty: &Type) -> Option<rask_types::LangItem> {
+        let (Type::Named(id) | Type::Generic { base: id, .. }) = ty else { return None };
+        self.get(*id)?.lang_item().filter(|&item| self.lang(item) == Some(*id))
+    }
+
+    /// The type arguments of an instance of the lang item `item`:
+    /// `[T]` for a `Vec<T>`, `[K, V]` for a `Map<K, V>`.
+    pub fn lang_args<'t>(&self, ty: &'t Type, item: rask_types::LangItem) -> Option<&'t [rask_types::GenericArg]> {
+        match ty {
+            Type::Generic { base, args } if self.lang(item) == Some(*base) => Some(args),
+            _ => None,
+        }
     }
 
     /// Is `ty` a `Sender<T>` or a `Receiver<T>`?

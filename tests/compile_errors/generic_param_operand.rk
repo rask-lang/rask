@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: an operator between a number and an unbounded type parameter
+// (type.generics, #2681).
+//
+// `0 - s` with `s: T` type-checked: the `0` defaulted to `i64` after the
+// body was walked and the leftover `i64 - T` was never judged, so `neg(3)`
+// compiled and ran. `z - s` and `z == s` with `z: i64` went through too. `T`
+// is any type the caller picks, so none of these has a meaning. With
+// `T: Numeric` the literal is a `T` and `0 - s` is fine (`ok`).
+//
+// A decimal literal takes `T: Float`. A `Numeric` may be an `i64`, and
+// `0.5 * s` there was cut down to `0 * s`: `half_numeric(5)` gave 2 (`ok_float`
+// is the way through).
+
+func neg<T>(s: T) -> T {
+    // ERROR: cannot apply `-` to `i64` and `T` [E0382]
+    return 0 - s
+}
+
+func minus<T>(s: T) -> i64 {
+    let z: i64 = 10
+    // ERROR: cannot apply `-` to `i64` and `T` [E0382]
+    return z - s
+}
+
+func same<T>(s: T) -> bool {
+    let z: i64 = 10
+    // ERROR: cannot apply `==` to `i64` and `T` [E0382]
+    return z == s
+}
+
+func half<T>(s: T) -> T {
+    // ERROR: cannot apply `*` to `f64` and `T` [E0382]
+    return 0.5 * s
+}
+
+func half_numeric<T: Numeric>(s: T) -> T {
+    // ERROR: cannot apply `*` to `f64` and `T` [E0382]
+    return 0.5 * s
+}
+
+func ok_float<T: Float>(s: T) -> T {
+    return 0.5 * s
+}
+
+func ok<T: Numeric>(s: T) -> T {
+    return 0 - s
+}
+
+func main() {
+    println(neg(3))
+    println(minus(3))
+    println(same(3))
+    println(half(2.0))
+    println(ok(3))
+}

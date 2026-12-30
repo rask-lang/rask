@@ -28,6 +28,13 @@ pub enum LangItem {
     SequenceMut,
     /// `Range<T>`. A loop over a range held in a value runs its `as_sequence`.
     Range,
+    /// The compiler-provided containers. A program may declare its own
+    /// `Rack` or `Link`, so these are recognised by declaration, never by
+    /// name (#2283).
+    Vec,
+    Map,
+    Rack,
+    Link,
 }
 
 impl LangItem {
@@ -48,6 +55,10 @@ impl LangItem {
             "sequence" => LangItem::Sequence,
             "sequence_mut" => LangItem::SequenceMut,
             "range" => LangItem::Range,
+            "vec" => LangItem::Vec,
+            "map" => LangItem::Map,
+            "rack" => LangItem::Rack,
+            "link" => LangItem::Link,
             _ => return None,
         })
     }
