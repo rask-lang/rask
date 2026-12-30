@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: moving a field out of a box five pointers deep and storing into
+// a different field of that box
+//
+// The checker follows four pointer steps exactly. Past that it can't tell
+// the box's fields apart, so it must not count the store into `b` as
+// putting back what was moved out of `a`. When it did, `a` and `b` both
+// owned one buffer, which was freed twice.
+import memory.Heap
+
+struct L5 { a: Vec<i64>, b: Vec<i64> }
+struct L4 { p: Heap<L5>, q: Heap<L5> }
+struct L3 { p: Heap<L4>, q: Heap<L4> }
+struct L2 { p: Heap<L3>, q: Heap<L3> }
+struct L1 { p: Heap<L2>, q: Heap<L2> }
+
+func l5(n: i64) -> Heap<L5> { return Heap(L5(a: Vec.from([n]), b: Vec.from([n + 1]))) }
+func l4(n: i64) -> Heap<L4> { return Heap(L4(p: l5(n), q: l5(n + 10))) }
+func l3(n: i64) -> Heap<L3> { return Heap(L3(p: l4(n), q: l4(n + 100))) }
+func l2(n: i64) -> Heap<L2> { return Heap(L2(p: l3(n), q: l3(n + 1000))) }
+
+func id(take v: Vec<i64>) -> Vec<i64> { return v }
+
+func deep() {
+    mut h: Heap<L1> = Heap(L1(p: l2(1), q: l2(2)))
+    ensure drop(h)
+    // ERROR: `id` takes `h.p.p.p.p.a`, which `h` still holds [E0909]
+    h.p.p.p.p.b = id(h.p.p.p.p.a)
+    println("{h.p.p.p.p.a[0]} {h.p.p.p.p.b[0]}")
+}
+
+func main() {
+    deep()
+}

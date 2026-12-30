@@ -250,7 +250,7 @@ impl FuncRefs {
 /// Read-only context bundling parameters for lowering functions.
 struct CodegenCtx<'a> {
     var_map: &'a HashMap<LocalId, Variable>,
-    locals: &'a [rask_mir::MirLocal],
+    locals: &'a rask_mir::Locals,
     /// Parameters live in their own list, so `locals` alone never resolves one.
     params: &'a [rask_mir::MirLocal],
     program_fns: &'a HashMap<rask_mir::FuncId, ProgramFn>,
@@ -1437,7 +1437,7 @@ impl<'a> FunctionBuilder<'a> {
                 if ctx.unwind_rec.is_none() {
                     return Ok(());
                 }
-                let Some(entry) = ctx.locals.iter().find(|l| l.id == *local) else {
+                let Some(entry) = ctx.locals.get(*local) else {
                     return Ok(());
                 };
                 let ty = entry.ty.clone();
@@ -1490,7 +1490,7 @@ impl<'a> FunctionBuilder<'a> {
                     .ok_or_else(|| CodegenError::UnsupportedFeature(
                         "LoadCapture env_ptr not found".to_string()
                     ))?);
-                let dst_local = ctx.locals.iter().find(|l| l.id == *dst)
+                let dst_local = ctx.locals.get(*dst)
                     .ok_or_else(|| CodegenError::UnsupportedFeature(
                         "LoadCapture destination not found".to_string()
                     ))?;
@@ -1645,7 +1645,7 @@ impl<'a> FunctionBuilder<'a> {
                 // addressed one already is its slot, and so is a variable a
                 // closure reaches by address (`addr_taken`), whose local
                 // holds its cell.
-                let Some(entry) = ctx.locals.iter().find(|l| l.id == *local) else {
+                let Some(entry) = ctx.locals.get(*local) else {
                     return Ok(());
                 };
                 let ty = entry.ty.clone();
@@ -1672,7 +1672,7 @@ impl<'a> FunctionBuilder<'a> {
             // type would carry, so this retains exactly what a cloned vector
             // would retain per element; `collect_element_offsets` registered it.
             MirStmtKind::RcIncContents { local, .. } => {
-                let Some(entry) = ctx.locals.iter().find(|l| l.id == *local) else {
+                let Some(entry) = ctx.locals.get(*local) else {
                     return Ok(());
                 };
                 let ty = entry.ty.clone();
@@ -2295,7 +2295,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     /// Pick the runtime print function based on the MIR operand.
-    fn runtime_print_for_operand(op: &MirOperand, locals: &[rask_mir::MirLocal]) -> &'static str {
+    fn runtime_print_for_operand(op: &MirOperand, locals: &rask_mir::Locals) -> &'static str {
         match op {
             MirOperand::Constant(c) => match c {
                 MirConst::String(_) => "rask_print_string",
@@ -2305,7 +2305,7 @@ impl<'a> FunctionBuilder<'a> {
                 _ => "rask_print_i64",
             },
             MirOperand::Local(id) => {
-                if let Some(local) = locals.iter().find(|l| l.id == *id) {
+                if let Some(local) = locals.get(*id) {
                     match &local.ty {
                         MirType::Bool => "rask_print_bool",
                         MirType::F32 => "rask_print_f32",
@@ -2339,7 +2339,7 @@ impl<'a> FunctionBuilder<'a> {
 
     /// Look up the MirType of an operand from the locals table.
     /// Is this operand 128-bit — the one scalar width that doesn't fit a word?
-    fn operand_is_wide(operand: &MirOperand, locals: &[rask_mir::MirLocal]) -> bool {
+    fn operand_is_wide(operand: &MirOperand, locals: &rask_mir::Locals) -> bool {
         match operand {
             MirOperand::Constant(MirConst::Int128(_)) => true,
             _ => matches!(
@@ -2356,9 +2356,9 @@ impl<'a> FunctionBuilder<'a> {
         builder.func.dfg.signatures[sig].params[index].value_type
     }
 
-    fn operand_mir_type(operand: &MirOperand, locals: &[rask_mir::MirLocal]) -> Option<MirType> {
+    fn operand_mir_type(operand: &MirOperand, locals: &rask_mir::Locals) -> Option<MirType> {
         match operand {
-            MirOperand::Local(id) => locals.iter().find(|l| l.id == *id).map(|l| l.ty.clone()),
+            MirOperand::Local(id) => locals.get(*id).map(|l| l.ty.clone()),
             MirOperand::Constant(_) => None,
         }
     }
@@ -2571,7 +2571,7 @@ impl<'a> FunctionBuilder<'a> {
                 let val = builder.use_var(*var);
 
                 // A value held by address: the variable already IS the pointer.
-                let local_ty = ctx.locals.iter().find(|l| l.id == *local_id).map(|l| &l.ty);
+                let local_ty = ctx.locals.get(*local_id).map(|l| &l.ty);
                 let is_aggregate = local_ty.is_some_and(|t| t.passed_by_address());
 
                 // A scalar that lives in a slot is addressed the same way. The
@@ -2661,7 +2661,7 @@ impl<'a> FunctionBuilder<'a> {
         rvalue: &MirRValue,
         ctx: &CodegenCtx,
     ) -> CodegenResult<()> {
-        let dst_local = ctx.locals.iter().find(|l| l.id == *dst)
+        let dst_local = ctx.locals.get(*dst)
             .ok_or_else(|| CodegenError::UnsupportedFeature("Destination variable not found".to_string()))?;
         let container_ty = mir_to_cranelift_type(&dst_local.ty)?;
 
@@ -3078,7 +3078,7 @@ impl<'a> FunctionBuilder<'a> {
         // being reused.
         let mut env_layout = crate::closures::ClosureEnvLayout::new();
         for c in captures {
-            let local = ctx.locals.iter().chain(ctx.params.iter()).find(|l| l.id == c.local_id);
+            let local = ctx.locals.get(c.local_id).or_else(|| ctx.params.iter().find(|l| l.id == c.local_id));
             let alloc_size = local.and_then(|l| {
                 l.ty.needs_slot().then(|| rask_layout::size_of(&l.ty, ctx.target()))
             });
@@ -3191,7 +3191,7 @@ impl<'a> FunctionBuilder<'a> {
 
         let mut dst_ptr = None;
         if let Some(dst_id) = dst {
-            let dst_local = ctx.locals.iter().find(|l| l.id == *dst_id);
+            let dst_local = ctx.locals.get(*dst_id);
             if let Some(local) = dst_local {
                 let cl_ret_ty = mir_to_cranelift_type(&local.ty)?;
                 sig.returns.push(AbiParam::new(cl_ret_ty));
@@ -3408,7 +3408,7 @@ impl<'a> FunctionBuilder<'a> {
 
         let ret_mir = dst
             .as_ref()
-            .and_then(|id| ctx.locals.iter().find(|l| l.id == *id))
+            .and_then(|id| ctx.locals.get(*id))
             .map(|l| l.ty.clone());
         // The implementing method was declared with a destination parameter if
         // its answer is wider than a word, so the dispatch has to supply one —
@@ -5430,7 +5430,7 @@ impl<'a> FunctionBuilder<'a> {
         // Where the struct the call returns ends up: the destination's own
         // slot, or scratch when the result is dropped.
         let ret_ty = dst
-            .and_then(|d| ctx.locals.iter().find(|l| l.id == *d))
+            .and_then(|d| ctx.locals.get(*d))
             .map(|l| l.ty.clone());
         let ret_addr = match (ret_plan, &ret_ty) {
             (Some(rask_mir::c_call::CRet::Indirect | rask_mir::c_call::CRet::Registers(_)), Some(ty)) => {
@@ -5601,7 +5601,7 @@ impl<'a> FunctionBuilder<'a> {
                 }
             }
         } else if let Some(dst_id) = dst {
-            let dst_local = ctx.locals.iter().find(|l| l.id == *dst_id);
+            let dst_local = ctx.locals.get(*dst_id);
             let is_void = matches!(dst_local.map(|l| &l.ty), Some(MirType::Void));
             if !is_void {
                 let var = ctx.var_map.get(dst_id)
@@ -5772,7 +5772,7 @@ impl<'a> FunctionBuilder<'a> {
 
         if let Some(dst_id) = dst {
             // Skip void-typed destinations — nothing to store
-            let dst_local = ctx.locals.iter().find(|l| l.id == *dst_id);
+            let dst_local = ctx.locals.get(*dst_id);
             let is_void = matches!(dst_local.map(|l| &l.ty), Some(MirType::Void));
 
             if !is_void {
@@ -5875,8 +5875,7 @@ impl<'a> FunctionBuilder<'a> {
                         // with that type's `none` instead of loading through it
                         // — `Map<K, Link<T>>` segfaulted on every lookup that
                         // found nothing (#561).
-                        let none_word = ctx.locals.iter()
-                            .find(|l| l.id == *dst_id)
+                        let none_word = ctx.locals.get(*dst_id)
                             .and_then(|l| l.ty.niche_none())
                             .unwrap_or(rask_types::abi::LINK_NONE_SENTINEL);
                         let miss_block = builder.create_block();
@@ -6252,7 +6251,7 @@ impl<'a> FunctionBuilder<'a> {
                 }
             };
 
-            let dst_local = ctx.locals.iter().find(|l| l.id == *dst_id);
+            let dst_local = ctx.locals.get(*dst_id);
             let final_val = if let Some(local) = dst_local {
                 let dst_ty = mir_to_cranelift_type(&local.ty)?;
                 let val_ty = builder.func.dfg.value_type(val);
@@ -6744,8 +6743,7 @@ impl<'a> FunctionBuilder<'a> {
     /// source level but different MIR, and a return path has to treat them alike.
     fn is_void_operand(op: &MirOperand, ctx: &CodegenCtx) -> bool {
         match op {
-            MirOperand::Local(id) => ctx.locals.iter()
-                .find(|l| l.id == *id)
+            MirOperand::Local(id) => ctx.locals.get(*id)
                 .is_some_and(|l| matches!(l.ty, MirType::Void)),
             _ => false,
         }
@@ -6988,7 +6986,7 @@ impl<'a> FunctionBuilder<'a> {
         ctx: &CodegenCtx,
     ) -> Option<(Value, u32)> {
         let Some(MirOperand::Local(id)) = value else { return None };
-        let local = ctx.locals.iter().find(|l| l.id == *id)?;
+        let local = ctx.locals.get(*id)?;
         let storage_is_the_callers =
             ctx.addr_taken.borrowed.contains(id) || (local.is_param && local.ty.passed_by_address());
         if !storage_is_the_callers {
@@ -7245,7 +7243,7 @@ impl<'a> FunctionBuilder<'a> {
     /// A variant's tag in the error enum `dst` carries, found by name so the
     /// order the stdlib declares them in doesn't matter.
     fn err_variant_tag(dst_id: &LocalId, name: &str, ctx: &CodegenCtx) -> Option<i64> {
-        let local = ctx.locals.iter().find(|l| l.id == *dst_id)?;
+        let local = ctx.locals.get(*dst_id)?;
         let MirType::Result { err, .. } = &local.ty else { return None };
         let MirType::Enum(id) = err.as_ref() else { return None };
         let layout = ctx.enum_layouts.get(id.id as usize)?;
@@ -8128,7 +8126,7 @@ impl<'a> FunctionBuilder<'a> {
         args: &mut [Value],
         mir_args: &[MirOperand],
         index: usize,
-        locals: &[rask_mir::MirLocal],
+        locals: &rask_mir::Locals,
     ) {
         let want = mir_args
             .get(index)
@@ -8144,7 +8142,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     /// Check if MIR arg at `index` is a string type.
-    fn is_string_arg(mir_args: &[MirOperand], index: usize, locals: &[rask_mir::MirLocal]) -> bool {
+    fn is_string_arg(mir_args: &[MirOperand], index: usize, locals: &rask_mir::Locals) -> bool {
         match mir_args.get(index) {
             Some(MirOperand::Local(id)) => locals
                 .iter()
@@ -8162,7 +8160,7 @@ impl<'a> FunctionBuilder<'a> {
     /// left fixed arrays out: `v.push([3, 4])` handed the runtime the array's
     /// bytes as an address and `v[0]` loaded a word where the array belonged
     /// (#1450).
-    fn is_by_ptr_arg(mir_args: &[MirOperand], index: usize, locals: &[rask_mir::MirLocal]) -> bool {
+    fn is_by_ptr_arg(mir_args: &[MirOperand], index: usize, locals: &rask_mir::Locals) -> bool {
         match mir_args.get(index) {
             Some(MirOperand::Local(id)) => locals
                 .iter()
@@ -8177,7 +8175,7 @@ impl<'a> FunctionBuilder<'a> {
     /// Destination that owns storage the callee should write into directly —
     /// anything wider than a word, or with its own layout.
     fn is_aggregate_dst(dst: Option<&LocalId>, ctx: &CodegenCtx) -> bool {
-        dst.and_then(|id| ctx.locals.iter().find(|l| l.id == *id))
+        dst.and_then(|id| ctx.locals.get(*id))
             .map(|l| l.ty.passed_by_address())
             .unwrap_or(false)
     }
@@ -8189,7 +8187,7 @@ impl<'a> FunctionBuilder<'a> {
         args: &mut Vec<Value>,
         mir_args: &[MirOperand],
         index: usize,
-        locals: &[rask_mir::MirLocal],
+        locals: &rask_mir::Locals,
     ) {
         if args.len() > index && !Self::is_by_ptr_arg(mir_args, index, locals) {
             Self::spill_arg(builder, args, mir_args, index, locals);
@@ -8211,7 +8209,7 @@ impl<'a> FunctionBuilder<'a> {
         // right size, and writing into it directly skips a copy.
         if Self::is_aggregate_dst(dst, ctx) {
             let fallback_size = dst
-                .and_then(|id| ctx.locals.iter().find(|l| l.id == *id))
+                .and_then(|id| ctx.locals.get(*id))
                 .map(|l| rask_layout::size_of(&l.ty, ctx.target()).max(16))
                 .unwrap_or(16);
             let ss = dst
@@ -8226,7 +8224,7 @@ impl<'a> FunctionBuilder<'a> {
         } else {
             // A scalar, as wide as the destination it becomes.
             let size = dst
-                .and_then(|id| ctx.locals.iter().find(|l| l.id == *id))
+                .and_then(|id| ctx.locals.get(*id))
                 .map(|l| rask_layout::size_of(&l.ty, ctx.target()).max(1))
                 .unwrap_or(8);
             let ss = LocalSlot::plain(builder.create_sized_stack_slot(StackSlotData::new(
@@ -8244,7 +8242,7 @@ impl<'a> FunctionBuilder<'a> {
     /// caller's slot before the collection moves.
     fn deref_or_string(dst: Option<&LocalId>, ctx: &CodegenCtx) -> CallAdapt {
         let is_aggregate = dst
-            .and_then(|id| ctx.locals.iter().find(|l| l.id == *id))
+            .and_then(|id| ctx.locals.get(*id))
             .map(|l| l.ty.passed_by_address())
             .unwrap_or(false);
         if is_aggregate { CallAdapt::DerefStringElement } else { CallAdapt::DerefResult }
@@ -8263,7 +8261,7 @@ impl<'a> FunctionBuilder<'a> {
         ctx: &CodegenCtx,
     ) -> Vec<(i32, u32)> {
         let Some(MirOperand::Local(arg_id)) = mir_args.get(arg_index) else { return Vec::new() };
-        let Some(local) = ctx.locals.iter().find(|l| l.id == *arg_id) else { return Vec::new() };
+        let Some(local) = ctx.locals.get(*arg_id) else { return Vec::new() };
         rask_mir::link_slots(&local.ty, ctx.field_types)
             .into_iter()
             .map(|s| (s.kind, s.offset))
@@ -8283,7 +8281,7 @@ impl<'a> FunctionBuilder<'a> {
         ctx: &CodegenCtx,
     ) -> Vec<i32> {
         let Some(MirOperand::Local(arg_id)) = mir_args.get(arg_index) else { return Vec::new() };
-        let Some(local) = ctx.locals.iter().find(|l| l.id == *arg_id) else { return Vec::new() };
+        let Some(local) = ctx.locals.get(*arg_id) else { return Vec::new() };
         if !matches!(local.ty, MirType::Struct(_)) {
             return Vec::new();
         }
@@ -8299,7 +8297,7 @@ impl<'a> FunctionBuilder<'a> {
     fn runtime_arg_slot(mir_args: &[MirOperand], arg_index: usize, ctx: &CodegenCtx) -> (i64, bool) {
         match mir_args.get(arg_index) {
             Some(MirOperand::Local(arg_id)) => {
-                match ctx.locals.iter().find(|l| l.id == *arg_id).map(|l| &l.ty) {
+                match ctx.locals.get(*arg_id).map(|l| &l.ty) {
                     Some(ty) => {
                         let size = rask_layout::size_of(ty, ctx.target());
                         (size as i64, ty.passed_by_address())
@@ -8744,7 +8742,7 @@ impl<'a> FunctionBuilder<'a> {
                 // pointer named storage the pool had already put on its free
                 // list by the time anyone read it.
                 let wrapper = dst
-                    .and_then(|id| ctx.locals.iter().find(|l| l.id == *id))
+                    .and_then(|id| ctx.locals.get(*id))
                     .map(|l| l.ty.clone())
                     .filter(|t| matches!(t, MirType::Option(_)))
                     .unwrap_or_else(|| MirType::Option(Box::new(MirType::I64)));
@@ -9237,8 +9235,7 @@ impl<'a> FunctionBuilder<'a> {
                         // `convert_value` widens by sign-extending. An unsigned
                         // value has to zero-extend or its top bit reads as a
                         // sign — `u8` 200 arrived as -56 (#326).
-                        let is_unsigned = ctx.locals.iter()
-                            .find(|l| l.id == *local_id)
+                        let is_unsigned = ctx.locals.get(*local_id)
                             .map_or(false, |l| matches!(l.ty,
                                 MirType::U8 | MirType::U16 | MirType::U32 | MirType::U64));
                         if is_unsigned && exp_ty.bits() > actual_ty.bits() {

@@ -1016,7 +1016,7 @@ impl Interpreter {
 
     /// `val` as a value of `ty`, adding each newtype layer it lacks: an `i64`
     /// answered for `Outer` over `Inner` over `i64` becomes `Outer(Inner(n))`.
-    fn wrap_as_newtype(&self, ty: &rask_types::Type, val: Value) -> Value {
+    pub(crate) fn wrap_as_newtype(&self, ty: &rask_types::Type, val: Value) -> Value {
         let rask_types::Type::Named(id) = ty else { return val };
         let Some(rask_types::TypeDef::NominalAlias { underlying, .. }) = self.types.get(*id) else { return val };
         let name = self.types.type_name(*id);

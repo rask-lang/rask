@@ -2363,13 +2363,15 @@ pub enum TypeError {
         span: Span,
     },
 
-    /// mem.atomics/GA3: an arithmetic atomic operation on a payload that has no
-    /// arithmetic. The payload fits the word — a two-`i32` struct is eight
-    /// bytes — so `AtomicPayload` isn't the answer; what it lacks is `+`.
-    #[error("`{method}` needs a payload it can add, and {ty} isn't one")]
-    AtomicOpNeedsNumber {
+    /// mem.atomics/GA3: a fetch the payload has no operation for. The
+    /// payload fits the word (a two-`i32` struct is eight bytes), so
+    /// `AtomicPayload` isn't the answer; what it lacks is `+`, or bits that
+    /// every pattern of is a value. `bitwise` is the and/or/xor/nand family.
+    #[error("`{method}` doesn't apply to an atomic {ty}")]
+    AtomicFetchOnPayload {
         ty: Type,
         method: String,
+        bitwise: bool,
         span: Span,
     },
 
@@ -2703,7 +2705,7 @@ impl TypeError {
             }
 
             AtomicPayload { ty, .. } => *ty = f(ty),
-            AtomicOpNeedsNumber { ty, .. } => *ty = f(ty),
+            AtomicFetchOnPayload { ty, .. } => *ty = f(ty),
 
             CatchOnOptional { found, .. }
             | CoalesceOnNonOptional { found, .. }

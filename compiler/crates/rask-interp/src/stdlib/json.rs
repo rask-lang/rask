@@ -814,6 +814,8 @@ fn value_to_json(
             }
             Ok(make_json_object(entries))
         }
+        // A newtype is on the wire as the value it wraps (std.encoding).
+        Value::Nominal { inner, .. } => value_to_json(inner, struct_decls, enums),
         Value::Enum { name, variant, fields, .. } if name == "Option" => {
             match variant.as_str() {
                 "Some" if !fields.is_empty() => value_to_json(&fields[0], struct_decls, enums),
@@ -1202,6 +1204,14 @@ fn json_to_typed(
                 Err(JsonErr { kind: JsonErrKind::Type, message: format!("`{}`'s decode failed", name) })
             }
         };
+    }
+
+    // A newtype reads as the value it wraps, then wraps it.
+    if let Type::Named(id) = ty {
+        if let Some(rask_types::TypeDef::NominalAlias { underlying, .. }) = cx.interp.types.get(*id) {
+            let inner = json_to_typed(json, &underlying.clone(), path, cx)?;
+            return Ok(cx.interp.wrap_as_newtype(ty, inner));
+        }
     }
 
     let raw = unwrap_json_value(json);

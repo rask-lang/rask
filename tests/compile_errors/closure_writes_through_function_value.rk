@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that writes a variable only by handing it `mutate` to a function
+// value still writes it, so it holds the variable until its last call (E0878).
+//
+// The body behind a function value can't be seen, so its writes went
+// uncounted: `a` below looked read-only, and the `println` between its calls
+// was accepted (#2788).
+
+func via(mutate p: i64, f: |mutate i64| -> void) {
+    f(mutate p)
+}
+
+struct Op {
+    f: |mutate i64| -> void
+}
+
+func via_field(mutate p: i64, op: Op) {
+    let f = op.f
+    f(mutate p)
+}
+
+func through_a_parameter() {
+    mut n = 1
+    let g = |mutate q: i64| { q += 1 }
+    let a = || { via(mutate n, g) }
+    a()
+    // ERROR: `n` is reached while `a` still holds it [E0878]
+    println("{n}")
+    a()
+}
+
+func through_a_field() {
+    mut n = 1
+    let op = Op(f: |mutate q: i64| { q += 1 })
+    let a = || { via_field(mutate n, op) }
+    a()
+    // ERROR: `n` is reached while `a` still holds it [E0878]
+    println("{n}")
+    a()
+}
+
+// FIX: read it after the last call
+func read_it_afterwards() {
+    mut n = 1
+    let g = |mutate q: i64| { q += 1 }
+    let a = || { via(mutate n, g) }
+    a()
+    a()
+    println("{n}")
+}
+
+func main() {
+    through_a_parameter()
+    through_a_field()
+    read_it_afterwards()
+}

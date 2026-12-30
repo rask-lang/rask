@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A container entry that is a `Link<T>?` naming a deleted node is removed,
+// as a plain `Link<T>` entry is (mem.racks/RK15, #3041).
+import memory.{Rack, Link}
+
+struct Kid {
+    y: i64
+}
+
+func main() {}
+
+test "map value" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut m: Map<i64, Link<Kid>?> = Map.new()
+    let oa: Link<Kid>? = a
+    let ob: Link<Kid>? = b
+    m.insert(1, oa)
+    m.insert(2, ob)
+    m.insert(3, none)
+    r.delete(a)
+    assert m.len() == 2
+    assert !m.contains(1)
+}
+
+test "vec element" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut v: Vec<Link<Kid>?> = Vec.new()
+    let oa: Link<Kid>? = a
+    let ob: Link<Kid>? = b
+    v.push(oa)
+    v.push(none)
+    v.push(ob)
+    r.delete(a)
+    assert v.len() == 2
+}
+
+test "map key" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut m: Map<Link<Kid>?, i64> = Map.new()
+    let oa: Link<Kid>? = a
+    let ob: Link<Kid>? = b
+    m.insert(oa, 1)
+    m.insert(ob, 2)
+    m.insert(none, 3)
+    r.delete(a)
+    assert m.len() == 2
+}
+
+test "an entry overwritten with none is forgotten" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    mut m: Map<i64, Link<Kid>?> = Map.new()
+    let oa: Link<Kid>? = a
+    m.insert(1, oa)
+    m.insert(1, none)
+    m.insert(2, oa)
+    m.remove(2)
+    r.delete(a)
+    assert m.len() == 1
+    assert m.contains(1)
+}
