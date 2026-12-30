@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `[T; N]?` and `[T]?` are optional arrays, written the way `(A, B)?` is an
+// optional tuple. The parser returned from the array type before looking for
+// the `?` and reported "Expected '=', found '?'" (#3139).
+
+func first_pair(present: bool) -> [i64; 2]? {
+    if present {
+        return [1, 2]
+    }
+    return none
+}
+
+test "an optional fixed array holds an array or none" {
+    let o: [i64; 2]? = [3, 4]
+    assert o![1] == 4
+    assert first_pair(true)![0] == 1
+    assert first_pair(false) == none
+}
+
+func main() {
+    let o: [i64; 2]? = [1, 2]
+    println("{o![0] + o![1]}")
+}
