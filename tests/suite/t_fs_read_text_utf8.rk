@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// fs.read_text and fs.read_lines validate UTF-8 and return IoError on invalid
+// byte sequences rather than handing back a non-UTF-8 string (#2799).
+
+import fs
+
+test "fs.read_text rejects invalid UTF-8" {
+    let p = "/tmp/rask_t_fs_read_text_invalid_utf8.bin"
+    try fs.write_bytes(p, [97, 98, 255, 254, 99, 100])
+    let r = fs.read_text(p)
+    assert r is IoError
+    try fs.remove_file(p)
+}
+
+test "fs.read_lines rejects invalid UTF-8" {
+    let p = "/tmp/rask_t_fs_read_lines_invalid_utf8.bin"
+    try fs.write_bytes(p, [97, 10, 255, 254, 10, 98])
+    let r = fs.read_lines(p)
+    assert r is IoError
+    try fs.remove_file(p)
+}
+
+test "fs.read_text accepts valid UTF-8" {
+    let p = "/tmp/rask_t_fs_read_text_valid_utf8.txt"
+    try fs.write_text(p, "hello café\n")
+    let s = try fs.read_text(p)
+    assert s == "hello café\n"
+    try fs.remove_file(p)
+}
