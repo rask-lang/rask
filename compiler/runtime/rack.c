@@ -664,9 +664,9 @@ static int holder_names(int32_t kind, void *holder, void *target) {
         return c.found;
     }
     RaskMap *m = (RaskMap *)holder;
-    if (rask_map_keys_are_links(m)) {
+    if (rask_map_keys_hold_links(m)) {
         FindCtx k = { target, 0, 0, NULL };
-        rask_map_each_key(m, find_value_cb, &k);
+        rask_map_each_key_link(m, find_slot_cb, &k);
         if (k.found) return 1;
     }
     if (!rask_map_values_are_links(m)) return 0;
@@ -733,10 +733,9 @@ void rask_link_entry_gone(RaskMap *m, const void *key, const void *value) {
         entry_gone(RACK_EDGE_MAP, m, rask_map_val_strs(m),
                    rask_map_holds_struct_links(m) != 0, value);
     }
-    if (rask_map_keys_are_links(m)) {
-        void *target;
-        memcpy(&target, key, sizeof(target));
-        holder_uncount(RACK_EDGE_MAP, m, target);
+    if (rask_map_keys_hold_links(m)) {
+        UncountCtx c = { RACK_EDGE_MAP, m };
+        rask_map_key_links(m, (char *)key, uncount_slot_cb, &c);
     }
 }
 
@@ -965,15 +964,13 @@ void rask_link_register_vec(RaskVec *v) {
     }
 }
 
-static void register_key_cb(char *key, void *ctx) {
-    void *link;
-    memcpy(&link, key, sizeof(link));
-    if (!rask_link_is_none(link)) edge_register(RACK_EDGE_MAP, (RaskMap *)ctx, link);
+static void register_key_cb(void **slot, void *ctx) {
+    if (!rask_link_is_none(*slot)) edge_register(RACK_EDGE_MAP, (RaskMap *)ctx, *slot);
 }
 
 void rask_link_register_map(RaskMap *m) {
     if (!m) return;
-    if (rask_map_keys_are_links(m)) rask_map_each_key(m, register_key_cb, m);
+    rask_map_each_key_link(m, register_key_cb, m);
     if (rask_map_holds_struct_links(m)) {
         rask_map_each_value(m, register_entry_cb, m);
         return;
@@ -1322,17 +1319,27 @@ static int entry_requires_picked(char *entry, void *ctx) {
     return p->found;
 }
 
-// A map entry picked by its key, when keys are links, or by its value, when
-// values hold links: either way the entry names the node and goes.
+// A map entry picked by a link in its key or by its value, when values hold
+// links: either way the entry names the node and goes. A key's link goes with
+// the entry even when it could be none, since nulling it would change the key.
 typedef struct {
     EntryPick pick;
-    int keys;
+    RaskMap *keys;
     int (*value)(char *value, void *ctx);
 } MapPick;
 
+static void key_slot_picked_cb(void **slot, void *ctx) {
+    EntryPick *p = (EntryPick *)ctx;
+    if (!rask_link_is_none(*slot) && p->names(*slot, p->ctx)) p->found = 1;
+}
+
 static int map_entry_picked(char *key, char *value, void *ctx) {
     MapPick *mp = (MapPick *)ctx;
-    if (mp->keys && entry_is_picked_link(key, &mp->pick)) return 1;
+    if (mp->keys) {
+        mp->pick.found = 0;
+        rask_map_key_links(mp->keys, key, key_slot_picked_cb, &mp->pick);
+        if (mp->pick.found) return 1;
+    }
     return mp->value && mp->value(value, &mp->pick);
 }
 
@@ -1340,7 +1347,7 @@ static MapPick map_pick(RaskMap *m, int (*names)(void *link, void *ctx), void *c
     int structs = rask_map_holds_struct_links(m) != 0;
     MapPick mp = {
         .pick = { names, ctx, structs ? rask_map_val_strs(m) : NULL, 0 },
-        .keys = rask_map_keys_are_links(m) != 0,
+        .keys = rask_map_keys_hold_links(m) ? m : NULL,
         .value = structs ? entry_requires_picked
                : rask_elem_strs_are_links(rask_map_val_strs(m)) ? entry_is_picked_link
                : NULL,
@@ -1738,15 +1745,11 @@ static void snapshot_remap_value_cb(char *value, void *ctx) {
     rask_elem_links(value, c->strs, snapshot_remap_slot_cb, c->snap);
 }
 
-static void snapshot_remap_key_cb(char *key, void *ctx) {
-    snapshot_remap_slot_cb((void **)key, ctx);
-}
-
 // A link key re-pointed at the copy can sit in another slot (the copy
 // compacts holes), so its entry is placed again.
 static void rask_map_remap_links(RaskMap *m, const RaskRack *r, void **origin, int64_t n_slots) {
     SnapshotCtx ctx = { r, origin, n_slots };
-    if (rask_map_keys_are_links(m)) rask_map_rekey(m, snapshot_remap_key_cb, &ctx);
+    rask_map_rekey_links(m, snapshot_remap_slot_cb, &ctx);
     if (rask_map_holds_struct_links(m)) {
         SnapshotValuesCtx vc = { rask_map_val_strs(m), &ctx };
         rask_map_each_value(m, snapshot_remap_value_cb, &vc);
@@ -1814,7 +1817,7 @@ static void snapshot_remap_vec(RaskVec *v, SnapshotCtx *sc) {
 }
 
 static void snapshot_remap_map(RaskMap *m, SnapshotCtx *sc) {
-    if (rask_map_values_are_links(m) || rask_map_keys_are_links(m)) {
+    if (rask_map_values_are_links(m) || rask_map_keys_hold_links(m)) {
         rask_map_remap_links(m, sc->rack, sc->origin, sc->n_slots);
         rask_link_register_map(m);
     }

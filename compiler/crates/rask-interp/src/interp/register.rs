@@ -4,6 +4,7 @@
 use rask_ast::decl::{BenchmarkDecl, ConstDecl, DeclKind, Decl, EnumDecl, FnDecl, TestDecl, Variant};
 use rask_ast::stmt::Stmt;
 use rask_ast::stmt::StmtKind;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::value::{BuiltinKind, ModuleKind, Value};
@@ -86,9 +87,12 @@ impl Interpreter {
     /// The stdlib's own enums, so `Method.Post` and `match e { NotFound(_) => … }`
     /// work on them the same way they do on a program's enums.
     ///
-    /// Registered before the program's declarations, so a program enum of the
-    /// same name shadows the stdlib's rather than the other way round — the same
-    /// order the resolver and checker use.
+    /// None of a name in `program_types`: the program's own type of that name
+    /// is the only one it can mean. One sharing the name of a stdlib type the
+    /// program reaches was renamed apart (`name_types_apart`); one that reaches
+    /// no such type keeps the bare name, and filing the stdlib's methods under
+    /// it gave `type Method = string implements Displayable` the `to_string`
+    /// of http's `enum Method`, whose match on its variants failed (#2959).
     ///
     /// Variants, plus any method the stub actually implements. An empty body
     /// means the interpreter has a native implementation and registering the
@@ -96,8 +100,11 @@ impl Interpreter {
     /// and dropping those left them uncallable: `IoError.message()` is written
     /// out in io.rk and native runs it, while the interpreter answered "method
     /// not found on `IoError`".
-    pub(crate) fn register_stdlib_enums(&mut self) {
+    pub(crate) fn register_stdlib_enums(&mut self, program_types: &HashSet<String>) {
         for (name, decl) in rask_stdlib::modules::enum_decls() {
+            if program_types.contains(name.as_str()) {
+                continue;
+            }
             let entry = self.enums.entry(name.clone()).or_insert_with(|| {
                 let mut implemented = decl.clone();
                 implemented.methods.retain(|m| !m.body_lives_elsewhere());
@@ -139,6 +146,9 @@ impl Interpreter {
         // Same rule for `extend` blocks — the body is where most of the
         // stdlib's real Rask code lives (`IoError.message`, `Method.to_string`).
         for (type_name, methods) in rask_stdlib::modules::impl_methods() {
+            if program_types.contains(type_name.as_str()) {
+                continue;
+            }
             let type_methods = self.methods.entry(type_name.clone()).or_default();
             for m in methods {
                 type_methods.entry(m.name.clone()).or_insert_with(|| Arc::new(m.clone()));
@@ -154,7 +164,13 @@ impl Interpreter {
         let mut test_fns: Vec<FnDecl> = Vec::new();
         let mut top_level_consts: Vec<ConstDecl> = Vec::new();
 
-        self.register_stdlib_enums();
+        let program_types = decls
+            .iter()
+            .filter(|d| !rask_stdlib::is_stdlib_span(d.span))
+            .filter(|d| matches!(d.kind, DeclKind::Struct(_) | DeclKind::Enum(_) | DeclKind::TypeAlias(_) | DeclKind::Union(_)))
+            .filter_map(|d| d.name().map(str::to_string))
+            .collect();
+        self.register_stdlib_enums(&program_types);
 
         // `reflect.fields<T>()` finds a declaration here and asks the checker's
         // table for its layout, the one both backends read (#1104), with the
