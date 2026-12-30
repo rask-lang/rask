@@ -497,21 +497,6 @@ impl<'a> Monomorphizer<'a> {
             }
         }
 
-        // TR1–TR3: object-compatible methods per interface — a method drops out if
-        // it declares its own type params (TR3) or returns Self (TR2), matching
-        // the vtable layout in codegen.
-        let mut interface_methods: HashMap<String, Vec<String>> = HashMap::new();
-        for decl in decls {
-            if let DeclKind::Interface(t) = &decl.kind {
-                let compatible = t.methods.iter()
-                    .filter(|m| m.type_params.is_empty()
-                        && !m.ret_ty.as_ref().is_some_and(|t| t.is_name("Self")))
-                    .map(|m| m.name.clone())
-                    .collect();
-                interface_methods.insert(t.name.clone(), compatible);
-            }
-        }
-
         let mut mono = Self {
             fn_table,
             method_table,
@@ -547,7 +532,7 @@ impl<'a> Monomorphizer<'a> {
             instance_args: Vec::new(),
             instance_projections: HashMap::new(),
             in_instance: false,
-            interface_methods,
+            interface_methods: HashMap::new(),
             interface_coercions: HashMap::new(),
             decls,
             symbols: crate::Symbols { by_decl: HashMap::new(), owners: method_owners, instantiable: HashSet::new(), instances: HashMap::new() },
@@ -569,8 +554,8 @@ impl<'a> Monomorphizer<'a> {
         let mut mono = Self::new(decls, &typed.call_type_args, &typed.conformance_interfaces, &typed.link_symbols);
         mono.typed = Some(typed);
         // One method list per interface declaration, keyed the way MIR and the
-        // vtables name it. Read off the declarations by name, a program's
-        // `interface Writer` and the stdlib's shared one entry (#1426).
+        // vtables name it, so a program's `interface Writer` and the stdlib's
+        // get one each (#1426).
         mono.interface_methods = rask_check::interface_vtable_methods(&typed.types);
         mono.bind_methods_by_type(typed);
         // Again: methods are filed by type now.
@@ -1487,12 +1472,6 @@ impl<'a> Monomorphizer<'a> {
                     self.queue_decode_defaults(field_ty, seen);
                 }
             }
-            // A field's or a wire type's own spelling of a declared type.
-            Type::UnresolvedNamed(name) => {
-                if let Some(id) = typed.types.get_type_id(name) {
-                    self.queue_decode_defaults(&Type::Named(id), seen);
-                }
-            }
             Type::Generic { base, args } => {
                 if !seen.insert(ty.clone()) {
                     return;
@@ -1613,11 +1592,6 @@ impl<'a> Monomorphizer<'a> {
                         }
                     }
                     _ => {}
-                }
-            }
-            Type::UnresolvedNamed(name) => {
-                if let Some(id) = typed.types.get_type_id(name) {
-                    self.queue_custom_encodes(&Type::Named(id), seen);
                 }
             }
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
@@ -1818,12 +1792,6 @@ impl<'a> Monomorphizer<'a> {
                 };
                 for t in held {
                     self.note_debug_parts(&t, seen);
-                }
-            }
-            // A field's own spelling of a declared type.
-            Type::UnresolvedNamed(name) => {
-                if let Some(id) = typed.types.get_type_id(name) {
-                    self.note_debug_parts(&Type::Named(id), seen);
                 }
             }
             Type::UnresolvedGeneric { args, .. } => {

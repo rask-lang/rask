@@ -1748,15 +1748,9 @@ impl TypeTable {
         }
     }
 
-    /// The interface an `interface_symbol` names.
-    pub fn interface_of_symbol(&self, symbol: &str) -> Option<TypeId> {
-        self.interfaces().find(|(id, name)| self.interface_symbol(name, Some(*id)) == symbol).map(|(id, _)| id)
-    }
-
-    /// Is the interface this symbol names declared `@local` (type.interfaces/TR17)?
-    pub fn interface_is_local(&self, symbol: &str) -> bool {
-        self.interface_of_symbol(symbol)
-            .is_some_and(|id| matches!(self.get(id), Some(TypeDef::Interface { local: true, .. })))
+    /// Is this interface declared `@local` (type.interfaces/TR17)?
+    pub fn interface_is_local(&self, id: TypeId) -> bool {
+        matches!(self.get(id), Some(TypeDef::Interface { local: true, .. }))
     }
 
     /// Every declared interface with its id.

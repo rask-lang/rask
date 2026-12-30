@@ -1559,7 +1559,6 @@ impl<'a> MirContext<'a> {
         let (id, args): (rask_types::TypeId, &[rask_types::GenericArg]) = match enum_ty? {
             Type::Named(id) => (*id, &[]),
             Type::Generic { base, args } => (*base, args),
-            Type::UnresolvedGeneric { name, args } => (self.type_defs.get_type_id(name.trim())?, args),
             _ => return None,
         };
         let rask_types::TypeDef::Enum { type_params, variants, .. } = self.type_defs.get(id)? else {

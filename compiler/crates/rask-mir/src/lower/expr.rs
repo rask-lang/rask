@@ -1047,14 +1047,17 @@ impl<'a> MirLowerer<'a> {
         // A plain `any I` may cross tasks, so what can't cross may not go
         // into one; a `@local` interface's `any` stays and may hold it
         // (type.interfaces/TR17).
-        let refused = concrete
-            .filter(|_| !self.ctx.type_defs.interface_is_local(interface_name))
-            .and_then(|t| self.task_bound_var(t, concrete_mir_ty));
+        let local = boxed.decl.is_some_and(|id| self.ctx.type_defs.interface_is_local(id));
+        let refused = concrete.filter(|_| !local).and_then(|t| self.task_bound_var(t, concrete_mir_ty));
         if let Some(var) = refused {
-            let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
-            self.builder.note_refused_box(interface, crate::BoxRefused::TaskBound(var));
+            self.builder.note_refused_box(self.written_interface(boxed), crate::BoxRefused::TaskBound(var));
         }
         Ok((vtable_name, concrete_type))
+    }
+
+    /// The interface of a box as the source wrote it, for a message.
+    fn written_interface(&self, boxed: &rask_check::BoxedAs) -> String {
+        boxed.decl.map_or_else(|| boxed.interface.clone(), |id| self.ctx.type_defs.written_type_name(id))
     }
 
     /// Emit a InterfaceBox instruction: heap-allocate `value` and produce an interface object.
@@ -1074,10 +1077,9 @@ impl<'a> MirLowerer<'a> {
         // so a value that has to be consumed can't go in (type.interfaces/TR19).
         // A lent box releases nothing, and the box of a `@resource` interface
         // is consumed itself, by a `take self` method (TR20).
-        let consumed_box = self.ctx.type_defs.interface_of_symbol(interface_name)
-            .is_some_and(|id| self.ctx.type_defs.interface_is_resource(id));
+        let consumed_box = boxed.decl.is_some_and(|id| self.ctx.type_defs.interface_is_resource(id));
         if let Some(t) = concrete.filter(|t| owns_value && !consumed_box && self.ctx.type_defs.is_linear_value(t)) {
-            let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
+            let interface = self.written_interface(boxed);
             let ty = self.ctx.type_defs.display_type_names(t).to_string();
             let consumer = self.ctx.interface_take_self.get(interface_name).and_then(|m| m.iter().min().cloned());
             self.builder.note_refused_box(interface, crate::BoxRefused::Linear { ty, consumer });
