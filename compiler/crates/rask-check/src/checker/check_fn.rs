@@ -229,6 +229,8 @@ impl TypeChecker {
             Type::Result { err, .. } => matches!(self.ctx.apply(err), Type::Var(_)),
             _ => false,
         };
+        let old_held_returns =
+            std::mem::replace(&mut self.held_returns, matches!(resolved_for_accum, Type::Var(_)).then(Vec::new));
 
         // UF1: unsafe func body is implicitly unsafe
         let was_unsafe = self.in_unsafe;
@@ -381,6 +383,27 @@ impl TypeChecker {
                 // types that are already pinned, instead of a bare var.
                 self.solve_constraints();
             }
+        }
+
+        // GC7: with the whole return open, the returns were held back. An
+        // error-typed one (`return Bad(n: n)`, not `none`, which makes a
+        // `T?` below) makes the function `T or E`: the success side from the
+        // other returns, the error side collected like a `try`'s. Then each
+        // return is coerced as it would have been, in order (#2912).
+        if let Some(held) = self.held_returns.take() {
+            let ret = self.current_return_type.clone().expect("set above");
+            let returns_an_error = held.iter().any(|(ty, _, _)| {
+                let ty = self.resolve_named(&self.ctx.apply(ty));
+                ty != Type::None && self.is_error_typed(&ty)
+            });
+            if returns_an_error && matches!(self.ctx.apply(&ret), Type::Var(_)) {
+                let shape = Type::Result { ok: Box::new(self.ctx.fresh_var()), err: Box::new(self.ctx.fresh_var()) };
+                let _ = self.unify(&shape, &ret, f.span);
+            }
+            for (ty, node, span) in held {
+                self.coerce_into(rask_ast::coercion::CoercionSite::Return, ty, ret.clone(), node, span);
+            }
+            self.solve_constraints();
         }
 
         // ER20: Finalize error union from accumulated error types
@@ -572,6 +595,7 @@ impl TypeChecker {
         self.accumulate_errors = old_accumulate;
         self.inferred_errors = old_inferred_errors;
         self.whole_error_returns = old_whole_error_returns;
+        self.held_returns = old_held_returns;
 
         // @no_alloc enforcement: scan body for heap allocations
         if f.attrs.iter().any(|a| a.is("no_alloc")) {

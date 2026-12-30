@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A private function with no `->` that returns an error value in one place
+// and a plain value in another is `T or E` (GC7). The first `return` used to
+// settle the whole return type: `return n * 2` made it `i64` and a later
+// `return Bad(n: n)` was a mismatch, or the other way round (#2912). The
+// returns are now held until the body is checked, so their order doesn't
+// matter.
+
+struct Bad { n: i64 }
+extend Bad { func message(self) -> string { return "bad {self.n}" } }
+struct Worse { s: string }
+extend Worse { func message(self) -> string { return "worse {self.s}" } }
+
+func value_first(n: i64) {
+    if n >= 0 { return n * 2 }
+    return Bad(n: n)
+}
+
+func error_first(n: i64) {
+    if n < 0 { return Bad(n: n) }
+    return n * 2
+}
+
+func via_local(n: i64) {
+    let e = Bad(n: n)
+    if n < 0 { return e }
+    return n + 1
+}
+
+func two(n: i64) {
+    if n < 0 { return Bad(n: n) }
+    if n == 0 { return Worse(s: "zero") }
+    return "ok {n}"
+}
+
+func countdown(n: i64) {
+    if n < 0 { return Bad(n: n) }
+    if n == 0 { return 0 }
+    return try countdown(n - 1)
+}
+
+func fact(n: i64) {
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+
+func maybe(n: i64) {
+    if n < 0 { return none }
+    return n
+}
+
+test "a value returned before the error" {
+    assert (value_first(3) catch e => -1) == 6
+    assert (value_first(-3) catch e => -1) == -1
+}
+
+test "the error returned first" {
+    assert (error_first(3) catch e => -1) == 6
+    assert (error_first(-3) catch e => e.n) == -3
+}
+
+test "an error bound to a local and returned" {
+    assert (via_local(3) catch e => -1) == 4
+    assert (via_local(-3) catch e => -1) == -1
+}
+
+test "two error types make a union" {
+    assert (two(3) catch e => e.message()) == "ok 3"
+    assert (two(0) catch e => e.message()) == "worse zero"
+    assert (two(-1) catch e => e.message()) == "bad -1"
+}
+
+test "beside a try of its own" {
+    assert (countdown(3) catch e => -1) == 0
+    assert (countdown(-2) catch e => -1) == -1
+}
+
+test "no error returned stays a plain value" {
+    assert fact(5) + 1 == 121
+}
+
+test "none and a value stay an optional" {
+    assert (maybe(4) ?? -1) == 4
+    assert (maybe(-4) ?? -1) == -1
+}
