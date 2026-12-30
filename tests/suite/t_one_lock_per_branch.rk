@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Only one branch of an `if` or a `match` runs, so a lock in each branch is
+// one lock, not two. The two-locks check counts the branch that takes the
+// most, beside the condition (#2940).
+
+import sync.Shared
+
+struct Big {
+    a: i64
+}
+
+test "one lock in each match arm" {
+    let l = Shared.new(Big(a: 1))
+    let m = Shared.new(Big(a: 2))
+    let x = 1
+    let got = match x {
+        1 => l.read().a,
+        _ => m.read().a,
+    }
+    assert got == 1
+}
+
+test "a lock per statement" {
+    let l = Shared.new(Big(a: 1))
+    let m = Shared.new(Big(a: 2))
+    let a = l.read().a
+    let b = m.read().a
+    l.write().a = a + b
+    assert l.read().a == 3
+}

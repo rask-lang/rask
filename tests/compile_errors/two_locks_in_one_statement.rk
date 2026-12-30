@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: two locks in a `let`, an assignment, a `return` or an `assert`
+//
+// Each inline access holds its lock until its statement ends, so two in one
+// statement hold two locks at once, wherever the statement puts them. The
+// check only ran on bare expression statements, and its walk knew nine node
+// kinds: everything below passed, and two tasks doing it in opposite orders
+// would deadlock (#2940).
+
+import sync.Shared
+
+struct Big {
+    a: i64
+}
+
+// ERROR: this expression takes 2 locks at once [E0884]
+func sum(l: Shared<Big>, m: Shared<Big>) -> i64 {
+    return l.read().a + m.read().a
+}
+
+func main() {
+    let l = Shared.new(Big(a: 1))
+    let m = Shared.new(Big(a: 2))
+    // ERROR: this expression takes 2 locks at once [E0884]
+    let x = l.read().a + m.read().a
+    // ERROR: this expression takes 2 locks at once [E0884]
+    l.write().a = m.read().a + 1
+    // ERROR: this expression takes 2 locks at once [E0884]
+    assert l.read().a + m.read().a == 4
+    println("{x} {sum(l, m)}")
+}
