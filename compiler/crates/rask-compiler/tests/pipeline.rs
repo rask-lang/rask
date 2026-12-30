@@ -28,7 +28,7 @@ fn tmp_rk(src: &str) -> PathBuf {
 }
 
 fn default_config() -> CompilerConfig {
-    CompilerConfig::new(CfgConfig::from_host("debug", vec![]))
+    CompilerConfig::new(CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]))
 }
 
 fn error_count(diagnostics: &[rask_diagnostics::Diagnostic]) -> usize {

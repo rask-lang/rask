@@ -391,7 +391,7 @@ fn check_at(rev: &str, root: &Path, rel: &Path) -> Result<Option<Snapshot>, Stri
     let outcome = if !old.exists() {
         Ok(None)
     } else {
-        let config = crate::compiler_config(rask_compiler::CfgConfig::from_host("debug", vec![]));
+        let config = crate::compiler_config(rask_compiler::CfgConfig::from_host(&rask_ast::Profile::debug(), vec![]));
         let checked = rask_compiler::check_file(&old.to_string_lossy(), &config);
         match checked.result {
             Some(r) if !checked.has_errors() => {

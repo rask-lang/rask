@@ -647,12 +647,13 @@ pub fn check_build_script(path: &Path, source: &str, config: &CompilerConfig) ->
 pub const BUILD_SCRIPT_ENTRY: &str = "rask_build_main";
 
 /// What the driver's arguments are, in order: the package (name, version,
-/// directory), the profile (name), the enabled features (comma-joined), the
+/// directory), the resolved profile (name, release, opt level, debug info,
+/// checks, strip; the booleans as `true`/`false`), the enabled features (comma-joined), the
 /// target and then the host (arch, os, env, triple each), and the three
 /// directories (generated source, output, step cache).
 const BUILD_SCRIPT_DRIVER: &str = "\
-func rask_build_main(package_name: string, package_version: string, package_dir: string, profile: string, features: string, target_arch: string, target_os: string, target_env: string, target_triple: string, host_arch: string, host_os: string, host_env: string, host_triple: string, gen_dir: string, out_dir: string, step_dir: string) -> string {
-    let info = ProfileInfo(name: profile, release: profile == \"release\")
+func rask_build_main(package_name: string, package_version: string, package_dir: string, profile: string, profile_release: string, opt_level: string, debug_info: string, checks: string, strip: string, features: string, target_arch: string, target_os: string, target_env: string, target_triple: string, host_arch: string, host_os: string, host_env: string, host_triple: string, gen_dir: string, out_dir: string, step_dir: string) -> string {
+    let info = ProfileInfo(name: profile, release: profile_release == \"true\", opt_level: opt_level, debug_info: debug_info == \"true\", checks: checks == \"true\", strip: strip == \"true\")
     let target = Target(arch: target_arch, os: target_os, env: target_env, triple: target_triple)
     let host = Target(arch: host_arch, os: host_os, env: host_env, triple: host_triple)
     return BuildContext.run_script(build, package_name, package_version, package_dir, info, target, host, features, gen_dir, out_dir, step_dir)

@@ -6,7 +6,7 @@
 // TOML. Its history is one Add per top-level table, so the shape and the log
 // share their subtrees rather than spelling them twice.
 
-import schema.{Schema, Ty, Field, Case, Step, Release, Change, Value, required, optional, defaulted, list_of, map_of, root}
+import schema.{Schema, Ty, Field, Case, Step, Release, Change, Value, ValuePair, required, optional, defaulted, list_of, map_of, root}
 
 public func package_schema() -> Schema {
     return Schema(
@@ -28,16 +28,25 @@ public func package_history() -> Vec<Release> {
     h.push(Release(version: 2, changes: Vec<Change>.from([
         Change.Add(at: root(), field: claims_field())
     ])))
+    // 3: profiles keep only the keys the compiler acts on (struct.build/PR1).
+    h.push(Release(version: 3, changes: profile_release_3()))
     return h
 }
 
 func top_fields() -> Vec<Field> {
-    mut fields = release_1_fields()
+    mut fields = fields_before_profiles()
+    fields.push(optional("profiles", map_of(profile_ty())))
     fields.push(claims_field())
     return fields
 }
 
 func release_1_fields() -> Vec<Field> {
+    mut fields = fields_before_profiles()
+    fields.push(optional("profiles", map_of(profile_ty_1())))
+    return fields
+}
+
+func fields_before_profiles() -> Vec<Field> {
     return Vec<Field>.from([
         required("package", package_ty())
         optional("dependencies", map_of(dep_ty()))
@@ -45,7 +54,6 @@ func release_1_fields() -> Vec<Field> {
         optional("build-dependencies", map_of(dep_ty()))
         optional("features", map_of(feature_ty()))
         optional("exclusive-features", map_of(exclusive_ty()))
-        optional("profiles", map_of(profile_ty()))
     ])
 }
 
@@ -141,7 +149,23 @@ func exclusive_ty() -> Ty {
 func profile_ty() -> Ty {
     return Ty.Record(Vec<Field>.from([
         optional("inherits", Ty.Str)
-        optional("opt-level", Ty.OneOf(Vec<string>.from(["0", "1", "2", "3", "s", "z"])))
+        optional("opt-level", opt_level_ty())
+        optional("debug-info", Ty.Bool)
+        optional("strip", Ty.Bool)
+        optional("checks", Ty.Bool)
+    ]))
+}
+
+func opt_level_ty() -> Ty {
+    return Ty.OneOf(Vec<string>.from(["none", "speed", "size"]))
+}
+
+// Release 1's profile, kept for the history: the numbered opt levels and
+// four keys nothing acted on.
+func profile_ty_1() -> Ty {
+    return Ty.Record(Vec<Field>.from([
+        optional("inherits", Ty.Str)
+        optional("opt-level", opt_level_ty_1())
         optional("debug-info", Ty.Bool)
         optional("overflow-checks", Ty.Bool)
         optional("lto", Ty.OneOf(Vec<string>.from(["off", "thin", "fat"])))
@@ -149,6 +173,41 @@ func profile_ty() -> Ty {
         optional("strip", Ty.Bool)
         optional("panic", Ty.OneOf(Vec<string>.from(["unwind", "abort"])))
     ]))
+}
+
+func opt_level_ty_1() -> Ty {
+    return Ty.OneOf(Vec<string>.from(["0", "1", "2", "3", "s", "z"]))
+}
+
+// overflow-checks contradicts type.overflow/OV4, panic waits on the
+// bare-metal mode, and lto and codegen-units have nothing to act on.
+// Upgrading drops them. `checks` keeps a release build's debug checks. The opt levels collapse to what Cranelift has; the first pair for a
+// new value is the one a downgrade writes.
+func profile_release_3() -> Vec<Change> {
+    let at = Vec<Step>.from([Step.Key("profiles"), Step.Each])
+    mut changes = Vec<Change>.new()
+    for name in ["overflow-checks", "lto", "codegen-units", "panic"] {
+        let removed = find_field(profile_ty_1(), name) ?? panic("rask-package: profile has no `{name}`")
+        changes.push(Change.Remove(at: at.clone(), field: removed))
+    }
+    mut mapping = Vec<ValuePair>.new()
+    for (before, after) in [("0", "none"), ("2", "speed"), ("1", "speed"), ("3", "speed"), ("s", "size"), ("z", "size")] {
+        mapping.push(ValuePair(before: Value.Str(before), after: Value.Str(after)))
+    }
+    changes.push(Change.Retype(at: at.clone(), name: "opt-level", from: opt_level_ty_1(), to: opt_level_ty(), mapping))
+    changes.push(Change.Add(at: at.clone(), field: optional("checks", Ty.Bool)))
+    return changes
+}
+
+func find_field(ty: Ty, name: string) -> Field? {
+    if ty is Record(fields) {
+        for f in fields {
+            if f.name == name {
+                return f.clone()
+            }
+        }
+    }
+    return none
 }
 
 // Every place a dependency table appears. A change to the dep shape is one
