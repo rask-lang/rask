@@ -102,7 +102,7 @@ impl Interpreter {
     }
 
     /// A struct type's fields, with its type arguments filled in.
-    fn struct_field_types(&self, ty: &Type) -> Option<Vec<(String, Type)>> {
+    pub(super) fn struct_field_types(&self, ty: &Type) -> Option<Vec<(String, Type)>> {
         let (id, args) = match ty {
             Type::Named(id) => (*id, &[][..]),
             Type::Generic { base, args } => (*base, args.as_slice()),

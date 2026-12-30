@@ -4829,6 +4829,22 @@ impl TypeTable {
         }
     }
 
+    /// What a newtype wraps, at the arguments `ty` gives it: `Ids` is
+    /// `Vec<i64>`, `Wrap<string>` is what `Wrap<T>` wraps with `T` as
+    /// `string`. One layer only. `None` when `ty` isn't a newtype.
+    pub fn newtype_wraps(&self, ty: &Type) -> Option<Type> {
+        let (id, args) = match ty {
+            Type::Named(id) => (*id, &[][..]),
+            Type::Generic { base, args } => (*base, &args[..]),
+            _ => return None,
+        };
+        let Some(TypeDef::NominalAlias { type_params, underlying, .. }) = self.get(id) else {
+            return None;
+        };
+        let subst = Self::generic_field_subst(type_params, args);
+        Some(Self::substitute_generic_field(underlying, &subst))
+    }
+
     /// Get the name of a nominal alias, if this type ID is one.
     /// A nominal type's name as written, for a message.
     pub fn get_nominal_name(&self, id: TypeId) -> Option<String> {

@@ -1209,14 +1209,14 @@ impl TypeChecker {
             Type::Generic { base, args } => (*base, &args[..]),
             _ => return None,
         };
-        let Some(TypeDef::NominalAlias { name, type_params, underlying, methods, .. }) = self.types.get(id) else {
+        let Some(TypeDef::NominalAlias { name, methods, .. }) = self.types.get(id) else {
             return None;
         };
         if methods.iter().any(|m| m.name == "clone") {
             return None;
         }
-        let subst = super::TypeTable::generic_field_subst(type_params, args);
-        Some((name.clone(), args.iter().map(|rask_types::GenericArg::Type(t)| (**t).clone()).collect(), super::TypeTable::substitute_generic_field(underlying, &subst)))
+        let wraps = self.types.newtype_wraps(ty)?;
+        Some((name.clone(), args.iter().map(|rask_types::GenericArg::Type(t)| (**t).clone()).collect(), wraps))
     }
 
     /// Whether `ty` mentions one of a generic type's own parameters.

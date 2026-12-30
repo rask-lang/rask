@@ -2866,6 +2866,12 @@ pub struct MirLowerer<'a> {
     /// (#2897), keyed by the checker's type as well: a generic declaration's
     /// instances share one layout and render their fields differently.
     debug_renderers: Vec<(DebugKey, crate::FuncId)>,
+    /// The function rendering a newtype that holds itself, `type Tree =
+    /// Vec<Tree>`, as what it wraps; and the newtypes whose rendering is
+    /// being written inline right now. One met again inside its own
+    /// rendering calls its function instead of expanding forever.
+    debug_newtype_renderers: Vec<(DebugKey, crate::FuncId)>,
+    debug_newtypes_open: Vec<DebugKey>,
     /// Whether the task block just lowered boxes its result.
     ///
     /// Written by `lower_closure_expecting` and read by `lower_spawn`, right
@@ -5687,6 +5693,8 @@ impl<'a> MirLowerer<'a> {
             json_shapes_building: Vec::new(),
             json_encoders: Vec::new(),
             debug_renderers: Vec::new(),
+            debug_newtype_renderers: Vec::new(),
+            debug_newtypes_open: Vec::new(),
             spawn_result_boxed: false,
             task_sources: Vec::new(),
             c_callback: false,

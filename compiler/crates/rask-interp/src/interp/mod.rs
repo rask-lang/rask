@@ -456,15 +456,20 @@ impl Interpreter {
             .unwrap_or_default()
     }
 
+    /// The checked type of the value `node` evaluated to, in this
+    /// instantiation.
+    pub(crate) fn checked_type(&self, node: rask_ast::NodeId) -> Option<rask_types::Type> {
+        let ty = self.node_types.get(&node)?;
+        Some(match self.generic_frames.last().and_then(|f| f.as_deref()) {
+            Some(outer) => rask_check::substitute_type(ty, outer),
+            None => ty.clone(),
+        })
+    }
+
     /// The filed `to_string` that renders the value `object` evaluated to, in
     /// this instantiation (`TypeTable::rendered_by`).
     pub(crate) fn rendered_by(&self, object: rask_ast::NodeId) -> Option<String> {
-        let ty = self.node_types.get(&object)?;
-        let ty = match self.generic_frames.last().and_then(|f| f.as_deref()) {
-            Some(outer) => rask_check::substitute_type(ty, outer),
-            None => ty.clone(),
-        };
-        self.types.rendered_by(&ty)
+        self.types.rendered_by(&self.checked_type(object)?)
     }
 
     /// type.generics/GT7: the filed method a call through a bound reaches in

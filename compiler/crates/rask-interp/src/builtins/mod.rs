@@ -53,7 +53,7 @@ impl Interpreter {
     /// variants store their name as "Shape.Circle", so the type is also tried
     /// with the variant stripped. Stub registrations have empty bodies and
     /// don't count.
-    fn user_method(&self, receiver: &Value, method: &str) -> Option<Arc<rask_ast::decl::FnDecl>> {
+    pub(crate) fn user_method(&self, receiver: &Value, method: &str) -> Option<Arc<rask_ast::decl::FnDecl>> {
         let type_name = match receiver {
             Value::Struct(s) => s.lock().unwrap().name.clone(),
             Value::Enum { name, .. } => name.clone(),
@@ -75,7 +75,7 @@ impl Interpreter {
     /// `{x:spec}` placeholder. Display goes through the receiver's own
     /// `to_string()` so a user `Displayable` impl is honoured (std.fmt/D4).
     fn render_with_spec(&mut self, receiver: Value, args: &[Value]) -> Result<Value, RuntimeError> {
-        self.render_with_spec_by(receiver, args, "to_string")
+        self.render_with_spec_by(receiver, None, args, "to_string")
     }
 
     /// `render_with_spec` through a `to_string` filed under a name of its own
@@ -83,6 +83,7 @@ impl Interpreter {
     pub(crate) fn render_with_spec_by(
         &mut self,
         receiver: Value,
+        ty: Option<&rask_types::Type>,
         args: &[Value],
         to_string: &str,
     ) -> Result<Value, RuntimeError> {
@@ -115,7 +116,7 @@ impl Interpreter {
                 other => format!("{}", other),
             }
         };
-        let rendered = self.render_spec(&receiver, spec, display);
+        let rendered = self.render_spec(&receiver, ty, spec, display)?;
         Ok(Value::String(Arc::new(Mutex::new(rendered))))
     }
 
