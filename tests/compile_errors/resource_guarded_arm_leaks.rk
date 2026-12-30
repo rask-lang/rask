@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: guarded and nested match arms that leave a resource owed
+// Rejects: a guarded arm with no arm to catch a failed guard, a guarded arm
+// that keeps its `c`, and a nested arm that never closes its `c`
+//
+// A guarded arm binds its names after the guard passes, and a nested
+// payload-free variant settles the variable (#2711). Neither excuses an arm
+// that takes a resource and drops it.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+enum Holder {
+    One(Conn)
+    Empty
+}
+
+enum Outer {
+    Nothing
+    In(Holder)
+}
+
+enum Three {
+    One(Conn)
+    Empty
+}
+
+func no_fallback(n: i64) {
+    let h = Three.One(Conn(id: n))
+    // ERROR: when the guard fails, `_` drops `h` [E0805, E0882]
+    match h {
+        Three.One(c) if c.id > 5 => { println("{c.close()}") }
+        // ERROR: the wildcard drops the resource [E0816]
+        _ => {}
+    }
+}
+
+func keeps(n: i64) {
+    let h = Three.One(Conn(id: n))
+    // ERROR: the guarded arm never consumes its `c` [E0805]
+    match h {
+        Three.One(c) if c.id > 5 => { println("kept") }
+        Three.One(c) => { println("{c.close()}") }
+        Three.Empty => {}
+    }
+}
+
+func nested_forgets() {
+    let o = Outer.In(Holder.One(Conn(id: 1)))
+    // ERROR: the first arm never consumes its `c` [E0805]
+    match o {
+        Outer.In(Holder.One(c)) => {}
+        Outer.In(Holder.Empty) => {}
+        Outer.Nothing => {}
+    }
+}
+
+func main() {
+    no_fallback(1)
+    keeps(1)
+    nested_forgets()
+}
