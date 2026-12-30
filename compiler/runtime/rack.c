@@ -970,6 +970,7 @@ static void register_key_cb(void **slot, void *ctx) {
 
 void rask_link_register_map(RaskMap *m) {
     if (!m) return;
+    rask_map_quiet_key_vecs(m);
     rask_map_each_key_link(m, register_key_cb, m);
     if (rask_map_holds_struct_links(m)) {
         rask_map_each_value(m, register_entry_cb, m);

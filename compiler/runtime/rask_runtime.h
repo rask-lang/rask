@@ -1095,6 +1095,7 @@ int64_t   rask_map_holds_struct_links(RaskMap *m);
 // values that hold links, bare or inside a struct.
 int64_t   rask_map_keys_hold_links(const RaskMap *m);
 void      rask_map_key_links(const RaskMap *m, char *key, RaskLinkSlotFn fn, void *ctx);
+void      rask_map_quiet_key_vecs(RaskMap *m);
 void      rask_map_each_key_link(RaskMap *m, RaskLinkSlotFn fn, void *ctx);
 int64_t   rask_map_values_are_links(RaskMap *m);
 const RaskElemStrs *rask_map_val_strs(const RaskMap *m);

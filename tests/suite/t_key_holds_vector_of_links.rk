@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A map key or set value that holds a vector of links (#3066).
+//
+// Deleting a node drops every entry whose key reaches it, through any
+// container (mem.racks/RK15). The vector inside the key used to keep its own
+// records, so the delete took the node out of the vector instead: the key
+// changed in place, and `{[a, b], [a]}` became two equal `[a]` keys in
+// different buckets. Now the map keeps the records while the vector is a key,
+// and hands them back when the key leaves the map, so a vector taken out
+// still loses a deleted node rather than holding a dangling link.
+
+import memory.{Rack, Link}
+
+struct Kid { y: i64 }
+
+struct Path { hops: Vec<Link<Kid>> }
+
+extend Path {
+    func hash(self) -> u64 {
+        return self.hops.len() as u64
+    }
+    func eq(self, other: Path) -> bool {
+        return self.hops == other.hops
+    }
+}
+
+struct Seen<T: Hashable> { paths: Set<Vec<T>> }
+
+func pair(a: Link<Kid>, b: Link<Kid>) -> Vec<Link<Kid>> {
+    return [a, b].to_vec()
+}
+
+func one(a: Link<Kid>) -> Vec<Link<Kid>> {
+    return [a].to_vec()
+}
+
+test "a delete drops the set value that reaches the node" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut s: Set<Vec<Link<Kid>>> = Set.new()
+    s.insert(pair(a, b))
+    s.insert(one(a))
+    r.delete(b)
+    assert s.len() == 1
+    assert s.contains(one(a))
+    r.delete(a)
+    assert s.len() == 0
+}
+
+test "a vector nested deeper in the key counts too" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut s: Set<Vec<Vec<Link<Kid>>>> = Set.new()
+    s.insert([[a].to_vec(), [b].to_vec()].to_vec())
+    s.insert([[a].to_vec()].to_vec())
+    mut v1: Vec<Link<Kid>?> = Vec.new()
+    v1.push(a)
+    v1.push(b)
+    mut t: Set<(i64, Vec<Link<Kid>?>)> = Set.new()
+    t.insert((1, v1))
+    r.delete(b)
+    assert s.len() == 1
+    assert t.len() == 0
+}
+
+test "a generic Set<Vec<T>> with T a link" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut s: Seen<Link<Kid>> = Seen(paths: Set.new())
+    s.paths.insert(pair(a, b))
+    s.paths.insert(one(a))
+    r.delete(b)
+    assert s.paths.len() == 1
+}
+
+test "a hand-written Hashable key holding a vector of links" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut s: Set<Path> = Set.new()
+    s.insert(Path(hops: pair(a, b)))
+    s.insert(Path(hops: one(a)))
+    r.delete(b)
+    assert s.len() == 1
+    for p in s {
+        assert p.hops.len() == 1
+    }
+}
+
+test "a clone's keys are the clone's" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut s: Set<Vec<Link<Kid>>> = Set.new()
+    s.insert(pair(a, b))
+    s.insert(one(a))
+    let t = s.clone()
+    r.delete(b)
+    assert s.len() == 1
+    assert t.len() == 1
+}
+
+test "remove frees the key, and the delete after finds nothing" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut m: Map<Vec<Link<Kid>>, i64> = Map.new()
+    m.insert(pair(a, b), 7)
+    assert m.remove(pair(a, b)) ?? 0 == 7
+    r.delete(b)
+    assert m.len() == 0
+}
+
+test "a key drained out loses a node deleted afterwards" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut m: Map<Vec<Link<Kid>>, i64> = Map.new()
+    m.insert(pair(a, b), 7)
+    let out = m.take_all()
+    r.delete(b)
+    assert out.len() == 1
+    assert out[0].0.len() == 1
+    assert out[0].0[0].y == 1
+}
+
+test "a key handed out by consume loses a node deleted afterwards" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut m: Map<Vec<Link<Kid>>, i64> = Map.new()
+    m.insert(pair(a, b), 7)
+    mut kept: Vec<Vec<Link<Kid>>> = Vec.new()
+    m.consume(|take k, take v| {
+        kept.push(k)
+    })
+    r.delete(a)
+    assert kept[0].len() == 1
+    assert kept[0][0].y == 2
+}

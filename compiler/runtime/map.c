@@ -51,7 +51,8 @@ struct RaskMap {
     // Whether values hold links inside them; see `RaskVec.links`.
     int32_t links;
     // Whether keys hold links: 0 not at all, 1 the key is one, 2 inside it (a
-    // tuple or struct key). Fixed by `key_strs`, so set at construction.
+    // tuple or struct key, or a vector the key holds). Fixed by `key_strs`, so
+    // set at construction.
     int32_t key_links;
 };
 
@@ -363,14 +364,88 @@ int64_t rask_map_keys_hold_links(const RaskMap *m) {
     return m && m->key_links != 0;
 }
 
+// Whether an element described by `s` can hold a link, itself or through a
+// vector it holds.
+static int strs_reach_links(const RaskElemStrs *s) {
+    for (int64_t i = 0; s->offsets && i < s->count; i++) {
+        uint32_t kind = (uint32_t)s->offsets[i] >> RASK_OWNED_KIND_SHIFT;
+        if (kind == RASK_OWNED_LINK || kind == RASK_OWNED_REQUIRED_LINK
+            || kind == RASK_OWNED_ELEM_LINK || kind == RASK_OWNED_VEC) return 1;
+    }
+    return 0;
+}
+
+typedef struct {
+    RaskLinkSlotFn fn;
+    void *ctx;
+} KeyLinkWalk;
+
+// Each link slot inside a vector a key holds, at any depth. A `Map` isn't
+// Hashable, so no key holds one.
+static void key_vec_links(void **slot, uint32_t kind, void *ctx) {
+    if (kind != RASK_OWNED_VEC) return;
+    RaskVec *v = (RaskVec *)*slot;
+    if (!v) return;
+    const RaskElemStrs *s = rask_vec_elem_strs(v);
+    if (!strs_reach_links(s)) return;
+    KeyLinkWalk *w = (KeyLinkWalk *)ctx;
+    int bare = rask_elem_strs_are_links(s) != 0;
+    for (int64_t i = 0; i < rask_vec_len(v); i++) {
+        char *e = rask_vec_get_unchecked(v, i);
+        if (bare) {
+            w->fn((void **)e, w->ctx);
+            continue;
+        }
+        rask_elem_links(e, s, w->fn, w->ctx);
+        rask_elem_containers(e, s, key_vec_links, ctx);
+    }
+}
+
 // Every link slot in one key: the key itself when it is a link, or each slot
-// its description lists when it holds links inside (a tuple or struct key).
+// its description lists when it holds links inside (a tuple or struct key),
+// and each link in a vector the key holds. All of them are the map's: a
+// delete drops the entry rather than changing the key (mem.racks/RK15).
 void rask_map_key_links(const RaskMap *m, char *key, RaskLinkSlotFn fn, void *ctx) {
     if (!m || !key) return;
     if (m->key_links == 1) {
         fn((void **)key, ctx);
     } else if (m->key_links == 2) {
         rask_elem_links(key, &m->key_strs, fn, ctx);
+        KeyLinkWalk w = { fn, ctx };
+        rask_elem_containers(key, &m->key_strs, key_vec_links, &w);
+    }
+}
+
+// Each vector holding links inside a key, at any depth, outer ones first.
+static void key_vecs(void **slot, uint32_t kind, void *ctx) {
+    if (kind != RASK_OWNED_VEC) return;
+    RaskVec *v = (RaskVec *)*slot;
+    if (!v) return;
+    const RaskElemStrs *s = rask_vec_elem_strs(v);
+    if (!strs_reach_links(s)) return;
+    ((void (*)(RaskVec *))ctx)(v);
+    if (rask_elem_strs_are_links(s)) return;
+    for (int64_t i = 0; i < rask_vec_len(v); i++) {
+        rask_elem_containers(rask_vec_get_unchecked(v, i), s, key_vecs, ctx);
+    }
+}
+
+static void each_key_vec(const RaskMap *m, char *key, void (*fn)(RaskVec *)) {
+    if (m->key_links == 2) rask_elem_containers(key, &m->key_strs, key_vecs, (void *)fn);
+}
+
+// A vector inside a key stops keeping records of its own: the map's records
+// cover its links, so a delete drops the entry instead of removing an element
+// and changing the key in place (#3066). Run when the key goes in, before the
+// map records the links.
+static void key_vecs_quiet(const RaskMap *m, char *key) {
+    each_key_vec(m, key, rask_link_forget_vec);
+}
+
+void rask_map_quiet_key_vecs(RaskMap *m) {
+    if (!m || m->key_links != 2) return;
+    for (int64_t i = 0; i < m->cap; i++) {
+        if (m->states[i] == MAP_OCCUPIED) key_vecs_quiet(m, m->keys + i * m->key_size);
     }
 }
 
@@ -395,6 +470,7 @@ static void register_key_slot_cb(void **slot, void *ctx) {
 // the caller: only the map knows whether the key was new or already counted.
 static void map_register_key(RaskMap *m, const void *key) {
     if (m->key_links == 0) return;
+    key_vecs_quiet(m, (char *)key);
     rask_map_key_links(m, (char *)key, register_key_slot_cb, m);
 }
 
@@ -402,7 +478,8 @@ static int32_t key_links_of(const RaskElemStrs *s) {
     if (rask_elem_strs_are_links(s)) return 1;
     for (int64_t i = 0; s->offsets && i < s->count; i++) {
         uint32_t kind = (uint32_t)s->offsets[i] >> RASK_OWNED_KIND_SHIFT;
-        if (kind == RASK_OWNED_LINK || kind == RASK_OWNED_REQUIRED_LINK) return 2;
+        if (kind == RASK_OWNED_LINK || kind == RASK_OWNED_REQUIRED_LINK
+            || kind == RASK_OWNED_VEC) return 2;
     }
     return 0;
 }
@@ -707,17 +784,18 @@ void *rask_map_take(RaskMap *m, const void *key) {
             m->states[slot] = MAP_TOMBSTONE;
             m->len--;
             m->tombstones++;
+            // The value leaves with its links; the map's records on their
+            // nodes count one entry fewer (#1818). Counted while the key is
+            // still whole: a vector inside it is read for its links.
+            if (m->link_edges) {
+                rask_link_entry_gone(m, m->keys + slot * m->key_size,
+                                     m->vals + slot * m->val_size);
+            }
             // The value goes to the caller. The key the map stored is nobody's
             // once the entry is gone, and the caller's own `key` is a separate
             // buffer that stays theirs (#1873).
             rask_owned_release_all(m->keys + slot * m->key_size,
                                    m->key_strs.offsets, m->key_strs.count);
-            // The value leaves with its links; the map's records on their
-            // nodes count one entry fewer (#1818).
-            if (m->link_edges) {
-                rask_link_entry_gone(m, m->keys + slot * m->key_size,
-                                     m->vals + slot * m->val_size);
-            }
             return m->vals + slot * m->val_size;
         }
     }
@@ -874,6 +952,9 @@ RaskVec *rask_map_take_all(RaskMap *m, int64_t voff, int64_t stride,
     char *pair = (char *)rask_alloc(stride);
     for (int64_t i = 0; i < m->cap; i++) {
         if (m->states[i] == MAP_OCCUPIED) {
+            // A vector inside the key is the caller's again, so it keeps its
+            // own links in step from here on.
+            each_key_vec(m, m->keys + i * m->key_size, rask_link_register_vec);
             memset(pair, 0, (size_t)stride);
             memcpy(pair, m->keys + i * m->key_size, (size_t)m->key_size);
             memcpy(pair + voff, m->vals + i * m->val_size, (size_t)m->val_size);
@@ -884,6 +965,8 @@ RaskVec *rask_map_take_all(RaskMap *m, int64_t voff, int64_t stride,
     rask_free(pair);
     m->len = 0;
     m->tombstones = 0;
+    // Empty now, so it names nothing.
+    if (m->link_edges) rask_link_holder_died(&m->link_edges);
     return v;
 }
 
@@ -904,11 +987,6 @@ RaskMap *rask_map_clone(const RaskMap *m) {
     // one references of its own. Nothing reads `dst` before that: the drain
     // finishes inside the outermost clone.
     rask_clone_contents(RASK_CLONE_MAP, dst);
-    // The copy holds the source's links, and the rack has to hear about it or
-    // a delete leaves the copy naming a freed node (#1972).
-    if (rask_map_values_are_links(dst) || rask_map_keys_hold_links(dst)) {
-        rask_link_register_map(dst);
-    }
     return dst;
 }
 
