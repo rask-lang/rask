@@ -154,6 +154,24 @@ func popped_after_a_swap() {
     println("{a.fd} {cur.len()}")
 }
 
+func looked_at_before_the_copy() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 10))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    let n = w.len()
+    mut t = w
+    w = Vec.new()
+    mut o: Vec<Vec<Rack<Conn>>> = Vec.new()
+    o.push(t)
+    if cond() {
+        o.pop()
+    }
+    // ERROR: the pop on `o` frees `r` with the vector it held [E0328]
+    println("{a.fd} {n}")
+}
+
 func main() {
     copy_given_another_vector()
     copied_on_one_path()
@@ -164,4 +182,5 @@ func main() {
     popped_from_an_inner_vector()
     written_over_at_an_index()
     popped_after_a_swap()
+    looked_at_before_the_copy()
 }

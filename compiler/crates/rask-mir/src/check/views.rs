@@ -3572,9 +3572,9 @@ impl<'a> CopySources<'a> {
 
     /// The variable `l` was copied from, and where, when that copy is
     /// surely the value `l` holds at `at`: no other write to `l` may reach
-    /// `at` after it, and nothing else touches `l` in between. A use in
-    /// between (`w.push(x)`, `reset(mutate w)`) would act on the vector
-    /// under `l`'s name, which isn't followed as the source's.
+    /// `at` after it, and nothing but a look (`w.len()`) touches `l` in
+    /// between. A use in between (`w.push(x)`, `reset(mutate w)`) would act
+    /// on the vector under `l`'s name, which isn't followed as the source's.
     fn copied_into(&self, l: LocalId, at: (usize, usize)) -> Option<(LocalId, (usize, usize))> {
         if self.reached.contains(&l) {
             return None;
@@ -3594,7 +3594,7 @@ impl<'a> CopySources<'a> {
         let touched = self.func.blocks.iter().enumerate().any(|(bi, b)| {
             b.statements.iter().enumerate().any(|(si, s)| {
                 let p = (bi, si);
-                p != d && p != at && self.reaches(d, p) && self.reaches(p, at) && uses::stmt_uses(s).contains(&l)
+                p != d && p != at && self.reaches(d, p) && self.reaches(p, at) && uses::stmt_uses(s).contains(&l) && !Self::only_looks(s, l)
             })
         }) || self.func.blocks.iter().enumerate().any(|(bi, b)| {
             let mut hit = false;
@@ -3602,5 +3602,18 @@ impl<'a> CopySources<'a> {
             hit && self.reaches(d, (bi, b.statements.len())) && self.reaches((bi, b.statements.len()), at)
         });
         (!touched).then_some((*u, d))
+    }
+
+    /// Does the statement only look at the vector under `l`: a call that
+    /// borrows it as the receiver and neither changes what it holds nor
+    /// hands out a view into it (`w.len()`)?
+    fn only_looks(s: &crate::MirStmt, l: LocalId) -> bool {
+        let MirStmtKind::Call { func: f, args, .. } = &s.kind else { return false };
+        let e = f.effects();
+        args.first().and_then(uses::operand_local) == Some(l)
+            && args.iter().skip(1).all(|a| uses::operand_local(a) != Some(l))
+            && f.borrows_receiver()
+            && !f.returns_a_view()
+            && !(e.grows || e.shrinks || e.reorders || e.drops_elements || e.empties || e.moves_out || e.stages_elements || e.eager_callback || e.deferred_callback || e.crosses_task)
     }
 }
