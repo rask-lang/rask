@@ -1445,6 +1445,26 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let take = vec_calls.iter().find(|&&(_, p, _)| p == taken).map_or(VecStep::Unknown, |&(_, _, s)| s);
         Some(taken_from((end, front), take))
     };
+    // The bytes `c` were emptied or written over between `put` and the
+    // take at `taken`: a field take of them (`mut keep = p.racks`) moved
+    // out what was put in, and a store (`p.racks = Vec.new()`) put another
+    // vector there. A take from those same bytes then can't hand out what
+    // `put` moved in; one from where the field take moved it can.
+    let emptied_between = |c: Spot, put: (usize, usize), taken: (usize, usize)| -> bool {
+        let is_field_take = |(bi, si): (usize, usize)| {
+            matches!(&func.blocks[bi].statements[si].kind, MirStmtKind::Call { func: f, .. } if f.is_native(crate::runtime_ops::FIELD_TAKE))
+        };
+        let between = |p: (usize, usize)| p != put && p != taken && surely_before(put, p) && surely_before(p, taken);
+        taken_out.values().any(|&(t, _, when, _)| is_field_take(when) && t.at.covers(c.at) && between(when))
+            || func.blocks.iter().enumerate().any(|(bi, b)| {
+                b.statements.iter().enumerate().any(|(si, st)| {
+                    let MirStmtKind::Store { addr, offset, store_size, .. } = &st.kind else { return false };
+                    let p = frame.place(*addr);
+                    let at = Region::new(known.root(p.root), p.off.saturating_add(*offset), *store_size);
+                    !p.dynamic && !p.through() && at.covers(c.at) && between((bi, si))
+                })
+            })
+    };
     // Which racks the element `d` took out may be, and how surely, given
     // what the elements taken out so far may be (`took`, by root): an
     // element taken out of one vector and moved into another
@@ -1566,14 +1586,17 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             put_in
                 .iter()
                 .filter(|&&(_, c, put, _, _)| {
-                    (c.same(recv) || through_copy(c, put)) && comes_before(put, taken) && renewed_between(put, taken) != Some(true)
+                    (c.same(recv) || through_copy(c, put))
+                        && comes_before(put, taken)
+                        && renewed_between(put, taken) != Some(true)
+                        && !(c.same(recv) && emptied_between(c, put, taken))
                 })
                 .filter_map(|&(v, c, put, index, put_elem)| {
                     let held = holders.get(&v).or_else(|| holders.get(&came_from(v))).copied()?;
                     // Which vector a copy holds isn't followed: the rack may be taken.
                     if !c.same(recv) {
                         let how = match copy_read(c, put) {
-                            Some(read) if newer_on_top(read) => None,
+                            Some(read) if newer_on_top(read) || emptied_between(c, put, read) => None,
                             Some(read) => copied_taken(c, put, read),
                             None => Some(LinkLoss::ElementFreed),
                         }?;
@@ -1981,11 +2004,20 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let mut freed = held_inside(&inside);
         // The old value came out of a field (`mut old = p.racks`, then
         // `old = Vec.new()`): what was moved into the field before goes.
+        // Through copies too: `mut old = p.racks` is the take, then `old = _13`.
         for &(bi, si) in old.iter().flatten() {
-            if let MirStmtKind::Call { dst: Some(u), .. } = &func.blocks[bi].statements[si].kind {
-                if let Some((r, t)) = field_taken(*u) {
+            let mut u = match &func.blocks[bi].statements[si].kind {
+                MirStmtKind::Call { dst: Some(u), .. } | MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(u)), .. } => *u,
+                _ => continue,
+            };
+            for _ in 0..8 {
+                if let Some((r, t)) = field_taken(u) {
                     freed.extend(held_in_from(vec![(r, LinkLoss::RackFreed, Some(t))], &|_| true, &|_| true));
+                    break;
                 }
+                let Some(&[(bj, sj)]) = defs_of.get(&u).map(Vec::as_slice) else { break };
+                let MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(w)), .. } = &func.blocks[bj].statements[sj].kind else { break };
+                u = *w;
             }
         }
         freed.extend(

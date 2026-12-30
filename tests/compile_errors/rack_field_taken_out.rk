@@ -125,3 +125,16 @@ func pushed_into_a_local_vector() {
     // ERROR: `w` freed `a`'s rack at the end of the `if` [E0328]
     println("{a.fd}")
 }
+
+func stored_whole_then_overwritten() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut p = Pool(racks: v, spare: Vec.new())
+    mut old = p.racks
+    p.racks = Vec.new()
+    old = Vec.new()
+    // ERROR: the assignment freed `a`'s rack [E0328]
+    println("{a.fd} {p.racks.len()} {old.len()}")
+}

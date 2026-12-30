@@ -50,3 +50,32 @@ test "a field moved into an outer struct keeps its links" {
     assert q.racks.len() == 1
     assert a.fd == 3
 }
+
+test "a second take of a refilled field holds only the refill" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    mut keep = p.racks
+    p.racks = Vec.new()
+    mut x = p.racks
+    x = Vec.new()
+    assert a.fd == 4
+    assert keep.len() == 1
+    assert x.len() == 0
+}
+
+test "popping the refill leaves the first take's racks alone" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 5))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    mut keep = p.racks
+    p.racks = Vec.new()
+    if tru() {
+        mut x = p.racks
+        x.pop()
+    }
+    assert a.fd == 5
+    assert keep.len() == 1
+}
