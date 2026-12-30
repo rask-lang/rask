@@ -195,4 +195,35 @@ test "popping a vector taken out of a field before the rack went in" {
     old.pop()
     assert a.fd == 14
     assert p.racks.len() == 1
+
+test "popping through a reused variable's copy, then using its new vector" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 14))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    t.push(Rack.new())
+    t.pop()
+    w.push(Rack.new())
+    assert a.fd == 14
+    assert t.len() == 1
+    assert w.len() == 1
+}
+
+test "popping through a copy of a reused variable's copy" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 15))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    t.push(Rack.new())
+    mut s = t
+    s.pop()
+    assert a.fd == 15
+    assert s.len() == 1
+    assert w.len() == 0
 }
