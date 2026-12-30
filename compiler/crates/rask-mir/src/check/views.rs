@@ -208,6 +208,13 @@ impl Place {
         Place { off: self.off.saturating_add(off), len, ..self }
     }
 
+    /// Known to be these exact bytes: not past an index only known at run
+    /// time, nor past a pointer it couldn't follow. Only such a place is
+    /// ever surely filled, or taken or handed on whole.
+    fn exact(&self) -> bool {
+        !self.dynamic && !self.opaque
+    }
+
     fn through(&self) -> bool {
         !self.block.is_none()
     }
@@ -1220,7 +1227,7 @@ impl<'a> Frame<'a> {
         if block.is_none() {
             return self.bytes_at(a, p, off, len);
         }
-        match block.after(p.block, p.off).filter(|_| !p.dynamic) {
+        match block.after(p.block, p.off).filter(|_| p.exact()) {
             Some(block) => Region { root: p.root, block, off, len },
             None => Region { root: p.root, block: p.block, off: p.off, len: u32::MAX },
         }
@@ -1228,13 +1235,14 @@ impl<'a> Frame<'a> {
 
     /// `pointee`, when `reach` allows it, as `written_if`.
     fn pointee_if(&self, reach: Reach, addr: LocalId, off: u32, len: u32) -> Option<Region> {
-        (reach == Reach::May || !self.place(addr).dynamic).then(|| self.pointee(addr, off, len))
+        let p = self.past(addr, self.place(addr));
+        (reach == Reach::May || p.exact()).then(|| self.bytes_at(addr, p, off, len))
     }
 
-    /// `written`, when `reach` allows it: a write past an index only known
-    /// at run time lands somewhere in its array, never surely on given bytes.
+    /// `written`, when `reach` allows it: a write through a place not known
+    /// exactly (`Place::exact`) never surely lands on given bytes.
     fn written_if(&self, reach: Reach, addr: LocalId, off: u32, len: u32) -> Option<Region> {
-        (reach == Reach::May || !self.place(addr).dynamic).then(|| self.written(addr, off, len))
+        (reach == Reach::May || self.place(addr).exact()).then(|| self.written(addr, off, len))
     }
 
     /// What one statement writes over: a slot released before a new value
@@ -1301,7 +1309,7 @@ impl<'a> Frame<'a> {
                 let p = self.place(addr);
                 let param = self.func.declared_params.iter().any(|d| d.local == p.root)
                     && self.func.params.iter().position(|x| x.id == p.root).and_then(|i| self.func.param_modes.get(i)) == Some(&ParamMode::Mutate);
-                return if param && p.off == 0 && !p.dynamic && crate::check::takes_all_of(self.func, p.root, *dst) {
+                return if param && p.off == 0 && p.exact() && crate::check::takes_all_of(self.func, p.root, *dst) {
                     vec![p.root]
                 } else {
                     Vec::new()
@@ -1350,7 +1358,7 @@ impl<'a> Frame<'a> {
                 Some(n) if p.len == u32::MAX => *n,
                 _ => p.len,
             };
-            if p.dynamic {
+            if !p.exact() {
                 return p.region();
             }
             let whole = len == 0 || p.root == l;
@@ -1419,7 +1427,7 @@ impl<'a> Frame<'a> {
                     | MirType::Container(_)
             )
         );
-        (owns && !p.dynamic && p.off == 0 && p.len == u32::MAX).then_some(p.root)
+        (owns && p.exact() && p.off == 0 && p.len == u32::MAX).then_some(p.root)
     }
 
     /// Where one statement puts a new value: what it writes over, plus
@@ -1427,23 +1435,25 @@ impl<'a> Frame<'a> {
     /// moved out first (`s.chain = Link(v, Heap(s.chain))`), and a store
     /// into an array element: the one element at a known index, the whole
     /// array at one only known when it runs. With `Reach::Sure`, only the
-    /// bytes it surely fills: an element at an unknown index fills none.
+    /// bytes it surely fills, and an element store fills none: lowering
+    /// doesn't put back an element moved out (`arr[1] = id(arr[1])` left
+    /// `arr` partly moved and never dropped), so that move stays refused.
     fn refills(&self, stmt: &MirStmt, replaces: &Replaces, reach: Reach) -> Vec<Region> {
         let mut out = self.writes(stmt, replaces, reach);
         match &stmt.kind {
             MirStmtKind::Store { addr, offset, store_size, .. } => {
                 out.extend(self.pointee_if(reach, *addr, *offset, *store_size));
             }
-            MirStmtKind::ArrayStore { base, index, elem_size, .. } => out.extend(
-                match index {
+            MirStmtKind::ArrayStore { base, index, elem_size, .. } if reach == Reach::May => {
+                let at = match index {
                     MirOperand::Constant(MirConst::Int(i)) => u32::try_from(*i).ok().and_then(|i| i.checked_mul(*elem_size)),
                     _ => None,
-                }
-                .map_or_else(
-                    || (reach == Reach::May).then(|| self.written(*base, 0, u32::MAX)),
-                    |at| self.written_if(reach, *base, at, *elem_size),
-                ),
-            ),
+                };
+                out.push(match at {
+                    Some(at) => self.written(*base, at, *elem_size),
+                    None => self.written(*base, 0, u32::MAX),
+                });
+            }
             _ => {}
         }
         out
@@ -1498,9 +1508,10 @@ impl<'a> Frame<'a> {
                 },
                 Through::Capture(k) => captures.iter().find(|c| c.by_ref && c.offset == k)?.local_id,
             };
-            // Filled through an address past an unknown index: somewhere
-            // in the array, so nothing in particular is surely filled.
-            if w == Wrote::Fills && self.place(a).dynamic {
+            // Filled through an address not known exactly (past an unknown
+            // index or an unfollowed pointer): nothing in particular is
+            // surely filled.
+            if w == Wrote::Fills && !self.place(a).exact() {
                 return None;
             }
             Some((self.handed(a, block, off, len), w, name))
@@ -2921,7 +2932,7 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                     let MirOperand::Local(l) = a else { return false };
                     // The variable whole, not a part or an element read out of it.
                     let p = frame.place(*l);
-                    let whole = p.off == 0 && !p.dynamic && p.len == u32::MAX && !frame.containers.contains_key(l);
+                    let whole = p.off == 0 && p.exact() && p.len == u32::MAX && !frame.containers.contains_key(l);
                     whole
                         && p.root == held.root
                         && super::keeps_arg(modes, callee, j)
@@ -2994,10 +3005,10 @@ fn box_holder_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<
         // puts the box somewhere else and frees the old one.
         let walks = |stmt: &crate::MirStmt| match &stmt.kind {
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(x)) } => {
-                taken_from.get(x) == Some(v) && !frame.place(*dst).dynamic && !frame.containers.contains_key(dst)
+                taken_from.get(x) == Some(v) && frame.place(*dst).exact() && !frame.containers.contains_key(dst)
             }
             MirStmtKind::Store { addr, value: MirOperand::Local(x), .. } => {
-                taken_from.get(x) == Some(v) && !frame.place(*addr).dynamic && !frame.containers.contains_key(addr)
+                taken_from.get(x) == Some(v) && frame.place(*addr).exact() && !frame.containers.contains_key(addr)
             }
             _ => false,
         };
