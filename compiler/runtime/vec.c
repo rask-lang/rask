@@ -40,6 +40,10 @@ struct RaskVec {
     // Whether elements hold links inside them (`Vec<Cursor>`): 0 not asked
     // yet, 1 no, 2 yes. Asked of the element map once.
     int32_t links;
+    // Held inside a map key: the map's records cover its links and nothing
+    // registers the vector itself, or a delete would change the key in place
+    // (#3066).
+    int32_t in_key;
 };
 
 static void vec_check_no_borrows(const RaskVec *v, const char *op);
@@ -1530,6 +1534,14 @@ void rask_vec_iter_end(RaskVec *v, RaskVecCursor *c, int64_t forget) {
             return;
         }
     }
+}
+
+void rask_vec_set_in_key(RaskVec *v, int32_t on) {
+    if (v) v->in_key = on;
+}
+
+int32_t rask_vec_in_key(const RaskVec *v) {
+    return v ? v->in_key : 0;
 }
 
 // clone: a copy of the Vec. Nested containers and closures are copied too;

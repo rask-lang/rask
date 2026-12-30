@@ -533,7 +533,7 @@ static void register_slot_cb(void **slot, void *ctx) {
 }
 
 void rask_link_register_element_fields(RaskVec *v, const void *elem) {
-    if (!v || !elem) return;
+    if (!v || !elem || rask_vec_in_key(v)) return;
     RegisterCtx c = { RACK_EDGE_VEC, v };
     rask_elem_links((char *)elem, rask_vec_elem_strs(v), register_slot_cb, &c);
 }
@@ -612,7 +612,7 @@ void rask_link_guarded(void *base, int64_t reg, int64_t count, const int32_t *ow
 // position: `push`, `remove` and `sort` all move elements around, and a record
 // that named an index would be wrong by the next call.
 void rask_link_register_element(RaskVec *v, void *target) {
-    if (!v || rask_link_is_none(target)) return;
+    if (!v || rask_link_is_none(target) || rask_vec_in_key(v)) return;
     edge_register(RACK_EDGE_VEC, v, target);
 }
 
@@ -944,7 +944,9 @@ void rask_link_forget_struct(void *base, int64_t field_count, const int32_t *fie
 // (`rask_vec_clone`), so the inner vectors a deep clone makes are recorded one
 // by one as they are made.
 void rask_link_register_vec(RaskVec *v) {
-    if (!v) return;
+    // A loop or a call that may delete registers what it walks; a vector
+    // inside a map key stays covered by the map's records instead.
+    if (!v || rask_vec_in_key(v)) return;
     int64_t n = rask_vec_len(v);
     if (rask_vec_holds_struct_links(v)) {
         for (int64_t i = 0; i < n; i++) {

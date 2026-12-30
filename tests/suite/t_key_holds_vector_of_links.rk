@@ -13,6 +13,7 @@
 import memory.{Rack, Link}
 
 struct Kid { y: i64 }
+struct Keep { b: Link<Kid>? }
 
 struct Path { hops: Vec<Link<Kid>> }
 
@@ -141,4 +142,78 @@ test "a key handed out by consume loses a node deleted afterwards" {
     r.delete(a)
     assert kept[0].len() == 1
     assert kept[0][0].y == 2
+}
+
+func prune(path: Vec<Link<Kid>>, deleting r: Rack<Kid>) {
+    for l in path {
+        if l.y == 2 { r.delete(l) }
+    }
+}
+
+test "a loop over a key that deletes leaves the key whole" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    let c = r.insert(Kid(y: 3))
+    mut keep = Keep(b: b)
+    mut m: Map<Vec<Link<Kid>>, i64> = Map.new()
+    m.insert(pair(a, b), 1)
+    m.insert([a].to_vec(), 2)
+    m.insert([c].to_vec(), 3)
+    for (k, v) in m {
+        if v == 3 { prune(k, deleting r) }
+    }
+    for (k, v) in m {
+        if v == 3 {
+            for l in k {
+                if l.y == 3 { r.delete(l) }
+            }
+        }
+    }
+    if keep.b? as victim { r.delete(victim) }
+    assert m.len() == 1
+    for (k, v) in m {
+        assert v == 2
+        assert k.len() == 1
+    }
+}
+
+test "a delete inside a set loop skips the entries it dropped" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut s: Set<Vec<Link<Kid>>> = Set.new()
+    s.insert(pair(a, b))
+    s.insert([a].to_vec())
+    s.insert([b].to_vec())
+    mut visits = 0
+    mut seen_len = 0
+    for k in s {
+        visits += 1
+        if k[0].y == 1 {
+            r.delete(a)
+            seen_len = k.len()
+        }
+    }
+    assert visits == 2
+    assert s.len() == 1
+    assert seen_len == 1 || seen_len == 0
+}
+
+test "a delete inside a map loop keeps the current entry readable" {
+    mut r: Rack<Kid> = Rack.new()
+    let c = r.insert(Kid(y: 3))
+    mut m: Map<string, Link<Kid>> = Map.new()
+    m.insert("first key, long enough not to sit inline", c)
+    m.insert("second key, long enough not to sit inline", c)
+    mut seen = 0
+    mut chars = 0
+    for (k, v) in m {
+        seen += 1
+        r.delete(v)
+        chars = k.len()
+    }
+    assert seen == 1
+    assert chars >= 40
+    assert m.len() == 0
 }
