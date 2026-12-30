@@ -339,11 +339,11 @@ pub fn cmd_compile(path: &str, output_path: Option<&str>, format: Format, quiet:
 /// Run a single .rk file in-process on the MIR interpreter (`rask-miri`):
 /// the same pipeline as `cmd_compile` up to Cranelift IR, which is then
 /// interpreted instead of compiled. `program_args[0]` is the script path.
-pub fn cmd_run_interp(path: &str, program_args: Vec<String>, format: Format) {
-    let cfg = target_cfg_or_exit(None, &rask_ast::Profile::debug());
+pub fn cmd_run_interp(path: &str, program_args: Vec<String>, format: Format, profile: &rask_ast::Profile) {
+    let cfg = target_cfg_or_exit(None, profile);
     let (result, _) = run_pipeline(path, format, &cfg);
     let input = rask_compiler::emit::BackEnd::of(&result);
-    let program = match super::compile::interp_program(&input, &rask_compiler::emit::Entry::Main) {
+    let program = match super::compile::interp_program(&input, &rask_compiler::emit::Entry::Main, profile) {
         Ok(p) => p,
         Err(errors) => {
             for e in &errors {

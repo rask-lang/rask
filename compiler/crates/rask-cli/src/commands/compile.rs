@@ -34,8 +34,8 @@ pub fn emit_object(
 /// Lower to Cranelift IR and load it into the interpreter, printing the MIR
 /// analyses' diagnostics. On failure the errors that aren't diagnostics come
 /// back.
-pub fn interp_program(input: &BackEnd, entry: &Entry) -> Result<&'static rask_miri::Program, Vec<String>> {
-    let (program, emitted) = rask_compiler::emit::emit_interp(input, entry, &Profile::debug());
+pub fn interp_program(input: &BackEnd, entry: &Entry, profile: &Profile) -> Result<&'static rask_miri::Program, Vec<String>> {
+    let (program, emitted) = rask_compiler::emit::emit_interp(input, entry, profile);
     if !emitted.diagnostics.is_empty() {
         let fmt = DiagnosticFormatter::new("").with_sources(input.sources);
         for d in &emitted.diagnostics {

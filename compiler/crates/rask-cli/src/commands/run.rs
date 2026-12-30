@@ -604,7 +604,7 @@ fn make_test_exec(
     };
     let entry = rask_compiler::emit::Entry::Tests(tests);
     if target == TestTarget::Interp {
-        return match super::compile::interp_program(input, &entry) {
+        return match super::compile::interp_program(input, &entry, profile) {
             Ok(p) => Some(TestExec::Interp(p)),
             Err(errors) => {
                 errors.iter().for_each(|e| report("compile", e));
@@ -1519,7 +1519,7 @@ fn run_benchmark_file(path: &str, filter: Option<&str>, format: Format, interp: 
     let entry = rask_compiler::emit::Entry::Benches(&benchmarks);
 
     if interp {
-        let program = match super::compile::interp_program(&input, &entry) {
+        let program = match super::compile::interp_program(&input, &entry, &rask_ast::Profile::release()) {
             Ok(p) => p,
             Err(errors) => {
                 errors.iter().for_each(|e| eprintln!("    {}: compile: {}", output::error_label(), e));

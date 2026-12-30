@@ -164,7 +164,7 @@ fn reachable_names(registry: &rask_resolve::PackageRegistry, roots: &[rask_resol
 /// `name` resolved against the `[profiles]` of the manifest at `root`
 /// (`struct.build/PR1`-`PR4`). Every declared profile is checked, used or
 /// not, so a broken one fails the build that would reach for it next.
-fn resolve_profile(root: &Path, name: &str) -> Profile {
+pub fn resolve_profile(root: &Path, name: &str) -> Profile {
     let decls = match rask_resolve::package::root_profiles(root) {
         Ok(decls) => decls,
         Err(e) => report_package_error(&e),

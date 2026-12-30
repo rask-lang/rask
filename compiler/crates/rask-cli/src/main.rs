@@ -438,7 +438,12 @@ fn main() {
             if interp {
                 let mut program_args: Vec<String> = vec![file.to_string()];
                 program_args.extend(prog_args.iter().map(|s| s.to_string()));
-                commands::codegen::cmd_run_interp(file, program_args, format);
+                let profile = if Path::new(file).is_dir() {
+                    commands::build::resolve_profile(Path::new(file), &requested_profile(&cmd_args))
+                } else {
+                    single_file_profile(&cmd_args)
+                };
+                commands::codegen::cmd_run_interp(file, program_args, format, &profile);
             } else if Path::new(file).is_dir() {
                 let target = extract_flag_value(&cmd_args, "--target");
                 let opts = commands::build::BuildOptions {

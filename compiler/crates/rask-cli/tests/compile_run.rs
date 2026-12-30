@@ -1213,6 +1213,54 @@ fn declared_profiles_build_with_their_settings() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `rask run --interp` builds under the same profile a native run does: a
+/// package's declared profiles, the built-ins for a single file (#2906).
+#[test]
+fn interp_run_follows_the_profile() {
+    let rask = rask_binary();
+    let dir = std::env::temp_dir()
+        .join(format!("rask_interp_profile_{}_{}", std::process::id(), next_tmp_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("rask.toml"),
+        "schema = \"rask-package@3\"\n\n[package]\nname = \"ip\"\nversion = \"0.1.0\"\n\
+         description = \"interp profile\"\nlicense = \"MIT\"\n\n\
+         [profiles.fast]\ninherits = \"release\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.rk"),
+        "func main() {\n\
+         \x20   comptime if cfg.debug {\n        println(\"debug\")\n    } else {\n        println(\"release\")\n    }\n\
+         \x20   comptime if cfg.profile == \"fast\" {\n        println(\"named fast\")\n    }\n}\n",
+    )
+    .unwrap();
+
+    let run = |target: &std::path::Path, args: &[&str]| {
+        let out = Command::new(&rask)
+            .args(["run", "--interp"])
+            .args(args)
+            .arg(target)
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("rask run --interp");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), text)
+    };
+
+    let (ok, text) = run(&dir.join("main.rk"), &["--release"]);
+    assert!(ok && text.contains("release") && !text.contains("debug"), "single file, --release:\n{text}");
+    let (ok, text) = run(&dir.join("main.rk"), &[]);
+    assert!(ok && text.contains("debug"), "single file:\n{text}");
+    let (ok, text) = run(&dir, &["--profile", "fast"]);
+    assert!(ok && text.contains("release\nnamed fast"), "package, --profile fast:\n{text}");
+    let (ok, text) = run(&dir, &["--profile", "ghost"]);
+    assert!(!ok && text.contains("no profile `ghost`"), "package, unknown profile:\n{text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// mem.unsafe/PT7: a pointer from `as_ptr()` on a local `Vec`, `string` or
 /// array is checked against that local's storage in a debug build: in-bounds
 /// accesses (a string's terminator included) run, one past the end panics
