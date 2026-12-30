@@ -332,7 +332,7 @@ fn ends_rack(frame: &Frame, stmt: &MirStmt, program: &Program, modes: &Modes) ->
             if args
                 .iter()
                 .enumerate()
-                .any(|(k, a)| uses::operand_local(a).is_some_and(|l| holds_racks(frame, l)) && may_drop_racks(f, k, &program.deleting))
+                .any(|(k, a)| uses::operand_local(a).is_some_and(|l| holds_racks(frame, l) && may_drop_racks(frame, program, f, k, l)))
             {
                 return Some("this can free a rack the collection holds");
             }
@@ -376,25 +376,40 @@ fn holds_racks(frame: &Frame, l: LocalId) -> bool {
     frame.func.rack_locals.contains(&l) || (!p.loaded && frame.func.rack_locals.contains(&p.root))
 }
 
-/// Can a call free or take out what argument `k`, a collection, holds?
+/// Can a call free or take out what argument `k`, `l`, holds?
 /// A stdlib method can when its declaration says it removes, drops or hands
 /// out elements (`clear`, `pop`, `remove`, `replace`, `Map.insert` over a
-/// key); adding (`push`) or reordering (`swap`) can't. Nor can a rack's own
-/// methods: they change its nodes, never end the rack. A function of the
-/// program can only when it takes the collection `deleting`: freeing a
-/// caller's racks through a plain `mutate` is refused in its body (E0329).
-fn may_drop_racks(f: &crate::FunctionRef, k: usize, deleting: &HashMap<FuncId, Vec<bool>>) -> bool {
+/// key); adding (`push`) or reordering (`swap`) can't. Emptying a rack whose
+/// nodes hold no rack frees nodes, never a rack: the rack itself lives on
+/// (#3050). A function of the program can only when it takes the collection
+/// `deleting`: freeing a caller's racks through a plain `mutate` is refused
+/// in its body (E0329).
+fn may_drop_racks(frame: &Frame, program: &Program, f: &crate::FunctionRef, k: usize, l: LocalId) -> bool {
     if f.returns_a_view() && f.viewed_argument() == Some(k) {
-        return false;
-    }
-    if f.native_name().is_some_and(|n| n.starts_with("Rack_")) {
         return false;
     }
     let e = f.effects();
     if k == 0 && (e.shrinks || e.drops_elements || e.moves_out) {
-        return true;
+        return !nodes_hold_no_rack(frame, &program.edges, l);
     }
-    f.func_id().and_then(|id| deleting.get(&id)).and_then(|d| d.get(k)).copied().unwrap_or(false)
+    f.func_id().and_then(|id| program.deleting.get(&id)).and_then(|d| d.get(k)).copied().unwrap_or(false)
+}
+
+/// Is `l`, or the variable slot it points at (`rs.clear()` passes `&rs`), a
+/// rack whose nodes hold no rack, by its checked type?
+fn nodes_hold_no_rack(frame: &Frame, edges: &Edges, l: LocalId) -> bool {
+    let p = frame.place(l);
+    let ty = if p.loaded {
+        frame.func.local_ty(l)
+    } else {
+        frame.func.local_ty(p.root).and_then(|t| edges.fields().type_at(t, p.off))
+    };
+    match ty {
+        Some(MirType::Container(ContainerKind::Rack(node))) => {
+            node.is_none_or(|n| !edges.holds_rack(&MirType::Struct(n)))
+        }
+        _ => false,
+    }
 }
 
 /// Does the field slot at `offset` past `addr` hold a rack, by the checked
