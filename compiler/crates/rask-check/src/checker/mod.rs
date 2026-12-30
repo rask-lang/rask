@@ -822,12 +822,13 @@ pub struct TypeChecker {
     /// Method calls whose receiver was still an inference variable when solving
     /// finished — retried after literal defaults land (`retry_deferred_methods`).
     pub(super) deferred_methods: Vec<TypeConstraint>,
-    /// The type parameters and bounds in scope where a put-off method call
-    /// was written, keyed by the call. A retry can run after the checker has
-    /// left that function, and then `T` would mean nothing: `inner(xs) + x`
-    /// in a `T: Numeric` generic, where `inner`'s result is only known once
-    /// its copy is checked, came back "no method `add` on `T`" (#2587).
-    pub(super) deferred_method_scopes: HashMap<NodeId, std::rc::Rc<resolve::GenericScope>>,
+    /// The type parameters and bounds in scope where a put-off method call or
+    /// `for` source was written, keyed by its node. A retry can run after the
+    /// checker has left that function, and then `T` would mean nothing:
+    /// `inner(xs) + x` in a `T: Numeric` generic came back "no method `add` on
+    /// `T`" (#2587), and `for x in f(item)` with `f` a closure parameter
+    /// slipped past "`T` can't be iterated" (#3002).
+    pub(super) deferred_scopes: HashMap<NodeId, std::rc::Rc<resolve::GenericScope>>,
     /// Field accesses and `for` items whose receiver or source was still open
     /// when the leftovers pass ran — a closure parameter, or the result of a
     /// call that itself deferred, which settle later.
@@ -1104,7 +1105,7 @@ impl TypeChecker {
             pending_comptime_field_names: Vec::new(),
             type_param_static_calls: std::collections::HashSet::new(),
             deferred_methods: Vec::new(),
-            deferred_method_scopes: HashMap::new(),
+            deferred_scopes: HashMap::new(),
             deferred_shapes: Vec::new(),
             pending_index: Vec::new(),
             pending_lane_index: Vec::new(),

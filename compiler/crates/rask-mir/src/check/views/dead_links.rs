@@ -69,6 +69,14 @@ impl Spot {
     }
 }
 
+/// Where a vector read through copies may have come from: another
+/// variable, or bytes of one a field take emptied (`mut old = p.racks`).
+#[derive(Clone, Copy)]
+enum Origin {
+    Var(LocalId),
+    Bytes(Region),
+}
+
 /// Why a local that isn't the link dies with it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Through {
@@ -821,8 +829,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // variables given more than one value. After `mut w = v`, `mut t = w`,
     // `w = Vec.new()`, `t` holds what `v` held when `w = v` ran (#2948);
     // after `if c { w = v }`, `w` may hold it. A write is what `l` holds at
-    // `at` unless another surely comes between them.
-    let held_from = |l: LocalId, at: (usize, usize)| -> Vec<(LocalId, (usize, usize))> {
+    // `at` unless another surely comes between them. A vector moved out of
+    // a field (`mut old = p.racks`) holds what the field's bytes held
+    // there (#2931).
+    let held_from = |l: LocalId, at: (usize, usize)| -> Vec<(Origin, (usize, usize))> {
         let mut out = Vec::new();
         let mut seen: HashSet<(LocalId, (usize, usize))> = HashSet::new();
         let mut todo = vec![(l, at)];
@@ -835,9 +845,18 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 if !reaches(d, at) || defs.iter().any(|&e| e != d && comes_before(d, e) && surely_before(e, at)) {
                     continue;
                 }
-                if let MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(u)), .. } = &func.blocks[d.0].statements[d.1].kind {
-                    out.push((*u, d));
-                    todo.push((*u, d));
+                match &func.blocks[d.0].statements[d.1].kind {
+                    MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(u)), .. } => {
+                        out.push((Origin::Var(*u), d));
+                        todo.push((*u, d));
+                    }
+                    MirStmtKind::Call { func: f, args, .. } if f.is_native(crate::runtime_ops::FIELD_TAKE) => {
+                        if let [MirOperand::Local(a), MirOperand::Constant(MirConst::Int(n))] = args.as_slice() {
+                            let r = super::taken_from(frame, *a, *n);
+                            out.push((Origin::Bytes(Region { root: known.root(r.root), ..r }), d));
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1334,7 +1353,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             },
             _ => None,
         };
-        let copied: Vec<(LocalId, (usize, usize))> = recv_var.map_or_else(Vec::new, |v| held_from(v, taken));
+        let copied: Vec<(Origin, (usize, usize))> = recv_var.map_or_else(Vec::new, |v| held_from(v, taken));
         // Where the receiver's own variable got the vector it holds, when
         // one write surely did: what ran on the variable before that ran
         // on another vector (`cur = spare`, then `spare = tmp`).
@@ -1354,7 +1373,17 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             if !c.exact() {
                 return None;
             }
-            copied.iter().find(|&&(u, read)| c.same(Spot { at: Region { root: known.root(u), ..recv.at }, ..recv }) && reaches(put, read)).map(|&(_, read)| read)
+            copied
+                .iter()
+                .find(|&&(from, read)| {
+                    let at = match from {
+                        Origin::Var(u) => Region { root: known.root(u), ..recv.at },
+                        Origin::Bytes(r) if recv.at.off == 0 => r,
+                        Origin::Bytes(_) => return false,
+                    };
+                    c.same(Spot { at, ..recv }) && reaches(put, read)
+                })
+                .map(|&(_, read)| read)
         };
         let through_copy = |c: Spot, put: (usize, usize)| copy_read(c, put).is_some();
         // Does the pop at `taken` surely take a rack pushed under the
@@ -1376,6 +1405,33 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 }
             }
             pushes > pops
+        };
+        // Does the take at `taken` hand out the rack put at `put` into
+        // `c`, whose vector reached the receiver through the copy read at
+        // `read`? The rack's place is followed through the calls on `c` up
+        // to the copy, then through those on the receiver after it:
+        // `v.push(r)`, `v.push(x)`, `mut old = v`, `old.pop()` takes `x`.
+        let copied_taken = |c: Spot, put: (usize, usize), read: (usize, usize)| -> Option<LinkLoss> {
+            let maybe = Some(LinkLoss::ElementFreed);
+            if reaches(read, read) || reaches(taken, taken) || escaped_since(recv, None, got_at) {
+                return maybe;
+            }
+            let steps: Vec<_> = between(recv, read, taken).into_iter().filter(|&(_, s)| !matches!(s, VecStep::Read)).collect();
+            if !steps.iter().all(|&(p, _)| surely_before(read, p) && surely_before(p, taken)) {
+                return maybe;
+            }
+            let (mut end, mut front) = slots_at(c, put, read, Some(read));
+            let mut steps = steps;
+            steps.sort_unstable_by(|a, b| chain_order(&a.0, &b.0));
+            for (p, step) in steps {
+                for pos in std::iter::once(&mut end).chain(front.as_mut()) {
+                    *pos = pos.after(step, &constant);
+                    if *pos == Slot::Out && !kept_out(p, taken) {
+                        *pos = Slot::Lost;
+                    }
+                }
+            }
+            taken_from((end, front), step_at(recv, taken))
         };
         // How the rack `r` sits in `recv` while the element is taken: at
         // this index or key for sure, or maybe. Through what holds it too:
@@ -1407,10 +1463,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     let held = holders.get(&v).or_else(|| holders.get(&came_from(v))).copied()?;
                     // Which vector a copy holds isn't followed: the rack may be taken.
                     if !c.same(recv) {
-                        if copy_read(c, put).is_some_and(newer_on_top) {
-                            return None;
-                        }
-                        return Some(both_sure(held, LinkLoss::ElementFreed));
+                        let how = match copy_read(c, put) {
+                            Some(read) if newer_on_top(read) => None,
+                            Some(read) => copied_taken(c, put, read),
+                            None => Some(LinkLoss::ElementFreed),
+                        }?;
+                        return Some(both_sure(held, how));
                     }
                     let how = match (c.nested, recv.nested) {
                         // Into a container in one element, out of one in
