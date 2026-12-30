@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `ensure` that reads a SIMD vector sees its lanes when the frame panics.
+//
+// The panic path runs the ensure from a hook that reads the frame's variables.
+// A vector lives in a stack slot, and the hook copied the slot's address as if
+// it were the value, so the lanes it printed were garbage (#2859).
+
+import math.f32x4
+import math.f32x8
+import sync.Atomic
+
+const SEEN: Atomic<i64> = Atomic<i64>.new(0)
+
+func body() {
+    let v: f32x8 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    let w: f32x4 = [1.5, 2.5, 3.5, 4.5]
+    ensure SEEN.store((v[0] + v[7] + w[0] + w[3]).to<i64>()!)
+    panic("boom")
+}
+
+test "an ensure reads SIMD vectors on the panic path" {
+    SEEN.store(0)
+    using Multitasking {
+        let h = spawn { body() }
+        match h.join() {
+            JoinError.Panicked(msg) => { assert msg.contains("boom") },
+            _ => { panic("the task should have panicked") },
+        }
+    }
+    assert SEEN.load() == 15
+}

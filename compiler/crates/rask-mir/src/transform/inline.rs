@@ -7,7 +7,7 @@
 //! on inlined code (IN4).
 //!
 //! Heuristics (from comp.architecture):
-//! - IN2: Leaf functions ≤ MAX_INLINE_STMTS → inline
+//! - IN2: Functions ≤ MAX_INLINE_STMTS, counting what is inlined into them → inline
 //! - IN3: Functions called once → always inline (no code size cost)
 //! - `@inline` → inline whatever the size
 //! - Recursive functions → never inline
@@ -78,14 +78,22 @@ pub fn inline_functions(
     // body, so the writeback would land in the fresh local instead of the
     // caller's storage.
     let writers = params_written_through(fns);
-    let callee_bodies: HashMap<FuncId, MirFunction> = fns
+    let candidates: HashMap<FuncId, &MirFunction> = fns
         .iter()
-        .filter(|f| should_inline(&cg, f.id) || (f.inline_hint && !cg.is_recursive(f.id)))
+        .filter(|f| !cg.is_recursive(f.id))
         .filter(|f| !writers.get(&f.id).is_some_and(|s| !s.is_empty()))
         .filter(|f| !builds_borrowing_closure(f))
         .filter(|f| locals_size(f, target) <= crate::FRAME_CHECKED_IN_PLACE)
-        .map(|f| (f.id, f.clone()))
+        .map(|f| (f.id, f))
         .collect();
+    let mut sizes = HashMap::new();
+    let chosen: Vec<FuncId> = candidates
+        .keys()
+        .copied()
+        .filter(|&id| inlines(&cg, &candidates, &mut sizes, id))
+        .collect();
+    let callee_bodies: HashMap<FuncId, MirFunction> =
+        chosen.into_iter().map(|id| (id, candidates[&id].clone())).collect();
 
     if callee_bodies.is_empty() {
         return (inline_metadata, sites);
@@ -435,20 +443,47 @@ fn locals_size(f: &MirFunction, target: rask_ast::Target) -> u32 {
     f.locals.iter().fold(0u32, |sum, l| sum.saturating_add(rask_layout::size_of(&l.ty, target)))
 }
 
-fn should_inline(cg: &CallGraph, callee: FuncId) -> bool {
-    if cg.is_recursive(callee) {
-        return false;
+/// Whether calls to a candidate get inlined: `@inline`, called once (IN3), or
+/// small (IN2). Small counts what the body becomes once its own calls are
+/// inlined, since that is what each call site receives. Counting only its
+/// own statements let a chain of small functions, each calling the next
+/// twice, copy the bottom one 2^depth times: a derived `{:debug}` of
+/// structs nested eight deep took a minute to compile (#2897).
+fn inlines(
+    cg: &CallGraph,
+    candidates: &HashMap<FuncId, &MirFunction>,
+    sizes: &mut HashMap<FuncId, usize>,
+    id: FuncId,
+) -> bool {
+    candidates[&id].inline_hint
+        || cg.called_once(id)
+        || inlined_size(cg, candidates, sizes, id) <= MAX_INLINE_STMTS
+}
+
+/// A candidate's statement count with its inlined calls in place. Candidates
+/// aren't recursive, so the walk ends.
+fn inlined_size(
+    cg: &CallGraph,
+    candidates: &HashMap<FuncId, &MirFunction>,
+    sizes: &mut HashMap<FuncId, usize>,
+    id: FuncId,
+) -> usize {
+    if let Some(&n) = sizes.get(&id) {
+        return n;
     }
-
-    let stmt_count = cg.statement_count(callee);
-
-    // IN3: called once → always inline
-    if cg.called_once(callee) {
-        return true;
+    let mut n = 0usize;
+    for stmt in candidates[&id].blocks.iter().flat_map(|b| &b.statements) {
+        n += 1;
+        if let MirStmtKind::Call { func, .. } = &stmt.kind {
+            if let Some(callee) = func.func_id().filter(|c| candidates.contains_key(c)) {
+                if inlines(cg, candidates, sizes, callee) {
+                    n = n.saturating_add(inlined_size(cg, candidates, sizes, callee));
+                }
+            }
+        }
     }
-
-    // IN2: small functions → inline
-    stmt_count <= MAX_INLINE_STMTS
+    sizes.insert(id, n);
+    n
 }
 
 /// Inline eligible calls within a single function.
@@ -1479,6 +1514,7 @@ mod tests {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1565,6 +1601,7 @@ mod tests {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1695,6 +1732,7 @@ mod tests {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1764,6 +1802,7 @@ mod tests {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1882,6 +1921,7 @@ mod tests {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -1973,6 +2013,7 @@ mod tests {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -2081,6 +2122,7 @@ mod tests {
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            rack_locals: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
             refused_boxes: Default::default(),
@@ -2116,43 +2158,60 @@ mod tests {
         assert_eq!(fns[0].blocks.len(), blocks_before);
     }
 
-    #[test]
-    fn should_inline_called_once_even_if_large() {
-        let cg_call_count = {
-            let mut m = HashMap::new();
-            m.insert(crate::fid("big_helper"), 1u32);
-            m
-        };
-        // A function called once with 50 statements should still be inlined (IN3)
-        let cg = CallGraph {
-            callees: HashMap::new(),
-            call_count: cg_call_count,
-            stmt_count: {
-                let mut m = HashMap::new();
-                m.insert(crate::fid("big_helper"), 50);
-                m
-            },
-            recursive: std::collections::HashSet::new(),
-        };
-        assert!(should_inline(&cg, crate::fid("big_helper")));
+    /// `name(x) -> i32`, its body `stmts` then `return _1`.
+    fn callee_with(name: &str, stmts: Vec<MirStmt>) -> MirFunction {
+        let mut f = make_simple_callee();
+        f.name = name.to_string();
+        f.id = crate::fid(name);
+        f.blocks[0].statements = stmts;
+        f
+    }
+
+    fn call_to(name: &str) -> MirStmt {
+        MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(LocalId(1)),
+            func: FunctionRef::func(crate::fid(name)),
+            args: vec![MirOperand::Local(LocalId(0))],
+        })
+    }
+
+    fn calls(f: &MirFunction, name: &str) -> bool {
+        f.blocks.iter().flat_map(|b| &b.statements).any(|s| {
+            matches!(&s.kind, MirStmtKind::Call { func, .. } if func.func_id() == Some(crate::fid(name)))
+        })
     }
 
     #[test]
-    fn should_not_inline_large_multi_call() {
-        let cg = CallGraph {
-            callees: HashMap::new(),
-            call_count: {
-                let mut m = HashMap::new();
-                m.insert(crate::fid("big_fn"), 3u32);
-                m
-            },
-            stmt_count: {
-                let mut m = HashMap::new();
-                m.insert(crate::fid("big_fn"), 50);
-                m
-            },
-            recursive: std::collections::HashSet::new(),
-        };
-        assert!(!should_inline(&cg, crate::fid("big_fn")));
+    fn a_function_called_once_inlines_whatever_its_size() {
+        let mut big = make_simple_callee();
+        let stmt = big.blocks[0].statements[0].clone();
+        big.blocks[0].statements = vec![stmt; MAX_INLINE_STMTS + 30];
+        let mut fns = vec![make_caller(), big];
+        let _ = inline_functions(&mut fns, rask_ast::Target::LP64);
+        assert!(!calls(&fns[0], "double"));
+    }
+
+    /// Small is measured with what gets inlined into the function. `mid` is
+    /// two calls to an 8-statement `leaf`, 18 with them in place, so it
+    /// inlines; `top` is two calls to `mid`, 38, so it stays a call. Measured
+    /// on their own statements, `top` was 2 and every level doubled what
+    /// `main` received.
+    #[test]
+    fn small_counts_what_is_inlined_into_the_function() {
+        let stmt = make_simple_callee().blocks[0].statements[0].clone();
+        let leaf = callee_with("leaf", vec![stmt; 8]);
+        let mid = callee_with("mid", vec![call_to("leaf"), call_to("leaf")]);
+        let top = callee_with("top", vec![call_to("mid"), call_to("mid")]);
+        let mut main = make_caller();
+        let call = MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(LocalId(0)),
+            func: FunctionRef::func(crate::fid("top")),
+            args: vec![MirOperand::Constant(MirConst::Int(5))],
+        });
+        main.blocks[0].statements = vec![call.clone(), call];
+        let mut fns = vec![main, top, mid, leaf];
+        let _ = inline_functions(&mut fns, rask_ast::Target::LP64);
+        assert!(calls(&fns[0], "top"), "top is 38 statements inlined, past the limit");
+        assert!(!calls(&fns[1], "mid") && !calls(&fns[1], "leaf"), "mid is 18, under it");
     }
 }

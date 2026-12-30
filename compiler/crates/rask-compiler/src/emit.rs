@@ -1433,7 +1433,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         at,
                     )
                 }
-                Finding::SharedGraphWrite { what, at } => (K::SharedGraphWrite { what }, at),
+                Finding::SharedGraphWrite { what, freed, at } => (K::SharedGraphWrite { what, freed }, at),
                 Finding::StagedFnHoldsLink { at } => (K::StagedFnHoldsLink, at),
                 Finding::PointerDangles { name, pointee, loss, lost_at, at } => {
                     use rask_mir::check::PointerLoss as L;
@@ -1465,6 +1465,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         LinkLoss::RackFreed => MoveReason::LinkRackFreed,
                         LinkLoss::RackOutOfScope => MoveReason::LinkRackOutOfScope,
                         LinkLoss::ElementFreed => MoveReason::LinkElementFreed,
+                        LinkLoss::OwnerDeleted => MoveReason::LinkOwnerDeleted,
                     };
                     let kind = if let Some(reader) = reader {
                         K::LinkReaderDead { reader, link: name, deleted_at, maybe, reason }

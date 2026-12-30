@@ -51,3 +51,6 @@ t_test_isolation.rk :: c — a module-level Shared carries across tests :: relie
 t_spawn_walks_captured_sequence.rk :: conc.async/S6 — a task walking a captured vector as a sequence frees it :: Thread.spawn (sim/B1)
 t_spawn_walks_captured_sequence.rk :: conc.async/S6 — a task folding a captured vector's sequence :: Thread.spawn (sim/B1)
 t_pool_block_lifecycle.rk :: two threads open and close blocks at once :: Thread.spawn (sim/B1)
+t_staged_working_copy.rk :: ST3: a panic after replacing the payload leaves the old one :: Thread.spawn (sim/B1)
+t_staged_working_copy.rk :: ST3: a panic after editing fields in place leaves the old ones :: Thread.spawn (sim/B1)
+t_staged_working_copy.rk :: ST3: a panic after replacing a string leaves the old string :: Thread.spawn (sim/B1)

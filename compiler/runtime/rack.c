@@ -664,6 +664,12 @@ static int holder_names(int32_t kind, void *holder, void *target) {
         return c.found;
     }
     RaskMap *m = (RaskMap *)holder;
+    if (rask_map_keys_are_links(m)) {
+        FindCtx k = { target, 0, 0, NULL };
+        rask_map_each_key(m, find_value_cb, &k);
+        if (k.found) return 1;
+    }
+    if (!rask_map_values_are_links(m)) return 0;
     FindCtx c = { target, 0, rask_map_holds_struct_links(m) != 0, rask_map_val_strs(m) };
     rask_map_each_value(m, find_value_cb, &c);
     return c.found;
@@ -722,12 +728,19 @@ void rask_link_element_gone(RaskVec *v, const void *elem) {
                rask_vec_holds_struct_links(v) != 0, elem);
 }
 
-void rask_link_entry_gone(RaskMap *m, const void *value) {
-    entry_gone(RACK_EDGE_MAP, m, rask_map_val_strs(m),
-               rask_map_holds_struct_links(m) != 0, value);
+void rask_link_entry_gone(RaskMap *m, const void *key, const void *value) {
+    if (rask_map_values_are_links(m)) {
+        entry_gone(RACK_EDGE_MAP, m, rask_map_val_strs(m),
+                   rask_map_holds_struct_links(m) != 0, value);
+    }
+    if (rask_map_keys_are_links(m)) {
+        void *target;
+        memcpy(&target, key, sizeof(target));
+        holder_uncount(RACK_EDGE_MAP, m, target);
+    }
 }
 
-// Same for a `Map<K, Link<T>>` value.
+// Same for a `Map<K, Link<T>>` value, or a `Map<Link<T>, V>` key.
 void rask_link_register_entry(RaskMap *m, void *target) {
     if (!m || rask_link_is_none(target)) return;
     edge_register(RACK_EDGE_MAP, m, target);
@@ -952,14 +965,20 @@ void rask_link_register_vec(RaskVec *v) {
     }
 }
 
+static void register_key_cb(char *key, void *ctx) {
+    void *link;
+    memcpy(&link, key, sizeof(link));
+    if (!rask_link_is_none(link)) edge_register(RACK_EDGE_MAP, (RaskMap *)ctx, link);
+}
+
 void rask_link_register_map(RaskMap *m) {
     if (!m) return;
+    if (rask_map_keys_are_links(m)) rask_map_each_key(m, register_key_cb, m);
     if (rask_map_holds_struct_links(m)) {
         rask_map_each_value(m, register_entry_cb, m);
         return;
     }
-    const RaskElemStrs *strs = rask_map_val_strs(m);
-    if (strs->count > 0 && !rask_elem_strs_are_links(strs)) return;
+    if (!rask_elem_strs_are_links(rask_map_val_strs(m))) return;
     RaskVec *vals = rask_map_values(m);
     int64_t n = rask_vec_len(vals);
     for (int64_t i = 0; i < n; i++) {
@@ -1303,6 +1322,32 @@ static int entry_requires_picked(char *entry, void *ctx) {
     return p->found;
 }
 
+// A map entry picked by its key, when keys are links, or by its value, when
+// values hold links: either way the entry names the node and goes.
+typedef struct {
+    EntryPick pick;
+    int keys;
+    int (*value)(char *value, void *ctx);
+} MapPick;
+
+static int map_entry_picked(char *key, char *value, void *ctx) {
+    MapPick *mp = (MapPick *)ctx;
+    if (mp->keys && entry_is_picked_link(key, &mp->pick)) return 1;
+    return mp->value && mp->value(value, &mp->pick);
+}
+
+static MapPick map_pick(RaskMap *m, int (*names)(void *link, void *ctx), void *ctx) {
+    int structs = rask_map_holds_struct_links(m) != 0;
+    MapPick mp = {
+        .pick = { names, ctx, structs ? rask_map_val_strs(m) : NULL, 0 },
+        .keys = rask_map_keys_are_links(m) != 0,
+        .value = structs ? entry_requires_picked
+               : rask_elem_strs_are_links(rask_map_val_strs(m)) ? entry_is_picked_link
+               : NULL,
+    };
+    return mp;
+}
+
 // Null every edge pointing at `payload` and hand the records back.
 static void fix_incoming(RaskRack *r, char *payload) {
     RackNode *n = node_of(payload);
@@ -1390,17 +1435,14 @@ static void null_heap_in(RaskRack *r, char *payload) {
         }
         case RACK_EDGE_MAP: {
             RaskMap *m = (RaskMap *)e->holder;
+            MapPick mp = map_pick(m, is_link_to, payload);
+            fixed = rask_map_drop_where(m, map_entry_picked, &mp);
             if (rask_map_holds_struct_links(m)) {
-                EntryPick pick = { is_link_to, payload, rask_map_val_strs(m), 0 };
-                fixed = rask_map_drop_where(m, entry_requires_picked, &pick);
                 NullCtx nc = { payload, 0 };
                 NullValuesCtx vc = { rask_map_val_strs(m), &nc };
                 rask_map_each_value(m, null_value_cb, &vc);
                 fixed += nc.fixed;
-                break;
             }
-            EntryPick pick = { is_link_to, payload, NULL, 0 };
-            fixed = rask_map_drop_where(m, entry_is_picked_link, &pick);
             break;
         }
         }
@@ -1520,15 +1562,12 @@ static void null_foreign_out(RaskRack *r, char *payload) {
         case RASK_RACK_FIELD_MAP: {
             RaskMap *m = (RaskMap *)*slot;
             if (!m) break;
+            MapPick mp = map_pick(m, is_foreign_link, r);
+            rask_map_drop_where(m, map_entry_picked, &mp);
             if (rask_map_holds_struct_links(m)) {
-                EntryPick pick = { is_foreign_link, r, rask_map_val_strs(m), 0 };
-                rask_map_drop_where(m, entry_requires_picked, &pick);
                 NullForeignCtx c = { rask_map_val_strs(m), r };
                 rask_map_each_value(m, null_foreign_value_cb, &c);
-                break;
             }
-            EntryPick pick = { is_foreign_link, r, NULL, 0 };
-            rask_map_drop_where(m, entry_is_picked_link, &pick);
             break;
         }
         }
@@ -1612,11 +1651,12 @@ void rask_rack_free(RaskRack *r) {
     }
     // What is left pointing in comes from outside. A node of another rack is
     // nulled, or its own teardown would unlink a record from this rack's
-    // freed headers. A heap record is freed, and leaves its container's chain
-    // so the container doesn't walk it later; a struct slot it names is
-    // nulled too. This rack's own payloads aren't
-    // touched: nothing may read them after this, and #1587 is a place where
-    // something still does.
+    // freed headers. A holder outside the rack loses its links the way a
+    // delete takes them (mem.racks/RK15): a struct slot is nulled, a `Vec` or
+    // `Map` loses the entry, so a list of links into a node's inner rack
+    // doesn't keep them when the node goes (#2901). This rack's own payloads
+    // aren't touched: nothing may read them after this, and #1587 is a place
+    // where something still does.
     for (int64_t i = 0; i < r->high_water; i++) {
         if (i < r->dir_cap && r->directory[i]) {
             char *payload = (char *)r->directory[i];
@@ -1630,19 +1670,7 @@ void rask_rack_free(RaskRack *r) {
                 e->next = NULL;
             }
             n->inline_in = NULL;
-            for (RackEdge *e = n->heap_in, *next; e; e = next) {
-                next = e->next;
-                // A struct field outside the rack — a local's, say, whose
-                // frame forgets it on the way out. Nulled like any other link
-                // into the rack, so that forget finds nothing to follow.
-                if (e->kind == RACK_EDGE_SLOT) {
-                    void **slot = (void **)e->holder;
-                    if (*slot == payload) *slot = RASK_LINK_NONE;
-                }
-                chain_unlink((HeapEdge *)e);
-                rask_free(e);
-            }
-            n->heap_in = NULL;
+            null_heap_in(r, payload);
         }
     }
     HeapEdge *pooled = r->edge_pool;
@@ -1710,14 +1738,21 @@ static void snapshot_remap_value_cb(char *value, void *ctx) {
     rask_elem_links(value, c->strs, snapshot_remap_slot_cb, c->snap);
 }
 
-static void rask_map_remap_link_values(RaskMap *m, const RaskRack *r, void **origin, int64_t n_slots) {
+static void snapshot_remap_key_cb(char *key, void *ctx) {
+    snapshot_remap_slot_cb((void **)key, ctx);
+}
+
+// A link key re-pointed at the copy can sit in another slot (the copy
+// compacts holes), so its entry is placed again.
+static void rask_map_remap_links(RaskMap *m, const RaskRack *r, void **origin, int64_t n_slots) {
     SnapshotCtx ctx = { r, origin, n_slots };
+    if (rask_map_keys_are_links(m)) rask_map_rekey(m, snapshot_remap_key_cb, &ctx);
     if (rask_map_holds_struct_links(m)) {
         SnapshotValuesCtx vc = { rask_map_val_strs(m), &ctx };
         rask_map_each_value(m, snapshot_remap_value_cb, &vc);
-        return;
+    } else if (rask_elem_strs_are_links(rask_map_val_strs(m))) {
+        rask_map_map_values_ptr(m, snapshot_remap_cb, &ctx);
     }
-    rask_map_map_values_ptr(m, snapshot_remap_cb, &ctx);
 }
 
 // The vectors and maps an element owns are copies the snapshot made, and their
@@ -1779,9 +1814,8 @@ static void snapshot_remap_vec(RaskVec *v, SnapshotCtx *sc) {
 }
 
 static void snapshot_remap_map(RaskMap *m, SnapshotCtx *sc) {
-    const RaskElemStrs *strs = rask_map_val_strs(m);
-    if (rask_map_holds_struct_links(m) || rask_elem_strs_are_links(strs)) {
-        rask_map_remap_link_values(m, sc->rack, sc->origin, sc->n_slots);
+    if (rask_map_values_are_links(m) || rask_map_keys_are_links(m)) {
+        rask_map_remap_links(m, sc->rack, sc->origin, sc->n_slots);
         rask_link_register_map(m);
     }
     snapshot_nested_in_map(m, sc);
@@ -1901,7 +1935,7 @@ RaskRack *rask_rack_snapshot(const RaskRack *r) {
                     src_node && cur == *(RaskMap **)(src_node + field_offset(r, f));
                 RaskMap *fresh = shares_original ? rask_map_clone(cur) : cur;
                 *slot = fresh;
-                rask_map_remap_link_values(fresh, r, origin, n_slots);
+                rask_map_remap_links(fresh, r, origin, n_slots);
                 rask_link_register_map(fresh);
                 snapshot_nested_in_map(fresh, &(SnapshotCtx){ r, origin, n_slots });
                 break;

@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// An integer atomic's operations are instructions on the cell, not calls into
+// the runtime (#1639). Each one has to give what the call gave: the result at
+// the payload's width, extended by its sign; arithmetic that wraps in the
+// cell; a max or min that compares the way the type does; a compare-exchange
+// that reports whether it swapped and what it saw.
+
+import sync.Atomic
+import sync.CasFailed
+
+const TOTAL: Atomic<u32> = Atomic<u32>.new(0)
+
+func bump(times: i64) {
+    for i in 0..times {
+        TOTAL.fetch_add(1)
+    }
+}
+
+test "every width wraps in the cell" {
+    let a: Atomic<u8> = Atomic.new(255)
+    assert a.fetch_add(1) == 255
+    assert a.load() == 0
+    let b: Atomic<u16> = Atomic.new(0)
+    assert b.fetch_sub(1) == 0
+    assert b.load() == 65535
+    let c: Atomic<i32> = Atomic.new(2147483647)
+    assert c.fetch_add(1) == 2147483647
+    assert c.load() == -2147483648
+    let d: Atomic<u64> = Atomic.new(18446744073709551615)
+    assert d.fetch_add(2) == 18446744073709551615
+    assert d.load() == 1
+}
+
+test "a negative narrow value comes back negative" {
+    let a: Atomic<i16> = Atomic.new(-5)
+    assert a.load() == -5
+    assert a.swap(-7) == -5
+    assert a.fetch_and(-1) == -7
+    let b: Atomic<i8> = Atomic.new(-100)
+    assert b.fetch_or(0) == -100
+}
+
+test "max and min compare as the type does" {
+    let s: Atomic<i8> = Atomic.new(-3)
+    assert s.fetch_max(2) == -3
+    assert s.load() == 2
+    assert s.fetch_min(-128) == 2
+    assert s.load() == -128
+    let u: Atomic<u8> = Atomic.new(3)
+    assert u.fetch_max(200) == 3
+    assert u.load() == 200
+    assert u.fetch_min(4) == 200
+    assert u.load() == 4
+    let w: Atomic<u32> = Atomic.new(1)
+    w.fetch_max(4294967295)
+    assert w.load() == 4294967295
+}
+
+test "bit operations" {
+    let a: Atomic<u16> = Atomic.new(0b1100)
+    assert a.fetch_and(0b1010) == 0b1100
+    assert a.load() == 0b1000
+    assert a.fetch_or(0b0011) == 0b1000
+    assert a.fetch_xor(0b1111) == 0b1011
+    assert a.load() == 0b0100
+    assert a.fetch_nand(0b0100) == 0b0100
+    assert a.load() == 65531
+}
+
+test "compare-exchange reports what it saw" {
+    let a: Atomic<i16> = Atomic.new(-2)
+    let missed = a.compare_exchange(5, 6)
+    match missed {
+        i16 as _ => { assert false },
+        CasFailed<i16> as f => { assert f.found == -2 },
+    }
+    assert a.load() == -2
+    let hit = a.compare_exchange(-2, 6)
+    assert !(hit is CasFailed<i16>)
+    assert a.load() == 6
+    mut done = false
+    while !done {
+        done = !(a.compare_exchange_weak(6, 7) is CasFailed<i16>)
+    }
+    assert a.load() == 7
+}
+
+test "tasks on several workers add without losing one" {
+    using Multitasking {
+        TOTAL.store(0)
+        let a = spawn { bump(20000) }
+        ensure a.detach()
+        let b = spawn { bump(20000) }
+        ensure b.detach()
+        let c = spawn { bump(20000) }
+        ensure c.detach()
+        let d = spawn { bump(20000) }
+        ensure d.detach()
+        a.join()!
+        b.join()!
+        c.join()!
+        d.join()!
+        assert TOTAL.load() == 80000
+    }
+}

@@ -9,6 +9,7 @@
 
 import memory.Rack
 import memory.Link
+import string.StringView
 
 enum Fault {
     Bad
@@ -183,4 +184,78 @@ test "a container whose type was inferred from its literal" {
     assert "{vp:debug}" == "[Pt(x: 1, y: 2.5)]"
     let m = Map.from([("k", 1.5)])
     assert "{m:debug}" == "Map \{ \"k\": 1.5 \}"
+}
+
+struct Line {
+    text: StringView
+    n: i64
+}
+
+test "G6 — a struct that reads as a field renders as that field" {
+    let s = "  hi  "
+    assert "{s.trim():debug}" == "\"hi\""
+    let l = Line(text: s.trim().view(), n: 1)
+    assert "{l:debug}" == "Line(text: \"hi\", n: 1)"
+}
+
+@reads_as(text)
+struct Tagged {
+    text: string
+    n: i64
+}
+
+extend Tagged {
+    func debug(self) -> string {
+        return "Tagged<{self.n}>"
+    }
+}
+
+@reads_as(name)
+struct Named {
+    name: string
+    next: Link<Named>?
+}
+
+struct HoldsNamed {
+    n: Link<Named>?
+}
+
+test "G3 — a type's own debug wins over the field it reads as" {
+    let t = Tagged(text: "t", n: 7)
+    assert "{t:debug}" == "Tagged<7>"
+    assert format("{:debug}", t) == "Tagged<7>"
+    assert "{(t, 1):debug}" == "(Tagged<7>, 1)"
+}
+
+test "G6 — a link to a node that reads as a field renders as that field" {
+    mut r = Rack<Named>.new()
+    let a = r.insert(Named(name: "na", next: none))
+    let b = r.insert(Named(name: "nb", next: a))
+    assert "{a:debug}" == "\"na\""
+    assert "{b:debug}" == "\"nb\""
+    assert "{HoldsNamed(n: a):debug}" == "HoldsNamed(n: \"na\")"
+    assert "{Vec.from([a]):debug}" == "[\"na\"]"
+}
+
+struct Ss {
+    v: bool
+    kids: Vec<i64>
+}
+
+struct Gg<T> {
+    flag: bool
+    item: T
+    n: i64
+}
+
+enum Ev {
+    Hit(ok: bool, who: string, n: i64)
+}
+
+test "fields print in the order the type declares them (#2922)" {
+    assert "{Ss(v: true, kids: Vec.new()):debug}" == "Ss(v: true, kids: [])"
+    let g = Gg(flag: false, item: "x", n: 3)
+    assert "{g:debug}" == "Gg(flag: false, item: \"x\", n: 3)"
+    let e = Ev.Hit(ok: true, who: "a", n: 2)
+    assert "{e:debug}" == "Ev.Hit(ok: true, who: \"a\", n: 2)"
 }

@@ -95,6 +95,15 @@ impl TypeChecker {
     pub(super) fn check_fn(&mut self, f: &FnDecl) {
         // The type parameters of the type a method is for, already in scope.
         let owner = self.types.type_params_in_scope();
+        // A stdlib interface's default copied into a program type is the
+        // stdlib's code, written against the stdlib's names (#1624).
+        self.with_fn_type_params(f, |this| this.in_code_at(f.span, |this| this.check_fn_scoped(f, &owner)));
+    }
+
+    /// Run `body` with `f`'s own type parameters in scope, the ones its
+    /// `<…>` declares and the single letters its signature implies, on top
+    /// of whatever encloses it.
+    pub(super) fn with_fn_type_params<R>(&mut self, f: &FnDecl, body: impl FnOnce(&mut Self) -> R) -> R {
         let declared: Vec<String> = f.type_params.iter().map(|tp| tp.name.clone()).collect();
         // A name the block already has is the block's: a copy checked at its
         // receiver's types has it bound, and pushing it again as a parameter
@@ -106,10 +115,9 @@ impl TypeChecker {
             .collect();
         let outer = self.types.push_type_params(declared);
         let _ = self.types.push_implied_type_params(implied);
-        // A stdlib interface's default copied into a program type is the
-        // stdlib's code, written against the stdlib's names (#1624).
-        self.in_code_at(f.span, |this| this.check_fn_scoped(f, &owner));
+        let out = body(self);
         self.types.pop_type_params(outer);
+        out
     }
 
     fn check_fn_scoped(&mut self, f: &FnDecl, owner: &[String]) {
@@ -233,6 +241,8 @@ impl TypeChecker {
             Type::Result { err, .. } => matches!(self.ctx.apply(err), Type::Var(_)),
             _ => false,
         };
+        let old_held_returns =
+            std::mem::replace(&mut self.held_returns, matches!(resolved_for_accum, Type::Var(_)).then(Vec::new));
 
         // UF1: unsafe func body is implicitly unsafe
         let was_unsafe = self.in_unsafe;
@@ -387,6 +397,50 @@ impl TypeChecker {
             }
         }
 
+        // GC7: with the whole return open, the returns were held back. An
+        // error-typed one (`return Bad(n: n)`) beside a success makes the
+        // function `T or E`: the success side from the other returns, the
+        // error side collected like a `try`'s. Then each return is coerced
+        // as it would have been, in order (#2912).
+        //
+        // A success is a return of anything else, a bare `return`, or the
+        // end of the body (`void or E`). `none` is neither: it makes a `T?`
+        // below. A recursive `return f(n - 1)` is the function's own open
+        // type and says nothing. With no success at all the function returns
+        // the error type bare: every enum has `message()` (ER6), so
+        // `return Color.Red` is error-typed, and `func not_found(k) { return
+        // NotFound(key: k) }` builds an error for its callers to use. Made a
+        // union, their success side was never filled and every caller broke.
+        let mut error_return_spans = Vec::new();
+        if let Some(held) = self.held_returns.take() {
+            let ret = self.current_return_type.clone().expect("set above");
+            let own = self.ctx.apply(&ret);
+            let mut returns_an_error = false;
+            let mut returns_a_success = false;
+            for (ty, _, span) in &held {
+                let ty = self.ctx.apply(ty);
+                if ty == own || ty == Type::None {
+                    continue;
+                }
+                if self.is_error_typed(&self.resolve_named(&ty)) {
+                    returns_an_error = true;
+                    error_return_spans.push(*span);
+                } else {
+                    returns_a_success = true;
+                }
+            }
+            let falls_off = !self.has_explicit_return(&f.body);
+            if returns_an_error && (returns_a_success || falls_off) && matches!(own, Type::Var(_)) {
+                let ok = if returns_a_success { self.ctx.fresh_var() } else { Type::Unit };
+                let shape = Type::Result { ok: Box::new(ok), err: Box::new(self.ctx.fresh_var()) };
+                let _ = self.unify(&shape, &ret, f.span);
+            }
+            for (ty, node, span) in held {
+                self.coerce_into(rask_ast::coercion::CoercionSite::Return, ty, ret.clone(), node, span);
+            }
+            self.solve_constraints();
+        }
+
         // ER20: Finalize error union from accumulated error types
         if self.accumulate_errors && !self.inferred_errors.is_empty() {
             let ret = self.current_return_type.as_ref().unwrap().clone();
@@ -447,7 +501,16 @@ impl TypeChecker {
                     };
                     let return_ty = Type::option(ok.clone());
                     for (ty, span) in failures {
-                        if whole_return_at(span) {
+                        // `return Bad(n: n)` beside a `none`: no `try` to
+                        // blame, just a value the `T?` can't hold.
+                        if error_return_spans.contains(&span) {
+                            self.errors.push(TypeError::Mismatch {
+                                expected: return_ty.clone(),
+                                found: self.ctx.apply(&ty),
+                                span,
+                                convert: Default::default(),
+                            });
+                        } else if whole_return_at(span) {
                             self.errors.push(TypeError::Mismatch {
                                 expected: return_ty.clone(),
                                 found: Type::Result { ok: Box::new(ok.clone()), err: Box::new(self.ctx.apply(&ty)) },
@@ -576,6 +639,7 @@ impl TypeChecker {
         self.accumulate_errors = old_accumulate;
         self.inferred_errors = old_inferred_errors;
         self.whole_error_returns = old_whole_error_returns;
+        self.held_returns = old_held_returns;
 
         // @no_alloc enforcement: scan body for heap allocations
         if f.attrs.iter().any(|a| a.is("no_alloc")) {
@@ -1130,27 +1194,32 @@ impl TypeChecker {
 
     /// GC9's `take self`: does the body give the receiver away? Read off the
     /// declarations, for a place that is `self` or a field chain off it and
-    /// isn't Copy:
+    /// isn't Copy — or a local bound to one (`let n = self.tags`), which is a
+    /// view of the same storage:
     ///
-    /// - `return self.items`. Under a borrowed `self` that's the caller's
-    ///   value handed out under a second name (E0872).
-    /// - `Stats(tags: self.tags)`, `(self.tags, 1)`, `[self.tags]`: the new
-    ///   value would share the field with the caller's (E0909).
-    /// - `self.done()` where `done` is `take self`, written or inferred.
+    /// - `return self.items`, `return n`, or either as a branch of a returned
+    ///   `if` or `match`. Under a borrowed `self` that's the caller's value
+    ///   handed out under a second name (E0872).
+    /// - `Stats(tags: self.tags)`, `(self.tags, 1)`, `[self.tags]`,
+    ///   `Wrap.One(self.tags)`: the new value would share the field with the
+    ///   caller's (E0909).
+    /// - `self.done()` or `self.inner.finish()` where the method is
+    ///   `take self`, written or inferred: the call moves the place.
     ///
-    /// Anything subtler (a `take` argument, a local bound to a field and then
-    /// returned) isn't inferred; the ownership check still refuses it and its
-    /// fix says to write `take self`. A `@resource` receiver isn't inferred
-    /// either: the interpreter's leak tracking reads `take self` off the
-    /// syntax, so an inferred one would be reported as never consumed.
-    /// Workaround; #2915 hands the decision to the interpreter and drops it.
+    /// Anything subtler (a `take` argument to a function) isn't inferred; the
+    /// ownership check still refuses it and its fix says to write
+    /// `take self`.
     pub(super) fn body_gives_away_self(&self, body: &[Stmt], self_ty: &Type) -> bool {
-        if self.types.is_linear_value(self_ty) {
-            return false;
-        }
         struct Scan<'c> {
             checker: &'c TypeChecker,
             self_ty: &'c Type,
+            /// Locals bound to a self place, by symbol: an inner block's
+            /// `let n = self.tags` is not the `n` read after the block.
+            views: std::collections::HashSet<rask_resolve::SymbolId>,
+            /// The first walk only finds the views, so a `let` inside a
+            /// returned `if` is known when the second walk reaches the
+            /// `return`.
+            collecting: bool,
             found: bool,
         }
         impl Scan<'_> {
@@ -1167,6 +1236,51 @@ impl TypeChecker {
                         .is_some_and(|ty| !self.copies(&ty))
             }
 
+            /// A self place, or a local that views one.
+            fn self_storage(&self, e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::Ident(_) => self
+                        .checker
+                        .resolved
+                        .resolutions
+                        .get(&e.id)
+                        .is_some_and(|s| self.views.contains(s)),
+                    _ => self.moves_self_place(e),
+                }
+            }
+
+            /// Does returning `e` hand out self storage? Looks through the
+            /// branches of an `if` or `match` to the value each ends in.
+            fn yields_self_storage(&self, e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::If { then_branch, else_branch, .. } => {
+                        self.yields_self_storage(then_branch)
+                            || else_branch.as_ref().is_some_and(|b| self.yields_self_storage(b))
+                    }
+                    ExprKind::IfLet { then_branch, else_branch, .. } => {
+                        self.yields_self_storage(then_branch)
+                            || else_branch.as_ref().is_some_and(|b| self.yields_self_storage(b))
+                    }
+                    ExprKind::Match { arms, .. } => arms.iter().any(|a| self.yields_self_storage(&a.body)),
+                    ExprKind::Block(stmts) => match stmts.last().map(|s| &s.kind) {
+                        Some(StmtKind::Expr(tail)) => self.yields_self_storage(tail),
+                        _ => false,
+                    },
+                    _ => self.self_storage(e),
+                }
+            }
+
+            /// `Name.Variant(…)`, which parses as a method call on `Name`,
+            /// where `Name` is an enum with that variant.
+            fn is_variant_ctor(&self, object: &Expr, field: &str) -> bool {
+                let ExprKind::Ident(name) = &object.kind else { return false };
+                let Some(id) = self.checker.types.get_type_id(name) else { return false };
+                matches!(
+                    self.checker.types.get(id),
+                    Some(rask_types::TypeDef::Enum { variants, .. }) if variants.iter().any(|v| v.0 == field)
+                )
+            }
+
             /// Copy, with the bounds the method and its block put on their
             /// parameters: `T` moves, `T: Copy` doesn't.
             fn copies(&self, ty: &Type) -> bool {
@@ -1180,18 +1294,29 @@ impl TypeChecker {
         }
         impl<'a> rask_ast::visit::Visit<'a> for Scan<'_> {
             fn expr(&mut self, e: &'a Expr) -> bool {
+                if self.collecting {
+                    return true;
+                }
                 match &e.kind {
                     // A closure's `return` is the closure's.
                     ExprKind::Closure { .. } => return false,
-                    ExprKind::StructLit { fields, .. } if fields.iter().any(|f| self.moves_self_place(&f.value)) => {
+                    ExprKind::StructLit { fields, .. } if fields.iter().any(|f| self.self_storage(&f.value)) => {
                         self.found = true;
                     }
-                    ExprKind::Tuple(parts) | ExprKind::Array(parts) if parts.iter().any(|p| self.moves_self_place(p)) => {
+                    ExprKind::Tuple(parts) | ExprKind::Array(parts) if parts.iter().any(|p| self.self_storage(p)) => {
+                        self.found = true;
+                    }
+                    ExprKind::MethodCall { object, method, args, .. }
+                        if self.is_variant_ctor(object, method) && args.iter().any(|a| self.self_storage(&a.expr)) =>
+                    {
                         self.found = true;
                     }
                     ExprKind::MethodCall { object, method, .. }
-                        if matches!(&object.kind, ExprKind::Ident(n) if n == "self")
-                            && self.checker.method_takes_self_ty(self.self_ty, method) =>
+                        if (matches!(&object.kind, ExprKind::Ident(n) if n == "self") || self.moves_self_place(object))
+                            && self
+                                .checker
+                                .self_place_type(object, self.self_ty)
+                                .is_some_and(|ty| self.checker.method_takes_self_ty(&ty, method)) =>
                     {
                         self.found = true;
                     }
@@ -1200,15 +1325,25 @@ impl TypeChecker {
                 !self.found
             }
             fn stmt(&mut self, st: &'a Stmt) -> bool {
-                if let StmtKind::Return(Some(e)) = &st.kind {
-                    if self.moves_self_place(e) {
-                        self.found = true;
+                match &st.kind {
+                    StmtKind::Let { init, .. } | StmtKind::Mut { init, .. } if self.collecting => {
+                        if self.self_storage(init) {
+                            if let Some(&sym) = self.checker.resolved.statement_symbols.get(&st.id) {
+                                self.views.insert(sym);
+                            }
+                        }
                     }
+                    StmtKind::Return(Some(e)) if !self.collecting && self.yields_self_storage(e) => {
+                        self.found = true
+                    }
+                    _ => {}
                 }
                 !self.found
             }
         }
-        let mut scan = Scan { checker: self, self_ty, found: false };
+        let mut scan = Scan { checker: self, self_ty, views: Default::default(), collecting: true, found: false };
+        rask_ast::visit::visit_body(body, &mut scan);
+        scan.collecting = false;
         rask_ast::visit::visit_body(body, &mut scan);
         scan.found
     }
