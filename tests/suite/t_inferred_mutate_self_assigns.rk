@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A private method whose bare `self` is assigned as a whole is `mutate self`
+// (GC9). The checker inferred that, but both backends still bound `self` as a
+// read-only borrow: `self = Pt(...)` replaced a local copy and the caller's
+// value never changed (#2969). Now an inferred `mutate self` is passed and
+// bound exactly like a written one.
+
+struct Pt {
+    x: i64
+    s: string
+
+    func zero(self) {
+        self = Pt(x: 0, s: "z")
+    }
+}
+
+struct Box2 {
+    label: string
+}
+
+extend Box2 {
+    func relabel(self, to: string) {
+        self = Box2(label: to)
+    }
+
+    // Mutates only by calling another inferred-mutate method.
+    func relabel_twice(self) {
+        self.relabel("one")
+        self.relabel("two")
+    }
+}
+
+enum Tree {
+    Leaf(string)
+    Node(Vec<string>)
+
+    func reset(self) {
+        self = Tree.Leaf("reset")
+    }
+
+    func count(self) -> usize {
+        match self {
+            Tree.Leaf => return 1
+            Tree.Node(v) => return v.len()
+        }
+    }
+}
+
+test "assigning self in a struct body reaches the caller" {
+    mut p = Pt(x: 7, s: "a")
+    p.zero()
+    assert p.x == 0
+    assert p.s == "z"
+}
+
+test "assigning self in an extend block reaches the caller" {
+    mut b = Box2(label: "start")
+    b.relabel("next")
+    assert b.label == "next"
+}
+
+test "a method that only calls a mutating method mutates too" {
+    mut b = Box2(label: "start")
+    b.relabel_twice()
+    assert b.label == "two"
+}
+
+test "assigning self in an enum body reaches the caller" {
+    mut v = Vec.new()
+    v.push("a")
+    v.push("b")
+    mut t = Tree.Node(v)
+    assert t.count() == 2
+    t.reset()
+    assert t.count() == 1
+}
+
+test "a field of a struct is the place that changes" {
+    mut ps = Vec.new()
+    ps.push(Pt(x: 3, s: "c"))
+    ps[0].zero()
+    assert ps[0].x == 0
+}

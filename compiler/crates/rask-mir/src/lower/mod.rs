@@ -144,7 +144,7 @@ fn scalar_mutate_params(
     f.params
         .iter()
         .map(|p| {
-            if (native && p.name == "self") || !p.is_mutate {
+            if (native && p.name == "self") || !param_is_mutate(f, p, ctx) {
                 return None;
             }
             let ty = param_mir_type(p, sig, ctx)?;
@@ -164,7 +164,7 @@ fn aggregate_mutate_params(
     f.params
         .iter()
         .map(|p| {
-            if !p.is_mutate {
+            if !param_is_mutate(f, p, ctx) {
                 return false;
             }
             let Some(ty) = param_mir_type(p, sig, ctx) else { return false };
@@ -5991,7 +5991,8 @@ impl<'a> MirLowerer<'a> {
             // write back through it. Register the param local as a pointer; reads
             // load and writes store through it, keyed by the recorded scalar type.
             let is_take = param_is_take(fn_decl, param, ctx);
-            let scalar_mutate = param.is_mutate
+            let is_mutate = param_is_mutate(fn_decl, param, ctx);
+            let scalar_mutate = is_mutate
                 && crate::lower::stmt::mutate_param_needs_own_pointer(
                     param.name == "self" && fn_decl.body_lives_elsewhere(),
                     &param_ty,
@@ -6003,7 +6004,7 @@ impl<'a> MirLowerer<'a> {
             let local_id = lowerer.builder.add_param(
                 param.name.clone(),
                 declared_ty,
-                rask_ast::ty::ParamMode::from_flags(is_take, param.is_mutate),
+                rask_ast::ty::ParamMode::from_flags(is_take, is_mutate),
             );
             let linear = checked_param.as_ref().is_some_and(|t| ctx.type_defs.is_linear_value(t));
             let declared_ty = ctx
@@ -6047,7 +6048,7 @@ impl<'a> MirLowerer<'a> {
             lowerer.locals.insert(param.name.clone(), (local_id, local_ty));
             {
                 let meta = lowerer.local_meta.entry(param.name.clone()).or_default();
-                if param.is_mutate {
+                if is_mutate {
                     meta.assigns_through = true;
                 }
                 if scalar_mutate {
@@ -7904,12 +7905,18 @@ fn param_is_take(f: &rask_ast::decl::FnDecl, p: &rask_ast::decl::Param, ctx: &Mi
 /// than walking the body again — one implementation of GC9, not two that drift.
 fn method_mutates_self(f: &rask_ast::decl::FnDecl, ctx: &MirContext) -> bool {
     let Some(p) = f.params.first() else { return false };
-    if p.name != "self" {
-        return false;
-    }
-    // Written in the signature, or an inferred `take self`.
-    if p.is_mutate || param_is_take(f, p, ctx) {
+    p.name == "self" && (param_is_take(f, p, ctx) || param_is_mutate(f, p, ctx))
+}
+
+/// Is this parameter `mutate`? Written, or for `self` inferred by the checker
+/// (GC9). An inferred one is passed and bound exactly as a written one, so
+/// `self = Pt(...)` reaches the caller's value, not a local copy (#2969).
+fn param_is_mutate(f: &rask_ast::decl::FnDecl, p: &rask_ast::decl::Param, ctx: &MirContext) -> bool {
+    if p.is_mutate {
         return true;
+    }
+    if p.name != "self" || p.is_take {
+        return false;
     }
     match ctx.mutate_self_fns {
         Some(set) => set.contains(&f.id),
