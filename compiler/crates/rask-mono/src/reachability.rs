@@ -1253,6 +1253,7 @@ impl<'a> Monomorphizer<'a> {
             // `Two<*c_int, string>` is its own instance (#2444): a method
             // on it has to be too, or its body expects the shared layout.
             Type::RawPtr(inner) => Some(Type::RawPtr(Box::new(Self::nameable_type(inner, types)?))),
+            Type::ArrayView(elem) => Some(Type::ArrayView(Box::new(Self::nameable_type(elem, types)?))),
             Type::Union(members) => Some(Type::Union(
                 members.iter().map(|m| Self::nameable_type(m, types)).collect::<Option<_>>()?,
             )),
@@ -2081,11 +2082,11 @@ impl<'a> Monomorphizer<'a> {
                     self.visit_stmt(s);
                 }
             }
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 for s in body {
                     self.visit_stmt(s);
                 }
-                if let Some((_param, handler)) = else_handler {
+                if let Some((_param, handler)) = catch_handler {
                     for s in handler {
                         self.visit_stmt(s);
                     }

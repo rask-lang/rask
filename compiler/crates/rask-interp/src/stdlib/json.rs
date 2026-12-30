@@ -1207,11 +1207,9 @@ fn json_to_typed(
     }
 
     // A newtype reads as the value it wraps, then wraps it.
-    if let Type::Named(id) = ty {
-        if let Some(rask_types::TypeDef::NominalAlias { underlying, .. }) = cx.interp.types.get(*id) {
-            let inner = json_to_typed(json, &underlying.clone(), path, cx)?;
-            return Ok(cx.interp.wrap_as_newtype(ty, inner));
-        }
+    if let Some(wraps) = cx.interp.types.newtype_wraps(ty) {
+        let inner = json_to_typed(json, &wraps, path, cx)?;
+        return Ok(cx.interp.wrap_as_newtype(ty, inner));
     }
 
     let raw = unwrap_json_value(json);

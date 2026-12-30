@@ -53,6 +53,44 @@ func relay_same<T>(b: Bag, take v: T) -> T {
     return b.second(7, v, 1)
 }
 
+// A generic caller of generic methods: the same `T` on both sides with a
+// left-out return, a length-generic caller, a written `comptime` value
+// from a caller generic over a type (#3136 review, for methods).
+struct Kit {
+    k: i64
+
+    func wrap<T>(self, take a: T, n) {
+        mut out: Vec<T> = Vec.new()
+        out.push(a)
+        let _q = n
+        return out
+    }
+
+    func lp<comptime N: usize>(self, a: [i64; N], x) -> usize {
+        return N + x
+    }
+
+    func tag<comptime N: i64>(self, take x) -> i64 {
+        let _x = x
+        return N
+    }
+}
+
+func kit_wrap<T>(take t: T) {
+    let kit = Kit(k: 1)
+    return kit.wrap(t, 0)
+}
+
+func kit_len<comptime N: usize>(a: [i64; N]) -> usize {
+    let kit = Kit(k: 1)
+    return kit.lp(a, 100)
+}
+
+func kit_tag<M>(take n: M) -> i64 {
+    let kit = Kit(k: 1)
+    return kit.tag<3>(n)
+}
+
 test "the untyped parameter meets the call's T" {
     let b = Bag(n: 1)
     mut v: Vec<i64> = Vec.new()
@@ -100,4 +138,17 @@ test "a comptime value in a method copy" {
     let b = Bag(n: 1)
     assert b.rep<3>(4) == 7
     assert b.rep<5>(4) == 9
+}
+
+test "generic callers of generic method copies" {
+    let s = kit_wrap("abc")
+    assert s[0] == "abc"
+    let f = kit_wrap(2.5)
+    assert f[0] == 2.5
+    let a3: [i64; 3] = [1, 2, 3]
+    let a5: [i64; 5] = [1, 2, 3, 4, 5]
+    assert kit_len(a3) == 103
+    assert kit_len(a5) == 105
+    assert kit_tag("s") == 3
+    assert kit_tag(1.5) == 3
 }

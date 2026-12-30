@@ -1467,6 +1467,7 @@ impl ToDiagnostic for crate::TypeError {
                         "keep the value somewhere writable: a `mut` local, or a field of a value you own".to_string(),
                     ),
                     K::Let | K::Mut | K::MutateParam => ("a `let` binding".to_string(), format!("declare it `mut {name} = …`")),
+                    K::WithView => unreachable!("a `with` cut binding is writable"),
                 };
                 Diagnostic::error(format!("`take` would empty `{name}`, which is {what}"))
                     .with_code("E0366")
@@ -2495,6 +2496,17 @@ impl ToDiagnostic for crate::TypeError {
                     }
                     _ => None,
                 };
+                // A type parameter is one value of an unknown type; a body
+                // that walks it wants the collection's type.
+                let param_fix = match shape {
+                    crate::checker::NotIterableShape::TypeParam { source } => {
+                        let name = source.as_deref().unwrap_or("items");
+                        Some(format!(
+                            "take the collection, not one value: `{name}: Vec<{ty}>`, or `{name}: Sequence<{ty}>` for any walkable source"
+                        ))
+                    }
+                    _ => None,
+                };
                 diag = match ty.as_str() {
                     // A string is a sequence, just not of itself.
                     "string" => diag.with_fix("ask for the elements: `for c in s.chars()`"),
@@ -2502,6 +2514,7 @@ impl ToDiagnostic for crate::TypeError {
                     _ if is_number => diag.with_fix("count with a range: `for i in 0..n`"),
                     // A box isn't walked through; its payload is.
                     _ if heap_fix.is_some() => diag.with_fix(heap_fix.unwrap_or_default()),
+                    _ if param_fix.is_some() => diag.with_fix(param_fix.unwrap_or_default()),
                     // A channel end has no elements to walk: you ask it for
                     // the next value, and it tells you when the channel closed.
                     _ if *shape == crate::checker::NotIterableShape::ChannelEnd => diag.with_fix(
@@ -2737,10 +2750,10 @@ impl ToDiagnostic for crate::TypeError {
                             "an encode is `self` and nothing else. What it returns is what gets written\n\n  func encode(self) -> Wire { … }".to_string(),
                         ),
                     },
-                    P::NotPlain => match hook {
+                    P::NotPlain { wire } => match hook {
                         WireHook::Decode => (
                             "the parameter is `mutate` or `take`".to_string(),
-                            "write the parameter plain, `raw: u16`. The decoder built the value, so it is the one that releases it after `decode` answers".to_string(),
+                            format!("write the parameter plain, `func decode(raw: {}) -> …`. The decoder built the value, so it is the one that releases it after `decode` answers", wire.as_deref().unwrap_or("Wire")),
                         ),
                         WireHook::Encode => (
                             "`self` is `mutate` or `take`".to_string(),
@@ -3025,6 +3038,15 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("a type has one method per name (type.generics/MN1), and the block read last used to win without a word, so reordering two files changed what a program did. This is a rule about one name, not about who owns the type or the interface: there is no orphan rule [type.generics/MN2]")
             }
 
+            BinaryMethodClash { ty, method, first, span } => {
+                Diagnostic::error(format!("`{}` is `@binary`, so it already has `{}`", ty, method))
+                    .with_code("E1039")
+                    .with_primary(*span, "defined again here")
+                    .with_secondary(*first, format!("`@binary` writes `{}` from the fields", method))
+                    .with_fix(format!("rename this method, or drop it and use the generated `{}`", method))
+                    .with_why("a `@binary` struct gets `build`, `build_into`, `parse` and `from_bytes` written from its field specifiers (type.binary/G1–G3), and a type has one method per name [type.generics/MN2]")
+            }
+
             BuiltinMethodClash { ty, method, interface, span } => {
                 Diagnostic::error(format!("`{}` already has `{}` from the standard library", ty, method))
                     .with_code("E0806")
@@ -3048,6 +3070,31 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, format!("`{}` doesn't ask for this", base))
                     .with_fix(format!("move it to the type's own block:\n    extend {} {{ func {}(…) }}", ty, method))
                     .with_why(format!("an `implements` block is the contract: a reader sees exactly what `{}` asks of `{}` and nothing else, so a plain method lives in `extend {} {{ }}` [type.generics/CD2]", base, ty, ty))
+            }
+
+            // A compiler-provided type, which has no declaration to name
+            // its parameters.
+            TypeArgKind { name, param, wants_length: false, found, span } if param.is_empty() => {
+                Diagnostic::error(format!("`{name}` takes types, and `{found}` is not one"))
+                    .with_code("E1038")
+                    .with_primary(*span, "a length where a type goes")
+                    .with_fix(format!("write a type, as in `{name}<i64>`"))
+                    .with_why(format!("`{name}` is built into the compiler, and every parameter it has stands for a type"))
+            }
+            TypeArgKind { name, param, wants_length: false, found, span } => {
+                let what = if found.chars().all(|c| c.is_ascii_digit()) { "a number" } else { "a `comptime` length" };
+                Diagnostic::error(format!("`{name}`'s `{param}` is a type, and `{found}` is {what}"))
+                    .with_code("E1038")
+                    .with_primary(*span, "a length where a type goes")
+                    .with_fix(format!("write a type for `{param}`, as in `{name}<i64>`"))
+                    .with_why(format!("`{param}` is a type parameter: it stands for a type. Only a parameter declared `comptime {param}: usize` takes a number"))
+            }
+            TypeArgKind { name, param, wants_length: true, found, span } => {
+                Diagnostic::error(format!("`{name}`'s `{param}` is a `comptime` length, and `{found}` is a type"))
+                    .with_code("E1038")
+                    .with_primary(*span, "a type where a number goes")
+                    .with_fix(format!("write a number for `{param}`, as in `{name}<4>`"))
+                    .with_why(format!("`{param}` is declared `comptime {param}: usize`: it stands for a length known while compiling, not a type"))
             }
 
             TypeArgCount { name, params, expected, found, site, span } => {
@@ -3473,6 +3520,67 @@ impl ToDiagnostic for crate::TypeError {
                     ))
                     .with_fix(format!("`(<receiver>.{})(…)`, or bind it to a name first", field))
                     .with_why("method calls resolve against the type's extend blocks, and a field isn't in one. A single swappable behaviour is usually an interface — `any Handler` — which gives the call the spelling it wants [type.structs/M6]")
+            }
+
+            ArrayViewWrite { how, span } => {
+                use crate::checker::ArrayViewWriteKind as W;
+                match how {
+                    W::With => Diagnostic::error("`with` over an element of a `[T]`, which is read-only")
+                        .with_code("E1023")
+                        .with_primary(*span, "the block writes this element back when it ends")
+                        .with_fix("index the element to read it, or use `with` on the array it was cut from")
+                        .with_why(
+                            "a `with` binding is written back into its source, and a `[T]` only \
+                             reads. Many of them can view one array at once [type.arrays/AR4, AR6]",
+                        ),
+                    W::Assign | W::ForMutate => Diagnostic::error(if *how == W::Assign {
+                        "this writes through a `[T]`, which is read-only"
+                    } else {
+                        "`for mutate` over a `[T]`, which is read-only"
+                    })
+                    .with_code("E1023")
+                    .with_primary(*span, "a read-only view of another array's elements")
+                    .with_fix("write through the array it was cut from (`v[i] = x`, `for mutate x in v`), or take the view as a `mutate` parameter: `func f(mutate xs: [T])`")
+                    .with_why(
+                        "a `[T]` bound with `let`, passed plainly or held in a value only reads. \
+                         Many of them can view one array at once, so a write through one would \
+                         change what the others see [type.arrays/AR4, AR6]",
+                    ),
+                    W::TakeParam => Diagnostic::error("a `take` parameter can't be a `[T]`")
+                        .with_code("E1024")
+                        .with_primary(*span, "a `[T]` owns none of its elements, so there's nothing to give")
+                        .with_fix("drop the keyword to read the elements, or take the `Vec<T>` itself to own them")
+                        .with_why(
+                            "a `[T]` lives only as long as the array it was cut from, and a `take` \
+                             parameter may keep what it's given past the call [type.arrays/AR4]",
+                        ),
+                }
+            }
+
+            RepointArrayView { name, span } => {
+                Diagnostic::error(format!("`{name}` is a writable `[T]` and can't be pointed at other elements"))
+                    .with_code("E1034")
+                    .with_primary(*span, format!("this would make `{name}` view another array"))
+                    .with_fix(format!("write the elements one by one (`for mutate x in {name}`, `{name}[i] = x`) or with a method"))
+                    .with_why(
+                        "a writable `[T]` is lent: a `mutate` parameter or a `with` binding names \
+                         elements the caller or the source still owns. Pointing it elsewhere \
+                         wouldn't write those elements, and nothing would see the change \
+                         [type.arrays/AR6, AR7]",
+                    )
+            }
+
+            WithCutSourceUsed { source_name, binding, with_span, span } => {
+                Diagnostic::error(format!("`{source_name}` is reached only through `{binding}` inside this `with`"))
+                    .with_code("E1035")
+                    .with_primary(*span, format!("`{source_name}` is lent to `{binding}` until the block ends"))
+                    .with_secondary(*with_span, "lent here")
+                    .with_fix(format!("use `{binding}`, or move this after the block; `{source_name}.len()` is fine"))
+                    .with_why(
+                        "inside `with v[a..b] as part`, `part` is the one writable name for those \
+                         elements. Reading or passing `v` would see them change under it, and \
+                         writing it would write them behind `part`'s back [type.arrays/AR7]",
+                    )
             }
 
             TakeOnCopyType { param, ty, span } => {
@@ -4069,9 +4177,9 @@ impl ToDiagnostic for crate::TypeError {
                 Diagnostic::error(format!("`try` can\'t be used {}", region))
                     .with_code("E0847")
                     .with_primary(*span, "there is no caller to propagate an error to from here")
-                    .with_help("drop the `try` and handle the error where it happens: `ensure f.close() else |e| { log(e.message()) }`")
+                    .with_help("drop the `try` and handle the error where it happens: `ensure f.close() catch e => { log(e.message()) }`")
                     .with_fix("remove `try`")
-                    .with_why("cleanup runs at scope exit, after the function has already decided what it returns — an error raised there has nowhere to go, so ensure ignores it by default and `else |e|` is how you see it [ctrl.ensure/ER3-ER4]")
+                    .with_why("cleanup runs at scope exit, after the function has already decided what it returns — an error raised there has nowhere to go, so ensure ignores it by default and `catch e =>` is how you see it [ctrl.ensure/ER3-ER4]")
             }
             TryInUnwrapMessage { span } => {
                 Diagnostic::error("`try` can't be used inside an unwrap message")
@@ -4898,13 +5006,12 @@ impl ToDiagnostic for crate::TypeError {
                             .to_string(),
                         Some("read or write through the link: `h.field = value`".to_string()),
                     ),
-                    K::NoSliceType => (
-                        format!("cannot slice `{}` with a range", container),
-                        "there is no slice type, so this has nothing to be. A run of \
-                         elements is a `Vec<T>` and part of one is a sequence over it; \
-                         only a string slices to another string [type.operators/IX4]"
+                    K::NotCuttable => (
+                        format!("cannot cut `{}` with a range", container),
+                        "a range index gives part of a run of elements, and only a `Vec<T>`, a \
+                         fixed array, a `[T]` or a string is one [type.arrays/AR1, type.operators/IX4]"
                             .to_string(),
-                        Some("take the part you want: `v.skip(a).take(b - a)` — add `.to_vec()` for a copy".to_string()),
+                        None,
                     ),
                     K::NotPositioned => (
                         format!("`{}` has no positions to index", container),

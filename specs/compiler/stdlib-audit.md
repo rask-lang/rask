@@ -117,6 +117,7 @@ These are compile-target features, not needed for interpreter MVP:
 |--------|--------|-------|
 | `insert(node)` | ✓ Implemented | Returns `Link<T>` |
 | `delete(link)` | ✓ Implemented | Frees the node, nulls every incoming edge first |
+| `delete_all(links)` | ✓ Implemented | Deletes every node a `Vec<Link<T>>` names, each once; a link into another rack panics first (RK25) |
 | `len()` | ✓ Implemented | Live node count |
 | `is_empty()` | ✓ Implemented | Returns bool |
 | `contains(link)` | ✓ Implemented | Is this node in this rack |

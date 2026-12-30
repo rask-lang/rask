@@ -2,8 +2,9 @@
 //
 // type.binary: a `@binary` struct's field order is its wire layout (B1),
 // packed with no padding (B2), most significant bit first (B3). `build()`
-// writes it (G2), `T.parse(mutate r)` reads it back off a `bits.BinaryReader`
-// and `T.from_bytes(bytes)` reads a buffer holding exactly one (G1), and
+// writes it (G2) and `build_into(mutate out)` appends it to a buffer (G3).
+// `T.parse(mutate r)` reads it back off a `bits.BinaryReader` and
+// `T.from_bytes(bytes)` reads a buffer holding exactly one (G1), and
 // `T.SIZE`/`T.SIZE_BITS` say how big it is (G4).
 //
 // These used to be Rust inside the interpreter, and native had neither, so a
@@ -99,15 +100,23 @@ func two_packets(raw: Vec<u8>) -> string or bits.BinaryParseError {
 
 test "type.binary/G1 — records parse one after another off one reader" {
     mut raw: Vec<u8> = [9u8]
-    for b in Packet(magic: 1, id: 2).build() {
-        raw.push(b)
-    }
-    for b in Packet(magic: 3, id: 4).build() {
-        raw.push(b)
-    }
+    Packet(magic: 1, id: 2).build_into(mutate raw)
+    Packet(magic: 3, id: 4).build_into(mutate raw)
     raw.push(0xaa)
     let got = two_packets(raw) catch e => e.message()
     assert got == "9 1 2 3 4 170 / unexpected end: expected 6 bytes, got 0"
+}
+
+test "type.binary/G3 — build_into appends and keeps what was there" {
+    mut out: Vec<u8> = [7u8]
+    let h = Header(version: 4, ihl: 5, flags: 2, offset: 0x1abc, ttl: 64, port: 0x1f90, delta: -3, tag: [7u8, 9u8])
+    h.build_into(mutate out)
+    assert out.len() == 1 + Header.SIZE
+    assert out[0] == 7
+    let alone = h.build()
+    for i in 0..Header.SIZE {
+        assert out[i + 1] == alone[i]
+    }
 }
 
 test "type.binary/G1 — too few bytes is an error, not a short read" {

@@ -32,23 +32,20 @@ use crate::types::MirType;
 /// one symbol to link against rather than a conditional one.
 pub const CONST_FREE_FN: &str = "rask_const_free";
 
-/// Add `rask_const_free` to the program. `thunks` names each const's init
-/// thunk, as lowering made them.
-pub fn add_const_free(fns: &mut Vec<MirFunction>, thunks: &std::collections::HashSet<crate::FuncId>, id: crate::FuncId) {
+/// Add `rask_const_free` to the program. `thunks` are the consts' init
+/// thunks in the order they run.
+pub fn add_const_free(fns: &mut Vec<MirFunction>, thunks: &[crate::FuncId], id: crate::FuncId) {
     if fns.iter().any(|f| f.name == CONST_FREE_FN) {
         return;
     }
-    let mut owned: Vec<(String, Release, MirType)> = Vec::new();
-    for func in fns.iter() {
-        if !thunks.contains(&func.id) {
-            continue;
-        }
-        if let Some((slot, free_fn, ty)) = const_a_thunk_owns(func) {
-            owned.push((slot, free_fn, ty));
-        }
-    }
-    // Last declared, first freed — the order a scope exit uses. Thunks come out
-    // in declaration order, so reversing them is that.
+    let by_id: HashMap<crate::FuncId, &MirFunction> = fns.iter().map(|f| (f.id, f)).collect();
+    let mut owned: Vec<(String, Release, MirType)> = thunks
+        .iter()
+        .filter_map(|thunk| by_id.get(thunk))
+        .filter_map(|func| const_a_thunk_owns(func))
+        .collect();
+    // Last made, first freed — the order a scope exit uses; a const can hold
+    // what an earlier one's value was built from.
     owned.reverse();
     fns.push(build(id, &owned));
 }
@@ -212,6 +209,8 @@ fn build(id: crate::FuncId, owned: &[(String, Release, MirType)]) -> MirFunction
         loop_items: Default::default(),
         part_addrs: Default::default(),
         field_addrs: Default::default(),
+        array_views: Default::default(),
+        writable_views: Default::default(),
         parts: Default::default(),
         frees: Default::default(),
         hand_drops: Default::default(),
@@ -219,6 +218,7 @@ fn build(id: crate::FuncId, owned: &[(String, Release, MirType)]) -> MirFunction
         mixed_joins: Default::default(),
         chain_bindings: Default::default(),
         taking_temps: Default::default(),
+        handle_temps: Default::default(),
         branch_results: Default::default(),
         held_joins: Default::default(),
         moving_parts: Default::default(),

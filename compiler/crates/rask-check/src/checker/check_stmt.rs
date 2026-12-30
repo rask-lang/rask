@@ -55,7 +55,7 @@ impl TypeChecker {
             // `comptime N: usize` generic parameter is a constant of the instance.
             if matches!(self.local_types[d].get(n), Some((_, super::BindingKind::ModuleConst)))
                 || self.comptime_for_bindings.contains(&(n.clone(), d))
-                || self.current_comptime_params.contains(n)
+                || self.is_length_param(n)
                 || !reported.insert(n.clone())
             {
                 continue;
@@ -121,6 +121,10 @@ impl TypeChecker {
     pub(super) fn validate_for_mutate_sources(&mut self) {
         for (node, ty, span) in std::mem::take(&mut self.pending_for_mutate) {
             let resolved = self.resolve_named(&self.ctx.apply(&ty));
+            if matches!(resolved, Type::ArrayView(_)) && !self.writable_views.contains(&node) {
+                self.errors.push(TypeError::ArrayViewWrite { how: super::errors::ArrayViewWriteKind::ForMutate, span });
+                continue;
+            }
             // A rack's loop hands out links, and a link already writes the
             // node it names. `mutate` would only let the body point the
             // binding at another node, which changes nothing in the rack.
@@ -317,8 +321,14 @@ impl TypeChecker {
                             // `s = Tiny(..)` on `mutate s: any Src`: the caller
                             // lent a value of its own type, and the new one may
                             // be another type that doesn't fit its slot.
+                            Some(super::BindingKind::WithView) => {
+                                self.errors.push(TypeError::RepointArrayView { name: root.clone(), span: stmt.span });
+                            }
                             Some(super::BindingKind::MutateParam) => {
                                 let ty = self.lookup_local(&root).unwrap_or(Type::Error);
+                                if matches!(self.resolve_named(&self.ctx.apply(&ty)), Type::ArrayView(_)) {
+                                    self.errors.push(TypeError::RepointArrayView { name: root.clone(), span: stmt.span });
+                                }
                                 if let Type::InterfaceObject { interface_name, .. } = self.ctx.apply(&ty) {
                                     self.errors.push(TypeError::ReplaceLentInterface {
                                         name: root.clone(),
@@ -603,7 +613,7 @@ impl TypeChecker {
             StmtKind::Continue(label) => {
                 self.check_exit_from_ensure("continue", label.as_deref(), stmt.span);
             }
-            StmtKind::Ensure { body, else_handler } => {
+            StmtKind::Ensure { body, catch_handler } => {
                 // ER4/ER3: cleanup has no caller to propagate to. Report the
                 // `try` itself, then keep checking — the rest of the body is
                 // still worth type-checking.
@@ -616,7 +626,7 @@ impl TypeChecker {
                         body_ty = self.node_types.get(&e.id).cloned();
                     }
                 }
-                if let Some((name, handler)) = else_handler {
+                if let Some((name, handler)) = catch_handler {
                     Self::report_try_in(handler, &|span| TypeError::TryInEnsure { region: "in an `ensure` error handler", span }, &mut self.errors);
                     self.ensure_floor = Some(self.loop_forms.len());
                     // ER2: the handler binds the error branch of whatever the

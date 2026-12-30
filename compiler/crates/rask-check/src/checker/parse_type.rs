@@ -56,6 +56,10 @@ impl TypeChecker {
             }
             return Err(None);
         }
+        if let Some(e) = self.misplaced_type_arg(&resolved, span) {
+            self.errors.push(e);
+            return Err(None);
+        }
         if let Some((ty, bytes)) = self.types.first_too_large(&resolved) {
             self.errors.push(TypeError::ValueTooLarge { ty, bytes, span });
             return Err(Some(resolved));
@@ -66,6 +70,85 @@ impl TypeChecker {
             return Err(Some(resolved));
         }
         Ok(resolved)
+    }
+
+    /// A type argument of the wrong kind anywhere in `ty`: a number for a
+    /// type parameter, `Bag<4>`, or a type for a `comptime` length,
+    /// `Buf<i64>`. Lowering has no way to build either, and crashed on both
+    /// (#3021).
+    ///
+    /// A type parameter written as the argument is judged only inside a
+    /// function body, where every length in scope is known. In a signature
+    /// or a field, `check_param_kinds` judges the declaration's own names.
+    pub(super) fn misplaced_type_arg(&self, ty: &Type, span: Span) -> Option<TypeError> {
+        let found = std::cell::RefCell::new(None);
+        let length = |arg: &Type| match arg {
+            Type::Len(_) => true,
+            Type::UnresolvedNamed(n) => self.is_length_param(n),
+            _ => false,
+        };
+        ty.contains(&|t| {
+            // A compiler-provided type has no declaration and takes types
+            // only: `Heap<4>`, `Channel<4>`, `Option<4>`, `N or E`, `(N, i64)`.
+            let (name, parts): (String, Vec<&Type>) = match t {
+                Type::UnresolvedGeneric { name, args } => {
+                    (name.clone(), args.iter().map(|GenericArg::Type(a)| &**a).collect())
+                }
+                Type::Result { ok, .. } if t.is_option() => ("Option".to_string(), vec![&**ok]),
+                Type::Result { ok, err } => ("Result".to_string(), vec![&**ok, &**err]),
+                Type::Tuple(elems) | Type::Union(elems) => (self.fmt_ty(t), elems.iter().collect()),
+                Type::Array { elem, .. } | Type::RawPtr(elem) => (self.fmt_ty(t), vec![&**elem]),
+                Type::Fn { params, ret } => {
+                    (self.fmt_ty(t), params.iter().map(|p| &p.ty).chain([&**ret]).collect())
+                }
+                _ => (String::new(), Vec::new()),
+            };
+            if let Some(arg) = parts.into_iter().find(|a| length(a)) {
+                *found.borrow_mut() = Some(TypeError::TypeArgKind {
+                    name,
+                    param: String::new(),
+                    wants_length: false,
+                    found: self.fmt_ty(arg),
+                    span,
+                });
+                return true;
+            }
+            let Type::Generic { base, args } = t else { return false };
+            for (i, GenericArg::Type(arg)) in args.iter().enumerate() {
+                let is_length = match &**arg {
+                    Type::Len(_) => true,
+                    Type::UnresolvedNamed(n) if self.is_length_param(n) => true,
+                    // In a body every length in scope is known, so any other
+                    // parameter is a type.
+                    Type::UnresolvedNamed(n) if self.types.is_type_param_in_scope(n) => {
+                        if self.current_comptime_params.is_none() {
+                            continue;
+                        }
+                        false
+                    }
+                    Type::Var(_) | Type::Error => continue,
+                    _ => false,
+                };
+                let wants_length = self.types.arg_is_length(*base, i);
+                if is_length != wants_length {
+                    let param = self
+                        .types
+                        .get(*base)
+                        .and_then(|d| d.type_params().get(i).cloned())
+                        .unwrap_or_default();
+                    *found.borrow_mut() = Some(TypeError::TypeArgKind {
+                        name: self.types.type_name(*base),
+                        param,
+                        wants_length,
+                        found: self.fmt_ty(arg),
+                        span,
+                    });
+                    return true;
+                }
+            }
+            false
+        });
+        found.into_inner()
     }
 
     /// Resolve written types with `params` in scope on top of whatever
@@ -151,6 +234,11 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
             // the declaration's check (`check_param_kinds`).
             let len = if let Ok(n) = len.parse() {
                 ArrayLen::Known(n)
+            } else if let Some(bound) = types.bound_type_param(len) {
+                // A copy checked for `Ring<3>` binds `N` to the length 3.
+                // Missing this, `[i64; N]` in that copy said `N` isn't an
+                // array length (#3025).
+                ArrayLen::of(bound.clone())
             } else if types.is_type_param_in_scope(len) {
                 ArrayLen::Of(Box::new(Type::UnresolvedNamed(len.clone())))
             } else if let Some(n) = types.const_length(len) {
@@ -172,6 +260,7 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
             Span::new(0, 0),
         )),
         TypeExpr::RawPtr(inner) => Ok(Type::RawPtr(Box::new(resolve_type_expr(inner, types)?))),
+        TypeExpr::ArrayView(elem) => Ok(Type::ArrayView(Box::new(resolve_type_expr(elem, types)?))),
         // Already resolved once: the id is the declaration, whatever its name
         // finds from here.
         TypeExpr::Declared { id, args, .. } if args.is_empty() => Ok(Type::Named(TypeId(*id))),

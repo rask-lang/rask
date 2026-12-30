@@ -2,6 +2,8 @@
 // A closure built in a method of a generic type. Its capture has the `extend`
 // block's `T`, which the receiver's type decides: `Box<i64>`'s closure
 // crosses, `Box<Vec<Link<Node>>>`'s doesn't, however empty the vector (#1382).
+// `keep` takes the box: a closure answered by a call that only borrowed `b`
+// may point at `b`, and a detached task can't hold that (mem.closures/CV3).
 import memory.Link
 
 struct Node {
@@ -13,7 +15,7 @@ struct Box<T> {
 }
 
 extend Box<T> where T: Cloneable {
-    func keep(self) -> func() -> i64 {
+    func keep(take self) -> func() -> i64 {
         let v = self.v.clone()
         return || {
             look(v)
