@@ -197,7 +197,7 @@ fn rebuild_assert_condition(condition: &Expr, left: Expr, right: Expr) -> Expr {
                 object: Box::new(left),
                 method: method.clone(),
                 args,
-                type_args: type_args.clone(),
+                type_args: type_args.clone(), method_span: rask_ast::Span::new(0, 0)
             },
         }
     };
@@ -2158,7 +2158,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::ArrayRepeat { value, count } => self.lower_array_repeat(expr, value, count),
 
             // Optional chaining (a?.b)
-            ExprKind::OptionalField { object, field } => self.lower_optional_field_read(expr, object, field),
+            ExprKind::OptionalField { object, field, .. } => self.lower_optional_field_read(expr, object, field),
 
             // Closure — synthesize a separate MIR function and emit ClosureCreate
             ExprKind::Closure { params, ret_ty, body } => self.lower_closure_expr(expr, params, ret_ty.as_ref(), body),
@@ -2495,7 +2495,7 @@ impl<'a> MirLowerer<'a> {
             let synthetic = Expr {
                 id: expr.id,
                 span: expr.span,
-                kind: ExprKind::Field { object: Box::new(object.clone()), field: name, reflected: false, type_args: Vec::new() },
+                kind: ExprKind::Field { object: Box::new(object.clone()), field: name, reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0) },
             };
             self.lower_expr(&synthetic)
         }
@@ -4155,7 +4155,7 @@ impl<'a> MirLowerer<'a> {
         match &expr.kind {
             ExprKind::Ident(n) => n.to_string(),
             ExprKind::Field { object, field, .. } => format!("{}.{field}", Self::place_text(object)),
-            ExprKind::OptionalField { object, field } => format!("{}?.{field}", Self::place_text(object)),
+            ExprKind::OptionalField { object, field, .. } => format!("{}?.{field}", Self::place_text(object)),
             ExprKind::Unwrap { expr: inner, .. } => format!("{}!", Self::place_text(inner)),
             ExprKind::NullCoalesce { value, .. } => format!("({} ?? …)", Self::place_text(value)),
             ExprKind::Unary { op: UnaryOp::Deref, operand } => format!("(*{})", Self::place_text(operand)),
@@ -4205,7 +4205,7 @@ impl<'a> MirLowerer<'a> {
         let mut forced = false;
         loop {
             match &base.kind {
-                ExprKind::Field { object, field, .. } | ExprKind::OptionalField { object, field } => {
+                ExprKind::Field { object, field, .. } | ExprKind::OptionalField { object, field, .. } => {
                     fields.push(field.as_str());
                     base = object;
                 }
@@ -4532,7 +4532,7 @@ impl<'a> MirLowerer<'a> {
                     kind: ExprKind::Field {
                         object: Box::new(g),
                         field: field.to_string(),
-                        reflected: false, type_args: Vec::new(),
+                        reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0)
                     },
                 });
             }
@@ -7333,7 +7333,7 @@ impl<'a> MirLowerer<'a> {
                     object: Box::new(g),
                     method,
                     type_args: None,
-                    args,
+                    args, method_span: rask_ast::Span::new(0, 0)
                 },
             }).map(Some);
         }
@@ -11085,7 +11085,7 @@ impl<'a> MirLowerer<'a> {
         };
         match &pattern.kind {
             PatternKind::Constructor { fields, .. } => fields.iter().any(nested),
-            PatternKind::Struct { fields, .. } => fields.iter().any(|(_, p)| nested(p)),
+            PatternKind::Struct { fields, .. } => fields.iter().any(|(_, _, p)| nested(p)),
             _ => false,
         }
     }
@@ -11103,11 +11103,11 @@ impl<'a> MirLowerer<'a> {
         let tested = |p: &Pattern| matches!(&p.kind, PatternKind::Literal(_) | PatternKind::Range { .. });
         let (name, positional): (&str, Vec<Pattern>) = match &pattern.kind {
             PatternKind::Constructor { name, fields, .. } if fields.iter().any(tested) => (name, fields.clone()),
-            PatternKind::Struct { name, fields, .. } if fields.iter().any(|(_, p)| tested(p)) => {
+            PatternKind::Struct { name, fields, .. } if fields.iter().any(|(_, _, p)| tested(p)) => {
                 let Some(names) = self.variant_field_names(val_ty, name) else { return Vec::new() };
                 let positional = names
                     .iter()
-                    .map(|n| fields.iter().find(|(f, _)| f == n).map_or_else(|| Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), |(_, p)| p.clone()))
+                    .map(|n| fields.iter().find(|(f, _, _)| f == n).map_or_else(|| Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), |(_, _, p)| p.clone()))
                     .collect();
                 (name, positional)
             }

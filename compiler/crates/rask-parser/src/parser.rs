@@ -7,6 +7,7 @@ use rask_ast::stmt::{ForBinding, Stmt, StmtKind};
 use rask_ast::token::{IntSuffix, StrPositions, Token, TokenKind};
 use rask_ast::{NodeId, Span};
 use rask_ast::ty::TypeExpr;
+use rask_ast::WrittenAt;
 
 /// Maximum number of errors to collect before stopping.
 const MAX_ERRORS: usize = 20;
@@ -89,6 +90,12 @@ impl Parser {
     /// Create a span tagged with this parser's file_id.
     fn span(&self, start: usize, end: usize) -> Span {
         Span::with_file(start, end, self.file_id)
+    }
+
+    /// Where the token just consumed is written.
+    fn prev_span(&self) -> Span {
+        let t = &self.tokens[self.pos.saturating_sub(1)];
+        self.span(t.span.start, t.span.end)
     }
 
     /// Record error, return if should continue.
@@ -335,6 +342,7 @@ impl Parser {
     fn parse_brace_struct_literal(
         &mut self,
         name: String,
+        name_span: Span,
         type_args: Vec<TypeExpr>,
         start: usize,
         name_end: usize,
@@ -370,7 +378,7 @@ impl Parser {
         let callee_kind = if type_args.is_empty() {
             ExprKind::Ident(name)
         } else {
-            ExprKind::GenericName { name, type_args }
+            ExprKind::GenericName { name, name_span, type_args }
         };
         let func = Expr { id: self.next_id(), kind: callee_kind, span: self.span(start, name_end) };
         Ok(Expr {
@@ -696,8 +704,7 @@ impl Parser {
                         attrs: vec![rask_ast::attr::Attr::synthetic("entry", None)],
                         doc: None,
                         span,
-                        decl_start: span.start, header: None,
-                    }),
+                        decl_start: span.start, header: None}),
                     span,
                 });
             }
@@ -996,7 +1003,7 @@ impl Parser {
 
     /// `name:` at the current token, as a label: a field or argument name,
     /// which may be a word the language also uses (`check:`, `type:`).
-    fn take_label(&mut self) -> Option<String> {
+    fn take_label(&mut self) -> Option<(String, Span)> {
         if self.peek(1) != &TokenKind::Colon {
             return None;
         }
@@ -1005,8 +1012,9 @@ impl Parser {
             other => other.keyword()?.to_string(),
         };
         self.advance();
+        let at = self.prev_span();
         self.advance();
-        Some(name)
+        Some((name, at))
     }
 
     /// After one item of a `( )` or `[ ]` list: is there another? A comma
@@ -1243,7 +1251,7 @@ impl Parser {
 
         let fn_end = self.tokens[self.pos.saturating_sub(1)].span.end;
         let fn_span = self.span(fn_start, fn_end);
-        Ok(DeclKind::Fn(FnDecl { id: self.next_id(), name, type_params, params, ret_ty, body, is_pub, is_private, is_comptime, is_unsafe, abi: None, attrs, doc, span: fn_span, decl_start: fn_start, header: Some(rask_ast::decl::FnHeader { name: name_at, params_end, ret: ret_at, type_params: written_type_params }) }))
+        Ok(DeclKind::Fn(FnDecl { id: self.next_id(), name, type_params, params, ret_ty, body, is_pub, is_private, is_comptime, is_unsafe, abi: None, attrs, doc, span: fn_span, decl_start: fn_start, header: Some(rask_ast::decl::FnHeader { name: name_at, params_end, ret: ret_at, type_params: written_type_params })}))
     }
 
     /// `using` on a signature is gone. It only ever declared a pool context, and
@@ -1749,9 +1757,11 @@ impl Parser {
     /// The same, with the leading identifier already consumed.
     fn parse_type_body_from(&mut self, name: String) -> Result<TypeExpr, ParseError> {
         let mut path = vec![name];
+        let mut at = self.prev_span();
         while self.check(&TokenKind::Dot) && !matches!(self.peek(1), TokenKind::LBrace) {
             self.advance();
             path.push(self.expect_ident()?);
+            at = self.prev_span();
         }
 
         let mut args = Vec::new();
@@ -1759,7 +1769,7 @@ impl Parser {
             args = self.parse_generic_args_until_gt()?;
         }
 
-        Ok(TypeExpr::Named { path, args })
+        Ok(TypeExpr::Named { path, args, at: WrittenAt(at) })
     }
 
     /// The arguments of a generic, after its `<` and through its closing `>`.
@@ -1954,6 +1964,7 @@ impl Parser {
     fn parse_struct_decl(&mut self, is_pub: bool, attrs: Vec<rask_ast::attr::Attr>, doc: Option<String>) -> Result<DeclKind, ParseError> {
         self.expect(&TokenKind::Struct)?;
         let name = self.expect_ident()?;
+        let decl_name_span = self.prev_span();
 
         let type_params = if self.match_token(&TokenKind::Lt) {
             let params = self.parse_type_params(ParamOwner::Struct)?;
@@ -2020,7 +2031,7 @@ impl Parser {
             methods,
             is_pub,
             attrs,
-            doc,
+            doc, name_span: decl_name_span
         }))
     }
 
@@ -2086,6 +2097,7 @@ impl Parser {
     fn parse_union_decl(&mut self, is_pub: bool, attrs: Vec<rask_ast::attr::Attr>, doc: Option<String>) -> Result<DeclKind, ParseError> {
         self.expect(&TokenKind::Union)?;
         let name = self.expect_ident()?;
+        let decl_name_span = self.prev_span();
 
         self.skip_newlines();
         self.expect(&TokenKind::LBrace)?;
@@ -2130,13 +2142,14 @@ impl Parser {
             fields,
             is_pub,
             attrs,
-            doc,
+            doc, name_span: decl_name_span
         }))
     }
 
     fn parse_enum_decl(&mut self, is_pub: bool, attrs: Vec<rask_ast::attr::Attr>, doc: Option<String>) -> Result<DeclKind, ParseError> {
         self.expect(&TokenKind::Enum)?;
         let name = self.expect_ident()?;
+        let decl_name_span = self.prev_span();
 
         let type_params = if self.match_token(&TokenKind::Lt) {
             let params = self.parse_type_params(ParamOwner::Enum)?;
@@ -2268,13 +2281,14 @@ impl Parser {
             is_pub,
             attrs,
             doc,
-            backing_type,
+            backing_type, name_span: decl_name_span
         }))
     }
 
     fn parse_interface_decl(&mut self, is_pub: bool, is_unsafe: bool, is_duck: bool, attrs: Vec<rask_ast::attr::Attr>, doc: Option<String>) -> Result<DeclKind, ParseError> {
         self.expect(&TokenKind::Interface)?;
         let name = self.expect_ident()?;
+        let decl_name_span = self.prev_span();
 
         // GT1: `interface Scale<Rhs>`. The parameter is bound by the conformance
         // header and substituted through every required signature before it's
@@ -2336,7 +2350,7 @@ impl Parser {
         }
 
         self.expect(&TokenKind::RBrace)?;
-        Ok(DeclKind::Interface(InterfaceDecl { name, type_params, super_interfaces, methods, assoc_types, is_pub, is_unsafe, is_duck, attrs, doc }))
+        Ok(DeclKind::Interface(InterfaceDecl { name, type_params, super_interfaces, methods, assoc_types, is_pub, is_unsafe, is_duck, attrs, doc, name_span: decl_name_span }))
 
     }
 
@@ -2466,8 +2480,7 @@ impl Parser {
             attrs: vec![],
             doc: None,
             span: self.span(fn_start, fn_end),
-            decl_start: fn_start, header: None,
-        })
+            decl_start: fn_start, header: None})
     }
 
     /// `extend T { … }`: the type's own methods.
@@ -2629,6 +2642,7 @@ impl Parser {
         let mut path = Vec::new();
         let mut is_glob = false;
 
+        let mut name_span = self.current().span;
         path.push(self.expect_ident()?);
 
         while self.match_token(&TokenKind::Dot) {
@@ -2639,6 +2653,7 @@ impl Parser {
             if self.check(&TokenKind::LBrace) {
                 return self.parse_grouped_imports(path, is_lazy);
             }
+            name_span = self.current().span;
             path.push(self.expect_ident()?);
         }
 
@@ -2649,7 +2664,7 @@ impl Parser {
         };
 
         self.expect_terminator()?;
-        Ok(DeclKind::Import(ImportDecl { path, alias, is_glob, is_lazy, implicit: false, from_glob: false, member_span: None }))
+        Ok(DeclKind::Import(ImportDecl { path, alias, is_glob, is_lazy, implicit: false, from_glob: false, member_span: None, name_span: Some(name_span) }))
     }
 
     /// Parse `import c "header.h"` (CI1).
@@ -2712,7 +2727,7 @@ impl Parser {
         self.expect(&TokenKind::LBrace)?;
         self.skip_newlines();
 
-        let mut items: Vec<(String, Option<String>, Span)> = Vec::new();
+        let mut items: Vec<(String, Option<String>, Span, Span)> = Vec::new();
 
         loop {
             if self.check(&TokenKind::RBrace) {
@@ -2722,7 +2737,8 @@ impl Parser {
                 break;
             }
 
-            let member_start = self.current().span.start;
+            let name_span = self.current().span;
+            let member_start = name_span.start;
             let name = self.expect_ident()?;
             let alias = if self.match_token(&TokenKind::As) {
                 Some(self.expect_ident()?)
@@ -2730,7 +2746,7 @@ impl Parser {
                 None
             };
             let member_end = self.tokens.get(self.pos.saturating_sub(1)).map(|t| t.span.end).unwrap_or(member_start);
-            items.push((name, alias, self.span(member_start, member_end)));
+            items.push((name, alias, self.span(member_start, member_end), name_span));
 
             if !self.match_token(&TokenKind::Comma) {
                 break;
@@ -2748,7 +2764,7 @@ impl Parser {
         // (which is what the LIFO drain used to need) would hand the imports back
         // last-first.
         for i in 1..items.len() {
-            let (ref name, ref alias, member) = items[i];
+            let (ref name, ref alias, member, name_span) = items[i];
             let mut path = base_path.clone();
             path.push(name.clone());
             let decl = Decl {
@@ -2761,16 +2777,17 @@ impl Parser {
                     implicit: false,
                     from_glob: false,
                     member_span: Some(member),
+                    name_span: Some(name_span),
                 }),
                 span: self.span(start, end),
             };
             self.pending_decls.push(decl);
         }
 
-        let (name, alias, member) = items.into_iter().next().unwrap();
+        let (name, alias, member, name_span) = items.into_iter().next().unwrap();
         let mut path = base_path;
         path.push(name);
-        Ok(DeclKind::Import(ImportDecl { path, alias, is_glob: false, is_lazy, implicit: false, from_glob: false, member_span: Some(member) }))
+        Ok(DeclKind::Import(ImportDecl { path, alias, is_glob: false, is_lazy, implicit: false, from_glob: false, member_span: Some(member), name_span: Some(name_span) }))
     }
 
     fn parse_export_decl(&mut self) -> Result<DeclKind, ParseError> {
@@ -2808,6 +2825,7 @@ impl Parser {
     fn parse_const_decl(&mut self, is_pub: bool, attrs: Vec<rask_ast::attr::Attr>, doc: Option<String>) -> Result<DeclKind, ParseError> {
         self.expect(&TokenKind::Const)?;
         let name = self.expect_ident()?;
+        let decl_name_span = self.prev_span();
         let ty = if self.match_token(&TokenKind::Colon) {
             Some(self.parse_type_name()?)
         } else {
@@ -2816,7 +2834,7 @@ impl Parser {
         self.expect(&TokenKind::Eq)?;
         let init = self.parse_expr()?;
         self.expect_terminator()?;
-        Ok(DeclKind::Const(ConstDecl { name, ty, init, is_pub, attrs, doc }))
+        Ok(DeclKind::Const(ConstDecl { name, ty, init, is_pub, attrs, doc, name_span: decl_name_span }))
     }
 
     /// Parse type declaration:
@@ -2835,6 +2853,7 @@ impl Parser {
         };
 
         let name = self.expect_ident()?;
+        let decl_name_span = self.prev_span();
         let type_params = if self.check(&TokenKind::Lt) {
             self.advance();
             let params = self.parse_type_params(ParamOwner::TypeAlias)?;
@@ -2861,7 +2880,7 @@ impl Parser {
 
         self.expect_terminator()?;
         Ok(DeclKind::TypeAlias(TypeAliasDecl {
-            name, type_params, target, is_pub, is_transparent, with_interfaces,
+            name, type_params, target, is_pub, is_transparent, with_interfaces, name_span: decl_name_span
         }))
     }
 
@@ -2915,8 +2934,7 @@ impl Parser {
             attrs,
             doc,
             span: self.span(claim_start, claim_end),
-            decl_start: claim_start, header: None,
-        }))
+            decl_start: claim_start, header: None}))
     }
 
     /// Parse a test block: `test "name" { body }` or `comptime test "name" { body }`
@@ -2962,6 +2980,7 @@ impl Parser {
             let start = self.current().span.start;
             self.advance();
             let name = self.expect_ident()?;
+            let decl_name_span = self.prev_span();
             let end = self.tokens[self.pos.saturating_sub(1)].span.end;
             let mut attrs = attrs;
             attrs.push(rask_ast::attr::Attr::synthetic(rask_ast::attr::OPAQUE, None));
@@ -2973,7 +2992,7 @@ impl Parser {
                     methods: vec![],
                     is_pub: true,
                     attrs,
-                    doc,
+                    doc, name_span: decl_name_span
                 }),
                 self.span(start, end),
             )]);
@@ -3065,8 +3084,7 @@ impl Parser {
                 attrs,
                 doc,
                 span: self.span(fn_start, self.tokens[self.pos.saturating_sub(1)].span.end),
-                decl_start: fn_start, header: None,
-            }));
+                decl_start: fn_start, header: None}));
         }
 
         Ok(DeclKind::Extern(ExternDecl {
@@ -4256,6 +4274,7 @@ impl Parser {
 
             TokenKind::Ident(name) => {
                 self.advance();
+                let name_span = self.prev_span();
 
                 // `spawn { … }` — a task block (conc.async/S1).
                 if name == "spawn" && self.allow_brace_expr && self.check(&TokenKind::LBrace) {
@@ -4319,7 +4338,7 @@ impl Parser {
                 let end = self.tokens[self.pos - 1].span.end;
 
                 if Self::is_type_name(&name) && self.allow_brace_expr && self.looks_like_brace_struct_literal() {
-                    return self.parse_brace_struct_literal(name, type_args, start, end);
+                    return self.parse_brace_struct_literal(name, name_span, type_args, start, end);
                 }
 
                 if type_args.is_empty() {
@@ -4327,7 +4346,7 @@ impl Parser {
                 } else {
                     Ok(Expr {
                         id: self.next_id(),
-                        kind: ExprKind::GenericName { name, type_args },
+                        kind: ExprKind::GenericName { name, name_span, type_args },
                         span: self.span(start, end),
                     })
                 }
@@ -4978,11 +4997,13 @@ impl Parser {
                     }
                     let field = n.to_string();
                     self.advance();
+                    let field_span = self.prev_span();
                     let end = self.tokens[self.pos - 1].span.end;
-                    return Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false, type_args: Vec::new() }, span: self.span(start, end) });
+                    return Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false, type_args: Vec::new(), field_span }, span: self.span(start, end) });
                 }
 
                 let field = self.expect_ident_or_keyword()?;
+                let field_span = self.prev_span();
 
                 // `Thread.spawn { … }` / `ThreadPool.spawn { … }` (conc.async/S2–S3),
                 // and with arguments before the block:
@@ -5024,7 +5045,7 @@ impl Parser {
                     let end = self.tokens[self.pos - 1].span.end;
                     return Ok(Expr {
                         id: self.next_id(),
-                        kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false, type_args },
+                        kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false, type_args, field_span },
                         span: self.span(start, end),
                     });
                 }
@@ -5049,7 +5070,7 @@ impl Parser {
                     let end = self.tokens[self.pos - 1].span.end;
                     Ok(Expr {
                         id: self.next_id(),
-                        kind: ExprKind::MethodCall { object: Box::new(lhs), method: field, type_args, args },
+                        kind: ExprKind::MethodCall { object: Box::new(lhs), method: field, type_args, args, method_span: field_span },
                         span: self.span(start, end),
                     })
                 } else if type_args.is_some() {
@@ -5061,7 +5082,7 @@ impl Parser {
                     ).with_hint("Generic type arguments must be followed by ()"))
                 } else {
                     let end = self.tokens[self.pos - 1].span.end;
-                    Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false, type_args: Vec::new() }, span: self.span(start, end) })
+                    Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false, type_args: Vec::new(), field_span }, span: self.span(start, end) })
                 }
             }
 
@@ -5081,8 +5102,9 @@ impl Parser {
                 } else {
                     self.expect_ident_or_keyword()?
                 };
+                let field_span = self.prev_span();
                 let end = self.tokens[self.pos - 1].span.end;
-                Ok(Expr { id: self.next_id(), kind: ExprKind::OptionalField { object: Box::new(lhs), field }, span: self.span(start, end) })
+                Ok(Expr { id: self.next_id(), kind: ExprKind::OptionalField { object: Box::new(lhs), field, field_span }, span: self.span(start, end) })
             }
 
             // Index access
@@ -5216,7 +5238,7 @@ impl Parser {
                     args.push(CallArg {
                         name: None,
                         mode: ArgMode::Default,
-                        expr: Expr { id: self.next_id(), kind, span: str_span },
+                        expr: Expr { id: self.next_id(), kind, span: str_span }, name_span: rask_ast::Span::new(0, 0)
                     });
                     if !self.list_continues(close)? { break; }
                     continue;
@@ -5226,7 +5248,7 @@ impl Parser {
             // the named ones are what it's the rest of.
             if self.match_token(&TokenKind::DotDot) {
                 let expr = self.parse_expr()?;
-                args.push(CallArg { name: None, mode: ArgMode::Spread, expr });
+                args.push(CallArg { name: None, mode: ArgMode::Spread, expr, name_span: rask_ast::Span::new(0, 0) });
                 self.list_continues(close)?;
                 break;
             }
@@ -5242,12 +5264,15 @@ impl Parser {
                 let span = self.span(start, end);
                 let stmt = Stmt { id: self.next_id(), kind, span };
                 let expr = Expr { id: self.next_id(), kind: ExprKind::Block(vec![stmt]), span };
-                args.push(CallArg { name: None, mode: ArgMode::ComptimeFor, expr });
+                args.push(CallArg { name: None, mode: ArgMode::ComptimeFor, expr, name_span: rask_ast::Span::new(0, 0) });
                 if !self.list_continues(close)? { break; }
                 continue;
             }
             // Capture named argument labels (name: expr)
-            let arg_name = self.take_label();
+            let (arg_name, name_span) = match self.take_label() {
+                Some((name, at)) => (Some(name), at),
+                None => (None, Span::new(0, 0)),
+            };
 
             // Call-site mode keywords (PM4). A move needs none: the name is
             // consumed and every later use of it is an error, which says it
@@ -5262,7 +5287,7 @@ impl Parser {
             };
 
             let expr = self.parse_expr()?;
-            args.push(CallArg { name: arg_name, mode, expr });
+            args.push(CallArg { name: arg_name, mode, expr, name_span });
             if !self.list_continues(close)? { break; }
         }
 
@@ -5665,15 +5690,17 @@ impl Parser {
                     let field = n.to_string();
                     self.advance();
                     let end = self.tokens[self.pos - 1].span.end;
+                    let field_span = self.prev_span();
                     expr = Expr {
                         id: self.next_id(),
-                        kind: ExprKind::Field { object: Box::new(expr), field, reflected: false, type_args: Vec::new() },
+                        kind: ExprKind::Field { object: Box::new(expr), field, reflected: false, type_args: Vec::new(), field_span },
                         span: self.span(start, end),
                     };
                     continue;
                 }
 
                 let field = self.expect_ident_or_keyword()?;
+                let field_span = self.prev_span();
                 // Method call: .field(args...)
                 if self.check(&TokenKind::LParen) {
                     self.advance();
@@ -5686,7 +5713,7 @@ impl Parser {
                             object: Box::new(expr),
                             method: field,
                             type_args: None,
-                            args,
+                            args, method_span: field_span
                         },
                         span: self.span(start, end),
                     };
@@ -5694,7 +5721,7 @@ impl Parser {
                     let end = self.tokens[self.pos - 1].span.end;
                     expr = Expr {
                         id: self.next_id(),
-                        kind: ExprKind::Field { object: Box::new(expr), field, reflected: false, type_args: Vec::new() },
+                        kind: ExprKind::Field { object: Box::new(expr), field, reflected: false, type_args: Vec::new(), field_span },
                         span: self.span(start, end),
                     };
                 }
@@ -6266,8 +6293,10 @@ impl Parser {
                 // `(args)` or `{ fields }`. Stopping after one dot made the
                 // module-qualified arm a parse error (#1474).
                 let mut path = vec![name];
+                let mut at = self.prev_span();
                 while self.match_token(&TokenKind::Dot) {
                     path.push(self.expect_ident()?);
+                    at = self.prev_span();
                 }
 
                 // rask#217: generic type patterns — `is Vec<i32>`, `is Map<K, V>`.
@@ -6277,7 +6306,7 @@ impl Parser {
                     self.advance();
                     args = self.parse_generic_args_until_gt()?;
                 }
-                let written = TypeExpr::Named { path, args };
+                let written = TypeExpr::Named { path, args, at: WrittenAt(at) };
                 if !written.args().is_empty() {
                     // Arguments only make sense on a type pattern.
                     let binding = if self.check(&TokenKind::As)
@@ -6298,7 +6327,7 @@ impl Parser {
                     // a label or `..` written it's by name here; otherwise
                     // desugar decides from what `name` declares.
                     self.skip_newlines();
-                    let mut items: Vec<(Option<String>, Pattern)> = Vec::new();
+                    let mut items: Vec<(Option<(String, Span)>, Pattern)> = Vec::new();
                     let mut rest = false;
                     while !self.check(&TokenKind::RParen) && !self.at_end() {
                         if self.match_token(&TokenKind::DotDot) {
@@ -6311,7 +6340,8 @@ impl Parser {
                             // a builtin type (`found: string`).
                             if let PatternKind::Ident(b) = &pattern.kind {
                                 if !Self::is_type_name(b) && !rask_ast::primitives::is_builtin_value_type(b) {
-                                    let fix = if *b == label { label.clone() } else { format!("{label} as {b}") };
+                                    let label = &label.0;
+                                    let fix = if b == label { label.clone() } else { format!("{label} as {b}") };
                                     self.record_error(ParseError {
                                         span: pattern.span,
                                         message: format!("`{label}: {b}` in a pattern doesn't rename the field"),
@@ -6347,21 +6377,21 @@ impl Parser {
                                 why: Some("a variant's bare name tests the variant whatever its payload; parentheses are for binding or testing what's inside".to_string()),
                             });
                         }
-                        return Ok(PatternKind::Constructor { name, fields, as_type: None });
+                        return Ok(PatternKind::Constructor { name, fields, as_type: None, name_span: at });
                     }
                     let mut fields = Vec::new();
                     for (label, pattern) in items {
-                        if let (None, Some((field, binding))) = (&label, pattern.as_field_rename()) {
+                        if let (None, Some((field, field_span, binding, binding_span))) = (&label, pattern.as_field_rename()) {
                             let renamed = PatternKind::Ident(binding.to_string());
-                            fields.push((field.to_string(), Pattern::new(self.next_id(), renamed, pattern.span)));
+                            fields.push((field.to_string(), field_span, Pattern::new(self.next_id(), renamed, binding_span)));
                             continue;
                         }
                         match (label, pattern) {
-                            (Some(l), p) => fields.push((l, p)),
+                            (Some((l, at)), p) => fields.push((l, at, p)),
                             // Shorthand: `x` is `x: x`.
                             (None, p @ Pattern { kind: PatternKind::Ident(_), .. }) => {
                                 let PatternKind::Ident(n) = &p.kind else { unreachable!() };
-                                fields.push((n.clone(), p));
+                                fields.push((n.clone(), p.span, p));
                             }
                             (None, _) => {
                                 return Err(ParseError {
@@ -6373,7 +6403,7 @@ impl Parser {
                             }
                         }
                     }
-                    Ok(PatternKind::Struct { name, fields, rest })
+                    Ok(PatternKind::Struct { name, fields, rest, name_span: at })
                 } else if self.check(&TokenKind::As)
                     && matches!(self.peek(1), TokenKind::Ident(_))
                 {

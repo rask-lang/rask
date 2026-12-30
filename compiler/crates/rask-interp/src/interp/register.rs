@@ -133,7 +133,7 @@ impl Interpreter {
                 is_pub: true,
                 attrs: vec![],
                 doc: None,
-                backing_type: None,
+                backing_type: None, name_span: rask_ast::Span::new(0, 0)
             }),
         );
         // Same rule for `extend` blocks — the body is where most of the

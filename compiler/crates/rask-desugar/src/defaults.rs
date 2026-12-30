@@ -140,7 +140,7 @@ fn clone_expr_kind(
         ExprKind::Field { object, field, .. } => ExprKind::Field {
             object: Box::new(clone_expr_with_fresh_ids(object, fresh_id)),
             field: field.clone(),
-            reflected: false, type_args: Vec::new(),
+            reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0)
         },
         ExprKind::Unary { op, operand } => ExprKind::Unary {
             op: *op,
@@ -430,7 +430,7 @@ impl DefaultDesugarer<'_> {
             let block = Stmt { id: id_gen(), kind: StmtKind::Expr(value), span };
             fields.push(FieldInit {
                 name: field_name.clone(),
-                value: Expr { id: id_gen(), kind: ExprKind::Comptime { body: vec![block] }, span },
+                value: Expr { id: id_gen(), kind: ExprKind::Comptime { body: vec![block] }, span }, name_span: rask_ast::Span::new(0, 0)
             });
             filled += 1;
         }
@@ -488,7 +488,7 @@ mod tests {
                     span: sp(),
                 }),
                 field: "Red".to_string(),
-                reflected: false, type_args: Vec::new(),
+                reflected: false, type_args: Vec::new(), field_span: rask_ast::Span::new(0, 0)
             },
             span: sp(),
         }));
@@ -517,7 +517,7 @@ mod tests {
                     field("host", "string", None),
                     field("port", "i32", Some(int_expr(8080))),
                 ],
-                methods: vec![], is_pub: false, attrs: vec![], doc: None,
+                methods: vec![], is_pub: false, attrs: vec![], doc: None, name_span: rask_ast::Span::new(0, 0)
             }),
             span: sp(),
         };
@@ -528,11 +528,11 @@ mod tests {
             kind: ExprKind::StructLit {
                 name: "Config".to_string(),
                 type_args: vec![],
-                fields: vec![FieldInit { name: "host".to_string(), value: str_expr("x") }],
+                fields: vec![FieldInit { name: "host".to_string(), value: str_expr("x"), name_span: rask_ast::Span::new(0, 0) }],
                 spread: None,
                 comptime_fields: vec![],
                 declared: None,
-                reflected: vec![],
+                reflected: vec![], name_span: rask_ast::Span::new(0, 0)
             },
             span: sp(),
         };
@@ -583,7 +583,7 @@ mod tests {
                     name: "port".to_string(), name_span: sp(), ty: rask_ast::ty::TypeExpr::named("i32"), ty_span: sp(),
                     visibility: FieldVisibility::Public, attrs: vec![], default: Some(int_expr(8080)), doc: None,
                 }],
-                methods: vec![], is_pub: false, attrs: vec![], doc: None,
+                methods: vec![], is_pub: false, attrs: vec![], doc: None, name_span: rask_ast::Span::new(0, 0)
             }),
             span: sp(),
         };
@@ -596,7 +596,7 @@ mod tests {
                 spread: Some(Box::new(Expr { id: NodeId(0), kind: ExprKind::Ident("base".to_string()), span: sp() })),
                 comptime_fields: vec![],
                 declared: None,
-                reflected: vec![],
+                reflected: vec![], name_span: rask_ast::Span::new(0, 0)
             },
             span: sp(),
         };
