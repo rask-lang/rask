@@ -791,6 +791,31 @@ impl TypeChecker {
                 }
             }
         }
+        // DL4 for every statement that holds an expression, not only a bare
+        // expression statement (those go through `check_bare_sync_access`).
+        // `let x = l.read().a + m.read().a`, an assignment and a `return`
+        // took two locks unchecked (#2940). An assignment's two sides are one
+        // statement, so `l.write().a = m.read().a` holds both locks.
+        let own: Vec<&Expr> = match &stmt.kind {
+            StmtKind::Let { init, .. }
+            | StmtKind::Mut { init, .. }
+            | StmtKind::LetTuple { init, .. }
+            | StmtKind::MutTuple { init, .. }
+            | StmtKind::LetPattern { init, .. } => vec![init],
+            // `x.a += 1` arrives as `x.a = x.a + 1`, the target copied into
+            // the value: the value alone is what runs, once.
+            StmtKind::Assign { value, op: Some(_), .. } => vec![value],
+            StmtKind::Assign { target, value, .. } => vec![target, value],
+            StmtKind::Return(Some(e)) | StmtKind::Break { value: Some(e), .. } => vec![e],
+            StmtKind::While { cond: e, .. }
+            | StmtKind::WhileLet { expr: e, .. }
+            | StmtKind::For { iter: e, .. }
+            | StmtKind::NamedArg { value: e, .. } => vec![e],
+            _ => Vec::new(),
+        };
+        if !own.is_empty() {
+            self.check_lock_count(&own);
+        }
     }
 
     /// Recursively bind tuple destructuring patterns to types.
@@ -911,11 +936,6 @@ impl TypeChecker {
     /// Validate E5 rules for a top-level expression statement.
     /// Called from check_stmt after type inference.
     pub(super) fn check_bare_sync_access(&mut self, expr: &Expr) {
-        // A method call's result type is settled by the solver. Unsolved,
-        // `w.read().inner` had no type yet, so its own `.read()` wasn't
-        // counted, and `{lw.read().inner.read().a} {r.read().a}` passed with
-        // two locks once a `Local` read stopped counting (#2890).
-        self.solve_constraints();
         // Rule 1: Bare sync access at statement level
         if let Some((ty_name, method, span)) = self.is_sync_access(expr) {
             self.errors.push(TypeError::BareSyncAccess {
@@ -925,10 +945,38 @@ impl TypeChecker {
             });
             return;
         }
+        self.check_lock_count(&[expr]);
+    }
 
-        // Rule 3 (DL4): Count sync accesses within this expression tree.
-        // Multiple locks in one expression risks deadlock.
-        let accesses = self.collect_sync_accesses(expr);
+    /// DL4: one statement's expressions take at most one lock between them.
+    /// Each inline access holds its lock until the statement ends, so two of
+    /// them hold two locks at once, and two tasks doing that in opposite
+    /// orders wait on each other forever.
+    fn check_lock_count(&mut self, exprs: &[&Expr]) {
+        // Most statements name no `.read()`/`.write()` at all, or one: they
+        // can't take two locks, so they don't pay for a solve.
+        let mut named = 0;
+        for e in exprs {
+            rask_ast::visit::walk_expr(e, &mut |n| {
+                if matches!(&n.kind, ExprKind::MethodCall { method, args, .. }
+                    if args.is_empty() && matches!(method.as_str(), "read" | "write"))
+                {
+                    named += 1;
+                }
+            });
+        }
+        if named < 2 {
+            return;
+        }
+        // A method call's result type is settled by the solver. Unsolved,
+        // `w.read().inner` had no type yet, so its own `.read()` wasn't
+        // counted, and `{lw.read().inner.read().a} {r.read().a}` passed with
+        // two locks once a `Local` read stopped counting (#2890).
+        self.solve_constraints();
+        let mut accesses = Vec::new();
+        for e in exprs {
+            self.walk_sync_accesses(e, &mut accesses);
+        }
         if accesses.len() > 1 {
             // On the second access — the one that makes it two. Its own error,
             // not a `BareSyncAccess` with the explanation glued onto the method
@@ -1102,13 +1150,6 @@ impl TypeChecker {
         }
     }
 
-    /// Recursively collect all sync access nodes within an expression tree.
-    fn collect_sync_accesses(&mut self, expr: &Expr) -> Vec<SyncAccess> {
-        let mut accesses = Vec::new();
-        self.walk_sync_accesses(expr, &mut accesses);
-        accesses
-    }
-
     /// How to spell a sync receiver back to the author, for the suggestion.
     /// `None` for anything that isn't a name or a field path.
     pub(super) fn sync_source_text(e: &Expr) -> Option<String> {
@@ -1121,71 +1162,94 @@ impl TypeChecker {
         }
     }
 
+    /// The locking accesses one statement's expression takes, in order.
+    ///
+    /// Every child counts, so an access inside an `assert`, a `try`, a `??`
+    /// or a cast is found; the walk used to know nine node kinds and skipped
+    /// the rest. It stops where a body of statements starts (a block, a
+    /// closure, a loop, `unsafe`, `with`): those statements are checked on
+    /// their own. An `if` or a `match` lets go of its condition's lock
+    /// before a branch runs, and only one branch runs, so it counts as the
+    /// most any one of those parts takes: `if l.read().a > 5 {..} else if
+    /// m.read().a > 5 {..}` holds one lock at a time, and so does a guard
+    /// after its scrutinee.
     fn walk_sync_accesses(&mut self, expr: &Expr, out: &mut Vec<SyncAccess>) {
         match &expr.kind {
-            ExprKind::MethodCall { object, method, args, .. } => {
-                // Check if this node itself is a sync access
-                // A `Local` box takes no lock, so it can't be one of two
-                // locks that deadlock: `{l.read().c} {m.read().a}` on two
-                // `Shared.local` boxes is fine (#2890).
-                if args.is_empty() && matches!(method.as_str(), "read" | "write") && !self.takes_no_lock(object) {
-                    if self.sync_type_of(object).is_some() {
-                        out.push(SyncAccess {
-                            method: method.clone(),
-                            recv: Self::sync_source_text(object)
-                                .unwrap_or_else(|| "shared".to_string()),
-                            span: expr.span,
-                        });
+            // A closure runs later, on its own: its accesses are a statement
+            // of their own. A `{}` body's statements are checked as such; an
+            // expression body is no statement, so it's checked here (#2940).
+            ExprKind::Closure { body, .. } => {
+                if !matches!(body.kind, ExprKind::Block(_)) {
+                    self.check_lock_count(&[body]);
+                }
+                return;
+            }
+            ExprKind::Block(_)
+            | ExprKind::Spawn { .. }
+            | ExprKind::Loop { .. }
+            | ExprKind::Unsafe { .. }
+            | ExprKind::Comptime { .. }
+            | ExprKind::UsingBlock { .. }
+            | ExprKind::WithAs { .. }
+            | ExprKind::Select { .. } => return,
+            ExprKind::If { cond: head, then_branch, else_branch }
+            | ExprKind::IfLet { expr: head, then_branch, else_branch, .. } => {
+                let parts = std::iter::once(&**head).chain(std::iter::once(&**then_branch)).chain(else_branch.as_deref());
+                let most = parts.map(|p| self.sync_accesses_of(p)).max_by_key(Vec::len);
+                out.extend(most.into_iter().flatten());
+                return;
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let mut most = self.sync_accesses_of(scrutinee);
+                for arm in arms {
+                    for part in arm.guard.iter().map(|g| &**g).chain(std::iter::once(&*arm.body)) {
+                        let found = self.sync_accesses_of(part);
+                        if found.len() > most.len() {
+                            most = found;
+                        }
                     }
                 }
-                // Recurse into object and args
+                out.extend(most);
+                return;
+            }
+            // A `Local` box takes no lock, so it can't be one of two locks
+            // that deadlock: `{l.read().c} {m.read().a}` on two
+            // `Shared.local` boxes is fine (#2890).
+            ExprKind::MethodCall { object, method, args, .. }
+                if args.is_empty()
+                    && matches!(method.as_str(), "read" | "write")
+                    && !self.takes_no_lock(object)
+                    && self.sync_type_of(object).is_some() =>
+            {
+                // The receiver's own accesses come first: `w.read().inner.read()`
+                // takes `w`'s lock before `inner`'s.
                 self.walk_sync_accesses(object, out);
-                for arg in args {
-                    self.walk_sync_accesses(&arg.expr, out);
-                }
-            }
-            ExprKind::Field { object, .. } | ExprKind::OptionalField { object, .. } => {
-                self.walk_sync_accesses(object, out);
-            }
-            ExprKind::Call { func, args } => {
-                self.walk_sync_accesses(func, out);
-                for arg in args {
-                    self.walk_sync_accesses(&arg.expr, out);
-                }
-            }
-            ExprKind::Binary { left, right, .. } => {
-                self.walk_sync_accesses(left, out);
-                self.walk_sync_accesses(right, out);
-            }
-            ExprKind::Unary { operand, .. } => {
-                self.walk_sync_accesses(operand, out);
-            }
-            ExprKind::Index { object, index } => {
-                self.walk_sync_accesses(object, out);
-                self.walk_sync_accesses(index, out);
-            }
-            ExprKind::If { cond, then_branch, else_branch, .. } => {
-                self.walk_sync_accesses(cond, out);
-                self.walk_sync_accesses(then_branch, out);
-                if let Some(e) = else_branch {
-                    self.walk_sync_accesses(e, out);
-                }
-            }
-            ExprKind::Tuple(elems) | ExprKind::Array(elems) => {
-                for e in elems {
-                    self.walk_sync_accesses(e, out);
-                }
-            }
-            ExprKind::StructLit { fields, spread, .. } => {
-                for f in fields {
-                    self.walk_sync_accesses(&f.value, out);
-                }
-                if let Some(s) = spread {
-                    self.walk_sync_accesses(s, out);
-                }
+                out.push(SyncAccess {
+                    method: method.clone(),
+                    recv: Self::sync_source_text(object).unwrap_or_else(|| "shared".to_string()),
+                    span: expr.span,
+                });
+                return;
             }
             _ => {}
         }
+        let mut children = Vec::new();
+        rask_ast::visit::walk_expr_pruned(expr, &mut |n| {
+            if std::ptr::eq(n, expr) {
+                return true;
+            }
+            children.push(n);
+            false
+        });
+        for child in children {
+            self.walk_sync_accesses(child, out);
+        }
+    }
+
+    fn sync_accesses_of(&mut self, expr: &Expr) -> Vec<SyncAccess> {
+        let mut found = Vec::new();
+        self.walk_sync_accesses(expr, &mut found);
+        found
     }
 
     /// `Some("Shared")` when the expression is a `Shared` box.

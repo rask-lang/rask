@@ -1230,8 +1230,21 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// Does the method call `call` consume its receiver (`take self`)?
+    /// A call through an `any I` box has no callee to ask: the interface
+    /// says which of its methods take `self`.
     fn call_takes_receiver(&self, call: &Expr) -> bool {
-        self.callee_sig(call.id).is_some_and(|s| s.take_self)
+        if self.callee_sig(call.id).is_some_and(|s| s.take_self) {
+            return true;
+        }
+        let ExprKind::MethodCall { object, method, .. } = &call.kind else { return false };
+        match self.ctx.lookup_raw_type(object.id).map(|t| self.ctx.type_to_mir(&t)) {
+            Some(MirType::InterfaceObject { interface_name }) => self
+                .ctx
+                .interface_take_self
+                .get(&interface_name)
+                .is_some_and(|methods| methods.contains(method)),
+            _ => false,
+        }
     }
 
     /// Address of a field/index place, as a `Ptr` holding `base + offset`.
@@ -4283,6 +4296,7 @@ impl<'a> MirLowerer<'a> {
             kind,
             bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
+            owed: self.ctx.type_defs.release_loses(&ty).then(|| self.ctx.type_defs.display_type_names(&ty).to_string()),
         };
         self.builder.note_view(dst, view);
         self.expr_views.insert(expr.id, dst);
@@ -4310,6 +4324,7 @@ impl<'a> MirLowerer<'a> {
             kind: crate::ViewKind::Pointee,
             bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
+            owed: None,
         };
         self.builder.note_view(dst, view);
         self.expr_views.insert(expr.id, dst);
@@ -4350,6 +4365,7 @@ impl<'a> MirLowerer<'a> {
             kind: crate::ViewKind::Pointee,
             bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
+            owed: None,
         };
         self.builder.note_view(*dst, view);
         self.expr_views.insert(expr.id, *dst);
@@ -4512,7 +4528,7 @@ impl<'a> MirLowerer<'a> {
         // A field owing a consume (`@resource`, `Heap<Conn>`) is tracked by
         // path in the checker's linear pass, which already rejects a second
         // move. A plain `Heap` owes nothing and moves like any part (#2562).
-        if self.ctx.type_defs.release_loses(&ty) {
+        if owes {
             return;
         }
         // `IoError.Eof` names a variant, not a variable's field.
@@ -4532,6 +4548,7 @@ impl<'a> MirLowerer<'a> {
             kind: crate::ViewKind::Field,
             bound_out_of: None,
             by_instance,
+            owed: None,
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
@@ -4676,6 +4693,7 @@ impl<'a> MirLowerer<'a> {
             kind: crate::ViewKind::Element { holder, lender },
             bound_out_of: None,
             by_instance: self.ctx.moves_by_instance(expr.id),
+            owed: None,
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
@@ -5651,6 +5669,7 @@ impl<'a> MirLowerer<'a> {
                                     kind: crate::ViewKind::Field,
                                     bound_out_of: None,
                                     by_instance: false,
+                                    owed: None,
                                 };
                                 self.builder.note_view(tmp, view);
                             }
@@ -7717,6 +7736,15 @@ impl<'a> MirLowerer<'a> {
         }
         if taken_handle {
             return self.lower_field_move_out(object, false).map(Some);
+        }
+        // `(*h).close()` hands the payload to a `take self` method, the way
+        // `eat(*h)` hands it to a `take` parameter: out of a box this
+        // function owns it moves and the box stays to be dropped empty; out
+        // of a lent one it is a view the ownership check refuses to give.
+        // Lowered as a value, `*h` was the box's address under the payload's
+        // type: the method consumed the payload and nothing freed the block.
+        if matches!(object.kind, ExprKind::Unary { op: UnaryOp::Deref, .. }) && self.call_takes_receiver(expr) {
+            return self.lower_moved_value(object, None).map(Some);
         }
         Ok(None)
     }

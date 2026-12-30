@@ -11891,6 +11891,33 @@ fn sub_packages_keep_apart_and_keep_their_private_names() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A method's inferred `self` mode (GC9) belongs to the type its block
+/// declares, as that block's package names it. Inference looked the type up
+/// by bare name, so a sub-package's `Bag.add` that pushes made the program's
+/// own reading `Bag.add` a `mutate self`, refused on a `let`; and a program
+/// `Bag` hid the sub-package's from it, so the sub-package's `let` was
+/// written through (#2949's fix, found by review).
+#[test]
+fn inferred_self_modes_keep_to_their_own_package() {
+    let pa = "public struct Bag {\n    public items: Vec<string>\n\n    func add(self) {\n        self.items.push(\"x\")\n    }\n}\n\npublic func run() -> usize {\n    mut b = Bag(items: Vec.new())\n    b.add()\n    b.add()\n    return b.items.len()\n}\n";
+    let dir = temp_project(
+        "self_mode_namesake",
+        &[
+            ("pa/a.rk", pa),
+            ("main.rk", "import pa\n\nstruct Bag {\n    items: Vec<string>\n\n    func add(self) -> usize {\n        return self.items.len()\n    }\n}\n\nfunc main() {\n    let b = Bag(items: Vec.new())\n    println(\"{b.add()} {pa.run()}\")\n}\n"),
+        ],
+    );
+    for mode in ["--native", "--interp"] {
+        let (out, ok) = run_project(mode, &dir);
+        assert!(ok && out.contains("0 2"), "{mode}:\n{out}");
+    }
+    std::fs::write(dir.join("pa/a.rk"), pa.replace("mut b", "let b")).unwrap();
+    std::fs::write(dir.join("main.rk"), "import pa\n\nstruct Bag {\n    n: i64\n}\n\nfunc main() {\n    println(\"{pa.run()}\")\n}\n").unwrap();
+    let (out, ok) = run_project("--native", &dir);
+    assert!(!ok && out.matches("E0302").count() == 2, "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A name a package doesn't export is refused where it's written, naming
 /// the package and the nearest export. It used to fall through to method
 /// lookup and surface as "couldn't work out the type", or name the internal
