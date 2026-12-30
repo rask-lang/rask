@@ -389,11 +389,7 @@ impl TypeChecker {
         self.write_derived_methods();
 
         // GC1/GC2: Pre-register type vars for functions with inferred params/returns
-        // A method's signature may name its type's parameters.
-        self.per_decl(decls, |this, decls| {
-            let params = decls.iter().flat_map(|d| owner_type_params(&d.kind, &this.types)).collect();
-            this.with_type_params(params, |this| this.pre_register_inferred_fns(decls))
-        });
+        self.per_decl(decls, Self::pre_register_inferred_fns);
     }
 
     /// Re-resolve a struct's fields or an enum's payloads now that every
