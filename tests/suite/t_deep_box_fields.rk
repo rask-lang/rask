@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Fields of a box five and six pointers down stay apart. The view checker
+// followed four pointers exactly and lumped every field past that into one,
+// so a store into `n` was refused while `x` viewed `a` beside it (#3062).
+import memory.Heap
+
+struct L6 { a: Vec<i64>, n: i64 }
+struct L5 { a: Vec<i64>, n: i64, p: Heap<L6> }
+struct L4 { p: Heap<L5> }
+struct L3 { p: Heap<L4> }
+struct L2 { p: Heap<L3> }
+struct L1 { p: Heap<L2> }
+
+func build() -> Heap<L1> {
+    let six = Heap(L6(a: Vec.from([7, 8]), n: 0))
+    let five = Heap(L5(a: Vec.from([1, 2]), n: 0, p: six))
+    return Heap(L1(p: Heap(L2(p: Heap(L3(p: Heap(L4(p: five))))))))
+}
+
+func five_down(mutate h: Heap<L1>) -> i64 {
+    let x = h.p.p.p.p.a
+    h.p.p.p.p.n = 5
+    return x[0] + h.p.p.p.p.n
+}
+
+func six_down(mutate h: Heap<L1>) -> i64 {
+    let x = h.p.p.p.p.p.a
+    h.p.p.p.p.p.n = 9
+    return x[1] + h.p.p.p.p.p.n
+}
+
+test "store into a field beside a viewed one, five boxes down" {
+    mut h = build()
+    ensure drop(h)
+    assert five_down(mutate h) == 6
+}
+
+test "store into a field beside a viewed one, six boxes down" {
+    mut h = build()
+    ensure drop(h)
+    assert six_down(mutate h) == 17
+}

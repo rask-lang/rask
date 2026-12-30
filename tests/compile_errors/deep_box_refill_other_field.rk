@@ -2,10 +2,9 @@
 // Rejects: moving a field out of a box five pointers deep and storing into
 // a different field of that box
 //
-// The checker follows four pointer steps exactly. Past that it can't tell
-// the box's fields apart, so it must not count the store into `b` as
-// putting back what was moved out of `a`. When it did, `a` and `b` both
-// owned one buffer, which was freed twice.
+// The store into `b` puts nothing back into `a`. When the checker cut paths
+// off at four pointers it lost which field was which, counted the store as
+// the refill, and `a` and `b` both owned one buffer, which was freed twice.
 import memory.Heap
 
 struct L5 { a: Vec<i64>, b: Vec<i64> }
