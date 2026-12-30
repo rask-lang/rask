@@ -4,13 +4,18 @@
 // not have run leaves the rack's place unknown, and a pop inside a loop
 // may run many times, so both may take the linked rack. A copy of the
 // vector (`mut w = v`) keeps the old vector after `v` gets a new one, so
-// pushes on the new `v` don't move the rack in `w`.
+// pushes on the new `v` don't move the rack in `w`. Only a vector made
+// there is a new one: `v = w` or `v = pass(v)` may hand the old one back.
 import memory.Rack
 
 struct Conn { fd: i64 }
 
 func cond() -> bool {
     return true
+}
+
+func pass(take v: Vec<Rack<Conn>>) -> Vec<Rack<Conn>> {
+    return v
 }
 
 func push_under_if() {
@@ -73,9 +78,40 @@ func push_on_the_new_vector_under_if() {
     println("{a.fd}")
 }
 
+func handed_back_through_a_call() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 5))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    v = pass(v)
+    if cond() {
+        v.pop()
+    }
+    // ERROR: the call handed back the vector holding the linked rack [E0328]
+    println("{a.fd}")
+}
+
+func handed_back_after_a_new_one() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 6))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    v = Vec.new()
+    v.push(Rack.new())
+    v = w
+    if cond() {
+        v.pop()
+    }
+    // ERROR: v holds the old vector again [E0328]
+    println("{a.fd}")
+}
+
 func main() {
     push_under_if()
     pops_in_a_loop()
     push_on_the_new_vector()
     push_on_the_new_vector_under_if()
+    handed_back_through_a_call()
+    handed_back_after_a_new_one()
 }

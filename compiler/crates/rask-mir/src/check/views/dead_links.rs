@@ -672,16 +672,41 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     };
     let renewed_between = |a: (usize, usize), b: (usize, usize)| -> Option<bool> {
         let ((ra, pa), (rb, pb)) = (read_point(a)?, read_point(b)?);
+        // Both are on one vector by its copies, but the copies were
+        // followed through a variable given more than one value (`t = w`,
+        // then `w = v`): which value each saw isn't known.
         if ra != rb {
-            return None;
+            return Some(false);
         }
         let defs = defs_of.get(&ra).map(Vec::as_slice).unwrap_or(&[]);
         let (x, y) = if comes_before(pb, pa) { (pb, pa) } else { (pa, pb) };
-        if defs.iter().any(|&d| surely_before(x, d) && surely_before(d, y)) {
+        // Only a vector made there is surely another one: `v = w`,
+        // `v = pass(v)` or `v = if c { w } else { .. }` may give the same
+        // vector back.
+        let made_new = |d: (usize, usize)| {
+            let mut at = d;
+            for _ in 0..8 {
+                match &func.blocks[at.0].statements[at.1].kind {
+                    MirStmtKind::Call { func: f, .. } => return f.effects().starts_empty,
+                    MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(u)), .. } => match defs_of.get(u).map(Vec::as_slice) {
+                        Some(&[next]) => at = next,
+                        _ => return false,
+                    },
+                    _ => return false,
+                }
+            }
+            false
+        };
+        let on_way: Vec<_> = defs.iter().copied().filter(|&d| reaches(pa, d) && reaches(d, pb) || reaches(pb, d) && reaches(d, pa)).collect();
+        // The later call sees the last value given: a vector made there,
+        // with nothing given after it that may run before the call.
+        let last_made = |d: (usize, usize)| {
+            made_new(d) && surely_before(x, d) && surely_before(d, y) && !on_way.iter().any(|&e| e != d && reaches(d, e) && reaches(e, y))
+        };
+        if on_way.iter().any(|&d| last_made(d)) {
             return Some(true);
         }
-        let on_way = |from, to| defs.iter().any(|&d| reaches(from, d) && reaches(d, to));
-        (on_way(pa, pb) || on_way(pb, pa)).then_some(false)
+        (!on_way.is_empty()).then_some(false)
     };
 
     // The element a call took out of a container (`v[0] = r2` hands back
