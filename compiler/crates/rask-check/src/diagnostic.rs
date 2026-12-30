@@ -3059,7 +3059,7 @@ impl ToDiagnostic for crate::TypeError {
 
             ResourceInterfaceWithoutTake { name, span } => {
                 Diagnostic::error(format!("`@resource interface {name}` has no `take self` method a box can call"))
-                    .with_code("E1021")
+                    .with_code("E1025")
                     .with_primary(*span, format!("an `any {name}` has to be consumed, and nothing here consumes it"))
                     .with_fix(format!("declare the method that ends a value's life, e.g. `func close(take self) -> void or IoError`, or drop `@resource` if `any {name}` needn't be consumed"))
                     .with_why("the box of a `@resource` interface is linear: it's consumed by calling one of the interface's `take self` methods through it. With none, every box would be an error the moment it was made. A method that mentions `Self` or has type parameters of its own can't be called through a box, so it doesn't count [type.interfaces/TR20]")
