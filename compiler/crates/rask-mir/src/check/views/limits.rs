@@ -507,6 +507,16 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                     }
                     parts
                 }
+                // A closure handed to a function may run there
+                // (`run(|| s.a = …)`): it writes, it doesn't read.
+                MirStmtKind::Call { args, .. } => {
+                    for c in args.iter().filter_map(crate::analysis::uses::operand_local).filter(|c| frame.closure_fn.contains_key(c)) {
+                        if !footprint(c).0.is_empty() {
+                            writers.extend(super::exclusive::holders_of(frame, program, modes, c));
+                        }
+                    }
+                    frame.changes(stmt, replaces, modes).into_iter().map(|r| (r, None)).collect()
+                }
                 _ => frame.changes(stmt, replaces, modes).into_iter().map(|r| (r, None)).collect(),
             };
             // `seq`: the change is in a closure handed to the call, a `for`
