@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `match` right after a sequence loop, on a variable the loop body writes.
+// The enclosing function tests the body's exit flag with a switch on one of
+// the body's captures, and the checker mistook the user's `match` for that
+// test: the moves the body made vanished on the match's arms.
+
+struct Two {
+    a: Vec<i64>,
+    b: Vec<i64>,
+}
+
+func part_moved(s: string) -> usize {
+    let t = Two(a: Vec.from([1, 2, 3]), b: Vec.from([4]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    mut n: i64 = 0
+    for c in s.chars() {
+        n += 1
+        out.push(t.a)
+        break
+    }
+    match n {
+        1 => {
+            out.push(t.a)   // ERROR: `t.a` may already be gone [E0959]
+        }
+        _ => {}
+    }
+    return out.len()
+}
+
+func whole_moved(s: string) -> usize {
+    let t = Two(a: Vec.from([1, 2, 3]), b: Vec.from([4]))
+    mut out: Vec<Two> = Vec.new()
+    mut n: i64 = 0
+    for c in s.chars() {
+        n += 1
+        out.push(t)
+        break
+    }
+    match n {
+        1 => {
+            out.push(t)   // ERROR: `t` may already be gone [E0813]
+        }
+        _ => {}
+    }
+    return out.len()
+}
+
+func main() {
+}

@@ -283,6 +283,7 @@ impl<'a, 'b> Frame<'a, 'b> {
             moved: &'c HashMap<NodeId, Vec<(String, SymbolId, NodeId)>>,
             task: NodeId,
             symbols: &'c HashSet<SymbolId>,
+            own: Range<u32>,
             found: bool,
         }
         impl<'a> Visit<'a> for Gives<'_> {
@@ -295,12 +296,15 @@ impl<'a, 'b> Frame<'a, 'b> {
                 !self.found
             }
             fn stmt(&mut self, s: &'a Stmt) -> bool {
+                // `discard v` names `v` in a statement, not an expression,
+                // so `captures_of` never lists it: any variable it spends
+                // that the block didn't bind is the frame's.
                 let given = match &s.kind {
-                    StmtKind::Discard { .. } => self.statements.get(&s.id),
-                    StmtKind::Ensure { .. } => self.subjects.get(&s.id),
+                    StmtKind::Discard { .. } => self.statements.get(&s.id).filter(|g| !self.own.contains(&g.0)),
+                    StmtKind::Ensure { .. } => self.subjects.get(&s.id).filter(|g| self.symbols.contains(g)),
                     _ => None,
                 };
-                if given.is_some_and(|g| self.symbols.contains(g)) {
+                if given.is_some() {
                     self.found = true;
                 }
                 !self.found
@@ -312,6 +316,7 @@ impl<'a, 'b> Frame<'a, 'b> {
             moved,
             task: task.id,
             symbols: &symbols,
+            own: self.own(task),
             found: false,
         };
         visit::visit_expr(task, &mut gives);
@@ -747,9 +752,9 @@ impl Escapes<'_, '_, '_> {
     ///
     /// That last one is `return v.filter(|m| m > want)`: `filter` borrows its
     /// closure, and the closure reaches the caller through the `Sequence` it
-    /// answers. A call that answers something unrelated gets caught in this
-    /// net too, which only carries what could have been pointed at, except
-    /// for a closure that writes a capture: carrying would drop the
+    /// answers. A call that answers something unrelated but not copyable gets
+    /// caught in this net too, which only carries what could have been
+    /// pointed at, except for a closure that writes a capture: carrying would drop the
     /// write-back MC4 promises, so those are left alone.
     fn closure_ids_of(&self, expr: &Expr, named: &Named) -> Vec<NodeId> {
         match &expr.kind {
@@ -769,6 +774,14 @@ impl Escapes<'_, '_, '_> {
                 ids
             }
             ExprKind::Match { arms, .. } => arms.iter().flat_map(|a| self.closure_ids_of(&a.body, named)).collect(),
+            // A copyable result holds no closure (closures move), so
+            // `return apply(|x| size(b), 1)` answering `i64` carries nothing
+            // (#2744).
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. }
+                if self.frame.typed.node_types.get(&expr.id).is_some_and(|t| self.frame.copies(t)) =>
+            {
+                Vec::new()
+            }
             ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => args
                 .iter()
                 .flat_map(|a| self.closure_ids_of(&a.expr, named))
