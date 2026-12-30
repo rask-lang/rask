@@ -5364,6 +5364,19 @@ fn comptime_quota_annotation_raises_the_limit() {
     assert_eq!(output.trim(), "12497500", "got: {}", output);
 }
 
+/// An inline atomic load still says where it panicked. A load given a
+/// release order in a variable goes to the runtime to panic, and the panic
+/// names the load's line, not the last runtime call's (#1639).
+#[test]
+fn an_atomic_order_panic_names_its_own_line() {
+    for mode in ["--native", "--interp"] {
+        let (stdout, stderr, code) = run_capture(mode, "atomic_bad_order_line.rk");
+        assert_eq!(code, 101, "{mode}: {stderr}");
+        assert_eq!(stdout, "3\n", "{mode}");
+        assert!(stderr.contains("atomic_bad_order_line.rk:10: a load can't be Release"), "{mode}: {stderr}");
+    }
+}
+
 #[test]
 fn atomic_payload_wider_than_a_word_is_rejected() {
     // GA2. Three `i32` fields are twelve bytes — there is no single instruction
