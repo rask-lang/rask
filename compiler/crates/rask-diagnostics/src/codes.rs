@@ -178,8 +178,10 @@ impl Default for ErrorCodeRegistry {
                     "`try` propagates errors to the caller, so the enclosing function must return `T or E` (a Result type).",
                     "func f() {\n    let x = try might_fail()  // error: f() doesn't return Result\n}"),
                 "E0317" => ("try with nowhere to go", Type,
-                    "`try` leaves through the enclosing function's error branch, or, in a `test` block, ends the test (`std.testing/T20`). A constant's initializer has neither, so the error or `none` has to be handled where it happens.",
-                    "const LIMIT: i64 = try parse_limit()        // error: nowhere to send the error\n// fix: say what the constant is when it fails\nconst LIMIT: i64 = parse_limit() ?? 100"),
+                    "`try` leaves through the enclosing function's error branch, or, in a `test` block, ends the test (`std.testing/T20`). A constant's initializer has neither, so the error or `none` has to be handled where it happens. A constant computed under `comptime` can use `!` instead: an error there stops the build, and the message quotes it (`ctrl.comptime/CT47`).",
+                    "const LIMIT: i64 = try parse_limit()        // error: nowhere to send the error\n// fix: say what the constant is when it fails\nconst LIMIT: i64 = parse_limit() ?? 100
+// or, to reject a bad value while compiling:
+const HOME = comptime url.parse(\"https://example.com\")!"),
                 "E0318" => ("missing return statement", Type,
                     "A function with a non-void return type doesn't return a value on all paths. Rask requires explicit `return` in functions.",
                     "func double(x: i32) -> i32 {\n    x * 2  // error: missing 'return'\n    // fix: return x * 2\n}"),
