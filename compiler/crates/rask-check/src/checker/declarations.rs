@@ -274,26 +274,49 @@ impl TypeChecker {
         // the one the backends use for `comptime if`.
         //
         // Folded per package: a name in an initializer is the declaring
-        // package's const, and liba's `LIMIT` is not the program's.
+        // package's const, and liba's `LIMIT` is not the program's. Stdlib
+        // code folds per file, over its own consts and the stdlib's public
+        // ones: hex.rk's private `BUF` is not base64.rk's (#2944).
+        fn const_decl<'a>(d: &&'a Decl) -> Option<&'a rask_ast::decl::ConstDecl> {
+            match &d.kind {
+                DeclKind::Const(c) => Some(c),
+                _ => None,
+            }
+        }
         let mut by_package: std::collections::HashMap<Option<rask_resolve::PackageId>, Vec<&Decl>> =
             std::collections::HashMap::new();
+        let mut by_stdlib_file: std::collections::BTreeMap<u16, Vec<&Decl>> = std::collections::BTreeMap::new();
         for d in decls.iter().filter(|d| matches!(d.kind, DeclKind::Const(_))) {
-            let package = if rask_stdlib::is_stdlib_span(d.span) {
-                None
+            if rask_stdlib::is_stdlib_span(d.span) {
+                by_stdlib_file.entry(d.span.file_id).or_default().push(d);
             } else {
-                self.resolved.file_packages.get(&d.span.file_id).copied()
-            };
-            by_package.entry(package).or_default().push(d);
+                let package = self.resolved.file_packages.get(&d.span.file_id).copied();
+                by_package.entry(package).or_default().push(d);
+            }
         }
-        for (package, group) in by_package {
-            let consts = group.iter().filter_map(|d| match &d.kind {
-                DeclKind::Const(c) => Some((c.name.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
-                _ => None,
-            });
+        let stdlib_public: Vec<&Decl> = by_stdlib_file
+            .values()
+            .flatten()
+            .copied()
+            .filter(|d| const_decl(d).is_some_and(|c| c.is_pub))
+            .collect();
+        let groups = by_package.into_iter().map(|(package, group)| (package, group.clone(), group)).chain(
+            by_stdlib_file.into_iter().map(|(file, own)| {
+                let seen: Vec<&Decl> = stdlib_public
+                    .iter()
+                    .copied()
+                    .filter(|d| d.span.file_id != file)
+                    .chain(own.iter().copied())
+                    .collect();
+                (None, seen, own)
+            }),
+        );
+        for (package, seen, own) in groups {
+            let consts = seen.iter().filter_map(const_decl).map(|c| (c.name.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name())));
             let facts = rask_ast::comptime_if::const_facts(consts);
-            for d in group {
+            for d in own {
                 if let (DeclKind::Const(c), Some(rask_ast::comptime_if::Fact::Int(n, _))) = (&d.kind, facts.get(d.name().unwrap_or_default())) {
-                    self.types.register_const_int(package, d.id, c.name.clone(), *n);
+                    self.types.register_const_int(package, d.span.file_id, d.id, c.name.clone(), *n);
                 }
             }
         }

@@ -168,6 +168,14 @@ pub struct ConformanceMethod {
     pub filed: Option<String>,
 }
 
+/// Whose aliases a reader sees: a stdlib file's (its private ones, then the
+/// stdlib's public ones), or a package's.
+#[derive(Clone, Copy)]
+enum AliasReader {
+    Stdlib(Option<u16>),
+    Package(Option<PackageId>),
+}
+
 /// A transparent alias: what it stands for, and the type parameters that is
 /// written in when it is generic.
 #[derive(Debug, Clone)]
@@ -313,6 +321,13 @@ pub struct TypeTable {
     /// The stdlib's aliases alone, which is all stdlib code sees. A program's
     /// `import time.Duration as Span` is not the prelude's `Span` (#1479).
     stdlib_aliases: HashMap<String, Alias>,
+    /// Each stdlib file's private aliases. Only that file's code reads
+    /// them: hex.rk's private `Port` is no type of base64.rk's or of a
+    /// program's (#2944).
+    stdlib_file_aliases: HashMap<u16, HashMap<String, Alias>>,
+    /// Each stdlib file's private integer consts, by name, for array
+    /// lengths read in that file.
+    stdlib_file_const_ints: HashMap<(u16, String), i128>,
     /// Type parameters in scope right now, outermost first: the enclosing
     /// type's or `extend` block's, then the function's own.
     ///
@@ -497,6 +512,8 @@ impl TypeTable {
             cyclic_aliases: HashSet::new(),
             type_aliases: HashMap::new(),
             stdlib_aliases: HashMap::new(),
+            stdlib_file_aliases: HashMap::new(),
+            stdlib_file_const_ints: HashMap::new(),
             type_param_scope: Vec::new(),
             const_ints: HashMap::new(),
             const_ints_by_decl: HashMap::new(),
@@ -1165,7 +1182,9 @@ impl TypeTable {
 
     pub fn register_alias(&mut self, name: String, params: Vec<String>, target: TypeExpr, symbol: SymbolId) {
         let alias = Alias { params, target, symbol };
-        if self.stdlib_mode {
+        if let Some(file) = self.stdlib_mode.then_some(self.stdlib_file).flatten().filter(|&f| self.stdlib_private_in(f, &name)) {
+            self.stdlib_file_aliases.entry(file).or_default().insert(name, alias);
+        } else if self.stdlib_mode {
             self.stdlib_aliases.insert(name.clone(), alias.clone());
             self.type_aliases.entry(name).or_insert(alias);
         } else if let Some(pkg) = self.package {
@@ -1178,16 +1197,40 @@ impl TypeTable {
 
     /// The alias `name` names where `self.package` reads.
     pub(super) fn alias(&self, name: &str) -> Option<&Alias> {
-        self.alias_in(self.package, name)
+        self.alias_in(self.alias_reader(), name)
+    }
+
+    /// Whose aliases the code being checked right now reads.
+    fn alias_reader(&self) -> AliasReader {
+        if self.stdlib_mode { AliasReader::Stdlib(self.stdlib_file) } else { AliasReader::Package(self.package) }
+    }
+
+    /// Whose aliases the code written at `at` reads, for readers past the
+    /// checker, where nothing is current.
+    fn alias_reader_at(&self, at: Span) -> AliasReader {
+        if rask_stdlib::is_stdlib_span(at) {
+            AliasReader::Stdlib(Some(at.file_id))
+        } else {
+            AliasReader::Package(self.file_packages.get(&at.file_id).copied().or(self.package))
+        }
+    }
+
+    /// Is `name` declared private in stdlib file `file`?
+    fn stdlib_private_in(&self, file: u16, name: &str) -> bool {
+        self.stdlib_private.get(&file).is_some_and(|names| names.contains(name))
     }
 
     /// The alias `name` names in `package`. Declarations no package wrote
     /// (a translated C header's) sit in the global table and are seen from
     /// every package, as the resolver's global scope does for their names.
-    fn alias_in(&self, package: Option<PackageId>, name: &str) -> Option<&Alias> {
-        if self.stdlib_mode {
-            return self.stdlib_aliases.get(name);
-        }
+    fn alias_in(&self, reader: AliasReader, name: &str) -> Option<&Alias> {
+        let package = match reader {
+            AliasReader::Stdlib(file) => {
+                let own = file.and_then(|f| self.stdlib_file_aliases.get(&f)).and_then(|a| a.get(name));
+                return own.or_else(|| self.stdlib_aliases.get(name));
+            }
+            AliasReader::Package(package) => package,
+        };
         match package {
             Some(pkg) => match self.package_aliases.get(&pkg) {
                 Some(own) => own.get(name),
@@ -1201,7 +1244,8 @@ impl TypeTable {
     /// Every alias name `self.package` can read, for suggestions.
     pub(super) fn alias_names(&self) -> Vec<&String> {
         if self.stdlib_mode {
-            return self.stdlib_aliases.keys().collect();
+            let own = self.stdlib_file.and_then(|f| self.stdlib_file_aliases.get(&f));
+            return self.stdlib_aliases.keys().chain(own.into_iter().flat_map(|a| a.keys())).collect();
         }
         let own = match self.package {
             Some(pkg) => self.package_aliases.get(&pkg).unwrap_or(&self.stdlib_aliases),
@@ -1273,15 +1317,15 @@ impl TypeTable {
     /// matched against the stub registry by its spelling, and an alias isn't in
     /// there under its own name.
     pub fn alias_target(&self, name: &str) -> Option<&TypeExpr> {
-        self.alias_target_in(self.package, name)
+        self.alias_target_in(self.alias_reader(), name)
     }
 
-    fn alias_target_in(&self, package: Option<PackageId>, name: &str) -> Option<&TypeExpr> {
-        let mut target = &self.alias_in(package, name)?.target;
+    fn alias_target_in(&self, reader: AliasReader, name: &str) -> Option<&TypeExpr> {
+        let mut target = &self.alias_in(reader, name)?.target;
         let mut seen = vec![name];
         // A cycle was rejected at registration; `seen` only keeps a bad table
         // from looping.
-        while let Some(next) = target.bare_name().and_then(|n| self.alias_in(package, n)).map(|a| &a.target) {
+        while let Some(next) = target.bare_name().and_then(|n| self.alias_in(reader, n)).map(|a| &a.target) {
             let n = target.bare_name().unwrap_or_default();
             if seen.contains(&n) {
                 return None;
@@ -1298,18 +1342,17 @@ impl TypeTable {
         // `alias_target` follows bare-name chains; a target that holds another
         // alias deeper in (`Vec<Names>`) is expanded by the recursion. Cycles
         // were refused at registration, so the recursion ends.
-        self.expand_aliases_in(self.package, ty)
+        self.expand_aliases_in(self.alias_reader(), ty)
     }
 
     /// `expand_aliases` for a type written at `at`, in that file's package.
     /// For readers past the checker, where no package is current.
     pub fn expand_aliases_at(&self, ty: &TypeExpr, at: Span) -> TypeExpr {
-        let package = self.file_packages.get(&at.file_id).copied().or(self.package);
-        self.expand_aliases_in(package, ty)
+        self.expand_aliases_in(self.alias_reader_at(at), ty)
     }
 
-    fn expand_aliases_in(&self, package: Option<PackageId>, ty: &TypeExpr) -> TypeExpr {
-        ty.substitute(&|name| self.alias_target_in(package, name).map(|t| self.expand_aliases_in(package, t)))
+    fn expand_aliases_in(&self, reader: AliasReader, ty: &TypeExpr) -> TypeExpr {
+        ty.substitute(&|name| self.alias_target_in(reader, name).map(|t| self.expand_aliases_in(reader, t)))
     }
 
     /// The name an alias stands for, when its target is a plain named type.
@@ -1340,8 +1383,7 @@ impl TypeTable {
     /// `alias_target_name` for a name written at `at`, in that file's
     /// package. For readers past the checker, where no package is current.
     pub fn alias_target_name_at(&self, name: &str, at: Span) -> Option<String> {
-        let package = self.file_packages.get(&at.file_id).copied().or(self.package);
-        self.alias_target_in(package, name).and_then(Self::plain_type_name)
+        self.alias_target_in(self.alias_reader_at(at), name).and_then(Self::plain_type_name)
     }
 
     /// The alias chain by which registering `name -> target` would reach
@@ -5201,8 +5243,12 @@ impl TypeTable {
 
     /// Record the integer value of the const `decl`, named `name` in
     /// `package`.
-    pub fn register_const_int(&mut self, package: Option<PackageId>, decl: NodeId, name: String, value: i128) {
-        self.const_ints.insert((package, name), value);
+    pub fn register_const_int(&mut self, package: Option<PackageId>, file: u16, decl: NodeId, name: String, value: i128) {
+        if package.is_none() && self.stdlib_private_in(file, &name) {
+            self.stdlib_file_const_ints.insert((file, name), value);
+        } else {
+            self.const_ints.insert((package, name), value);
+        }
         self.const_ints_by_decl.insert(decl, value);
     }
 
@@ -5215,8 +5261,10 @@ impl TypeTable {
     /// code being checked reads it: its own package's, else the stdlib's.
     pub fn const_length(&self, name: &str) -> Option<usize> {
         let package = if self.stdlib_mode { None } else { self.package };
-        self.const_ints
-            .get(&(package, name.to_string()))
+        let own_file = self.stdlib_mode.then_some(self.stdlib_file).flatten();
+        own_file
+            .and_then(|f| self.stdlib_file_const_ints.get(&(f, name.to_string())))
+            .or_else(|| self.const_ints.get(&(package, name.to_string())))
             .or_else(|| self.const_ints.get(&(None, name.to_string())))
             .and_then(|&n| usize::try_from(n).ok())
     }
@@ -5286,4 +5334,43 @@ pub enum Fit {
 struct FitState {
     binds: HashMap<String, Type>,
     open: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two stdlib files each declare a private `Port` alias and a private
+    /// `BUF` const. Each file's code reads its own; program code reads
+    /// neither (#2944).
+    #[test]
+    fn stdlib_files_keep_private_aliases_and_const_lengths_apart() {
+        let hex = rask_stdlib::stubs::STDLIB_FILE_ID_BASE;
+        let b64 = hex + 1;
+        let mut t = TypeTable::new(rask_ast::Target::LP64);
+        let private: HashMap<u16, HashSet<String>> = [
+            (hex, ["Port", "BUF"].map(String::from).into()),
+            (b64, ["Port", "BUF"].map(String::from).into()),
+        ]
+        .into();
+        t.set_stdlib_visibility(private, HashSet::new());
+        t.stdlib_mode = true;
+        for (file, target, buf) in [(hex, "i64", 8), (b64, "string", 3)] {
+            t.stdlib_file = Some(file);
+            t.register_alias("Port".into(), Vec::new(), TypeExpr::named(target), rask_resolve::SymbolId(file as u32));
+            t.register_const_int(None, file, NodeId(file as u32), "BUF".into(), buf);
+        }
+        for (file, target, buf) in [(hex, "i64", 8), (b64, "string", 3)] {
+            t.stdlib_file = Some(file);
+            assert_eq!(t.alias_target_name("Port").as_deref(), Some(target));
+            assert_eq!(t.const_length("BUF"), Some(buf));
+            let at = Span { start: 1, end: 2, file_id: file };
+            assert_eq!(t.alias_target_name_at("Port", at).as_deref(), Some(target));
+        }
+        t.stdlib_mode = false;
+        t.stdlib_file = None;
+        assert!(t.alias_target_name("Port").is_none());
+        assert!(t.const_length("BUF").is_none());
+        assert!(t.alias_target_name_at("Port", Span { start: 1, end: 2, file_id: 0 }).is_none());
+    }
 }

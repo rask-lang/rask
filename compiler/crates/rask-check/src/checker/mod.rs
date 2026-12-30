@@ -1912,8 +1912,8 @@ fn drop_module_qualifiers(resolved: ResolvedProgram, decls: &mut [Decl]) -> (Res
     (resolved, modules)
 }
 
-/// Which type names each stdlib file keeps private (by file id), and the
-/// type names more than one stdlib declaration uses. A private type is its
+/// Which type and const names each stdlib file keeps private (by file id),
+/// and the type names more than one stdlib declaration uses. A private type is its
 /// file's own: another file's type of the name is a different type (#2944).
 fn stdlib_type_visibility(
     decls: &[Decl],
@@ -1928,6 +1928,14 @@ fn stdlib_type_visibility(
             rask_ast::decl::DeclKind::Interface(i) => (i.name.as_str(), i.is_pub),
             rask_ast::decl::DeclKind::Union(u) => (u.name.as_str(), u.is_pub),
             rask_ast::decl::DeclKind::TypeAlias(a) => (a.name.as_str(), a.is_pub),
+            // A const shares no table with types; only its file's array
+            // lengths need to know it is private.
+            rask_ast::decl::DeclKind::Const(c) => {
+                if !c.is_pub {
+                    private.entry(decl.span.file_id).or_default().insert(c.name.clone());
+                }
+                continue;
+            }
             _ => continue,
         };
         if !seen.insert(name) {
