@@ -114,6 +114,7 @@ extend Response {
 | **C3: HttpClient** | Configurable client for timeouts, default headers, connection reuse |
 | **C4: Not a resource** | `HttpClient` is not `@resource` — pooled connections close on drop |
 | **C5: Whole-request timeout** | `with_timeout(t)` bounds the whole request: connecting, sending, every redirect and reading the full response. Past `t` the call fails with `HttpError.Timeout`. Every client starts at 30 seconds, as the module functions use; `with_timeout(none)` waits as long as the server takes. Name lookup isn't covered |
+| **C6: TLS is handed in** | `with_tls(w)` lets the client fetch `https://` URLs: it connects over TCP (port 443 unless the URL names one) and hands the connection to `w` (std.net/N13) with the URL's host and what is left of the C5 limit, so the handshake counts against it. Without `with_tls`, an `https://` URL fails with `HttpError.NoTls`. A failed wrap is `HttpError.Tls(e)`, with the wrapper's error as it came. The client speaks HTTP/1.1 only, so a TLS config that offers other protocols by ALPN has to offer `http/1.1` too. A redirect keeps the scheme its `Location` names. https connections aren't pooled (C4): a pooled `any Connection` would have to be closed, and dropping the client can't |
 
 <!-- surface -->
 ```rask
@@ -147,6 +148,7 @@ extend HttpClient {
     func with_timeout(take self, timeout: Duration?) -> HttpClient
     func with_header(take self, name: string, value: string) -> HttpClient
     func with_max_redirects(take self, n: u32) -> HttpClient
+    func with_tls<W: net.Wrap>(take self, take w: W) -> HttpClient
 
     func get(self, url: string) -> Response or HttpError
     func post(self, url: string, body: string) -> Response or HttpError
@@ -288,6 +290,8 @@ enum HttpError {
     InvalidUrl(string)
     InvalidResponse(string)
     TooManyRedirects
+    NoTls
+    Tls(any Error)
     Io(IoError)
 }
 ```
@@ -322,7 +326,9 @@ WHY: Could not establish TCP connection to the remote host.
 | `ensure` + explicit `respond()` | Safe — ensure's respond is a no-op if already sent | S2 |
 | Redirect loop | `HttpError.TooManyRedirects` (default limit: 10) | C1 |
 | Invalid URL | `HttpError.InvalidUrl` | C1 |
-| `https://` URL | `HttpError.InvalidUrl`: TLS is a package ([tls.md](../packages/tls.md)), and the client has no way to take one yet | C1 |
+| `https://` URL, no `with_tls` | `HttpError.NoTls`: TLS is a package ([tls.md](../packages/tls.md)), so the client has to be given one | C6 |
+| `https://` URL, wrap fails (bad certificate, handshake) | `HttpError.Tls(e)`, `e` the wrapper's own error | C6 |
+| Server trickles the handshake | `HttpError.Timeout` once the C5 limit is spent | C5, C6 |
 | Response body too large | Reads fully into memory (no streaming in v1) | T2 |
 | Server slower than `with_timeout` | `HttpError.Timeout`, whichever step it was on | C5 |
 | No `with_timeout` call, or a module function | `HttpError.Timeout` after 30 seconds | C5 |
@@ -342,6 +348,8 @@ WHY: Could not establish TCP connection to the remote host.
 **C4 (HttpClient not @resource):** Connection pools are an optimization, not a correctness obligation. Forcing `.close()` on every client adds ceremony for the 99% case. Pooled connections close on drop — this is the one place I'm OK with implicit cleanup because there's no data loss risk.
 
 **C5 (whole-request timeout):** I made the limit cover the whole exchange, not each socket wait. A per-wait limit lets a server that sends one byte every few seconds hold a request forever, and "this call returns within 30 seconds" is what a caller actually wants. Underneath, each read and write is given whatever is left of the deadline (std.net/N11). The 30-second default is the same for `http.get` and `HttpClient.new()`: adding a header by switching to a client shouldn't quietly take the limit away.
+
+**C6 (TLS handed in):** TLS lives in a package (pkg.tls), so the client can't make a TLS connection on its own; it can only be given something that does. I put the seam after the TCP connect, not at the dial. The client keeps doing what it already does (name lookup, the default port, the deadline) and the package only does the handshake, and a proxy tunnel can go in front of it later. The handshake gets the rest of the deadline, or a server trickling its certificates would get around C5. The wrapped connection comes back as an `any net.Connection`, a `@resource` box, so a request that fails halfway still has to close it, the same as plain TCP. `HttpError.Tls` keeps the wrapper's error whole: a certificate that doesn't match is the error people actually debug, and they need to branch on which one it was. `with_tls` is generic so the call site is `with_tls(tls.Config.new())`, with no cast; the client boxes it.
 
 **C1 (shared internal client):** Module-level functions (`http.get`, etc.) reuse a shared internal client for connection pooling. Without this, every call does a fresh TCP handshake. Use `HttpClient.new()` when you need isolation or custom settings.
 

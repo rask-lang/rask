@@ -1069,13 +1069,17 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<(MirOperand, MirType), LoweringError> {
         let (vtable_name, concrete_type) = self.interface_vtable(concrete_mir_ty, concrete, boxed)?;
         let interface_name = boxed.interface.as_str();
-        // The box releases what it holds without calling anything on it, so
-        // a value that has to be consumed can't go in (type.interfaces/TR19).
-        // A lent box releases nothing.
-        if let Some(t) = concrete.filter(|t| owns_value && self.ctx.type_defs.is_linear_value(t)) {
+        // A plain box releases what it holds without calling anything on it,
+        // so a value that has to be consumed can't go in (type.interfaces/TR19).
+        // A lent box releases nothing, and the box of a `@resource` interface
+        // is consumed itself, by a `take self` method (TR20).
+        let consumed_box = self.ctx.type_defs.interface_of_symbol(interface_name)
+            .is_some_and(|id| self.ctx.type_defs.interface_is_resource(id));
+        if let Some(t) = concrete.filter(|t| owns_value && !consumed_box && self.ctx.type_defs.is_linear_value(t)) {
             let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
             let ty = self.ctx.type_defs.display_type_names(t).to_string();
-            self.builder.note_refused_box(interface, crate::BoxRefused::Linear(ty));
+            let consumer = self.ctx.interface_take_self.get(interface_name).and_then(|m| m.iter().min().cloned());
+            self.builder.note_refused_box(interface, crate::BoxRefused::Linear { ty, consumer });
         }
         let concrete_size = (rask_layout::size_of(concrete_mir_ty, self.ctx.target()) as i64) as u32;
         let concrete_align = rask_layout::align_of(concrete_mir_ty, self.ctx.target());
