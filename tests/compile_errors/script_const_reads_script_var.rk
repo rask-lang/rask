@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: in a file without main(), a const a function reads can't
+// read a variable the script sets.
+//
+// A const only the script reads runs in source order with the statements
+// around it. One a function reads stays at module level so the function can
+// see it (#2820), which means it has its value before any statement runs.
+
+let width = 4
+// ERROR: const `AREA` reads `width`, a variable the script sets, but `area` reads `AREA` [E0100]
+const AREA = width * width
+
+func area() -> i64 {
+    return AREA
+}
+
+println("{area()}")
