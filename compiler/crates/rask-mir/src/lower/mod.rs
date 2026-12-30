@@ -705,7 +705,7 @@ impl<'a> MirContext<'a> {
             let Some(rask_types::TypeDef::Interface { name, super_interfaces, .. }) = defs.get(id) else {
                 continue;
             };
-            if name == interface {
+            if defs.interface_symbol(name, Some(id)) == interface {
                 return true;
             }
             work.extend(super_interfaces.iter().cloned());
@@ -725,7 +725,7 @@ impl<'a> MirContext<'a> {
                 continue;
             };
             if let Some(sig) = methods.iter().find(|m| m.name == method) {
-                return Some((name.clone(), sig));
+                return Some((defs.interface_symbol(name, Some(id)), sig));
             }
             work.extend(super_interfaces.iter().cloned());
         }
