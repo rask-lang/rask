@@ -15,6 +15,7 @@ const FILES: &[&str] = &[
     "t_json_decode_self_newtype",
     "t_json_decode_self_custom",
     "t_json_generic_newtype",
+    "t_newtype_holds_itself_clone",
 ];
 
 #[test]

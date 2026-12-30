@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A newtype that holds itself can be Cloneable.
+//
+// Asking whether `Tree` clones asked whether `Vec<Tree>` does, which asked
+// `Tree` again, and the checker's stack overflowed (#3119).
+
+type Tree = Vec<Tree> implements Cloneable
+
+test "cloning a self-holding newtype copies its insides" {
+    let t = Tree([Tree([]), Tree([Tree([])])])
+    mut u = t.clone()
+    u.value[1].value.push(Tree([]))
+    assert t.value[1].value.len() == 1
+    assert u.value[1].value.len() == 2
+}

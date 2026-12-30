@@ -189,11 +189,16 @@ pub struct InterfaceChecker<'a> {
     decoding: bool,
     /// Answering `Encode`: the same for a type with its own `encode`.
     encoding: bool,
+    /// The newtypes being checked against an interface, with its name.
+    /// `type Tree = Vec<Tree> implements Cloneable` is Cloneable when
+    /// `Vec<Tree>` is, which asks `Tree` again; asked a second time, it
+    /// counts, the same as a recursive struct's derive (#3119).
+    newtypes_asked: Vec<(Type, String)>,
 }
 
 impl<'a> InterfaceChecker<'a> {
     pub fn new(types: &'a TypeTable) -> Self {
-        Self { types, errors: Vec::new(), claim_input: false, decoding: false, encoding: false }
+        Self { types, errors: Vec::new(), claim_input: false, decoding: false, encoding: false, newtypes_asked: Vec::new() }
     }
 
     /// A checker that answers the `Decode` questions, for the diagnostics that
@@ -565,7 +570,14 @@ impl<'a> InterfaceChecker<'a> {
                 if inner.contains(&|t| matches!(t, Type::UnresolvedNamed(n) if type_params.contains(n))) {
                     return Ok(());
                 }
-                return self.check_satisfies(&inner, listed, span).map_err(|_| InterfaceError::NotSatisfied {
+                let key = (ty.clone(), base_interface.to_string());
+                if self.newtypes_asked.contains(&key) {
+                    return Ok(());
+                }
+                self.newtypes_asked.push(key);
+                let wrapped = self.check_satisfies(&inner, listed, span);
+                self.newtypes_asked.pop();
+                return wrapped.map_err(|_| InterfaceError::NotSatisfied {
                     ty: self.type_name(ty),
                     interface_name: interface_name.clone(),
                     span,
