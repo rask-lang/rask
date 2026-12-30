@@ -13,6 +13,7 @@ rask-mono = { path = "../rask-mono" }
 rask-diagnostics = { path = "../rask-diagnostics" }
 rask-stdlib = { path = "../rask-stdlib" }
 rask-c-parse = { path = "../rask-c-parse" }
+imbl = "7"  # 6.x OrdMap::diff and == skip the first entry of a leaf after a shared one
 
 [dev-dependencies]
 rask-parser = { path = "../rask-parser" }

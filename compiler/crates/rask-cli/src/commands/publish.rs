@@ -64,6 +64,9 @@ pub fn cmd_publish(path: &str, dry_run: bool, unsigned: bool, verbose: bool) {
         }
     }
 
+    // AF6: the public API is kept, and current.
+    errors += super::api_file::require_current(&root);
+
     if errors > 0 {
         eprintln!("\n{}", output::banner_fail("Publish", errors));
         process::exit(1);
