@@ -2,12 +2,14 @@
 // A rack popped out of a vector still holds its nodes. E0328 used to lose
 // track of it once it was copied on (#2881): stored in a variable that a
 // later loop pass overwrites, moved into a struct that is overwritten,
-// handed to a function whose result is discarded, or moved between fields
-// that are then replaced.
+// handed to a function whose result is discarded, moved between fields
+// that are then replaced, or wrapped in a struct that goes through a
+// second vector and is dropped.
 import memory.Rack
 
 struct Conn { fd: i64 }
 struct Pool { n: i64, racks: Vec<Rack<Conn>>, spare: Vec<Rack<Conn>> }
+struct Box1 { n: i64, r: Rack<Conn> }
 
 func make(take w: Vec<Rack<Conn>>) -> Pool {
     return Pool(n: 0, racks: w, spare: Vec.new())
@@ -86,10 +88,24 @@ func moved_between_fields() {
     println("{a.fd}")
 }
 
+func wrapped_then_dropped() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 6))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut vb: Vec<Box1> = Vec.new()
+    vb.push(Box1(n: 0, r: v.pop()!))
+    let c = vb.pop()!
+    discard c
+    // ERROR: discarding c dropped the rack wrapped in it [E0328]
+    println("{a.fd}")
+}
+
 func main() {
     popped_then_overwritten()
     popped_then_overwritten_next_pass()
     struct_overwritten()
     made_then_discarded()
     moved_between_fields()
+    wrapped_then_dropped()
 }
