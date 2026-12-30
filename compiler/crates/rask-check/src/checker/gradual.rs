@@ -121,13 +121,23 @@ struct Receiver {
     args: Vec<(String, Type)>,
 }
 
-struct Waiting {
+/// A reference to an untyped function, as written: what it names, how it
+/// is used there, and where.
+struct Reference {
     of: SymbolId,
     instance: Type,
     receiver: Option<Receiver>,
     ident: NodeId,
     call: Option<NodeId>,
+    /// What this reference binds the function's own type parameters to:
+    /// a fresh variable each, as for a call to any generic function.
+    own: Vec<(String, Type)>,
     span: Span,
+}
+
+/// A reference waiting for its copy, with what the referring function knows.
+struct Waiting {
+    at: Reference,
     /// The copy whose body holds the reference.
     within: Option<usize>,
     /// The bounds the referring function puts on its type parameters, for
@@ -135,9 +145,6 @@ struct Waiting {
     bounds: HashMap<String, Vec<TypeExpr>>,
     /// The referring function's `comptime` lengths.
     lengths: Vec<String>,
-    /// What this reference binds the function's own type parameters to:
-    /// a fresh variable each, as for a call to any generic function.
-    own: Vec<(String, Type)>,
 }
 
 /// GC23: one of the caller's type parameters that a copy's types name. The
@@ -474,7 +481,7 @@ impl TypeChecker {
                     Receiver { self_ty: receiver.clone(), args }
                 });
                 self.gradual.method_calls.insert(call, instance.clone());
-                self.gradual_wait(sym, instance.clone(), receiver, call, Some(call), own, span);
+                self.gradual_wait(Reference { of: sym, instance: instance.clone(), receiver, ident: call, call: Some(call), own, span });
                 instance
             }
         };
@@ -557,7 +564,7 @@ impl TypeChecker {
             let subst: HashMap<&str, Type> = own.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
             Self::substitute_type_params(&instance, &subst)
         };
-        self.gradual_wait(sym, instance.clone(), None, ident, None, own, span);
+        self.gradual_wait(Reference { of: sym, instance: instance.clone(), receiver: None, ident, call: None, own, span });
         instance
     }
 
@@ -576,25 +583,16 @@ impl TypeChecker {
                 .unwrap_or_default(),
             false => Vec::new(),
         };
-        self.gradual_wait(sym, instance, None, func, Some(call), own, span);
+        self.gradual_wait(Reference { of: sym, instance, receiver: None, ident: func, call: Some(call), own, span });
     }
 
-    fn gradual_wait(
-        &mut self,
-        of: SymbolId,
-        instance: Type,
-        receiver: Option<Receiver>,
-        ident: NodeId,
-        call: Option<NodeId>,
-        own: Vec<(String, Type)>,
-        span: Span,
-    ) {
+    fn gradual_wait(&mut self, at: Reference) {
         if self.gradual.probing {
             // A probe makes no copy, so what an untyped callee returns
             // isn't known here: it waits like an untyped parameter does.
-            if let Type::Fn { ret, .. } = &instance {
+            if let Type::Fn { ret, .. } = &at.instance {
                 if matches!(self.ctx.apply(ret), Type::Var(_)) {
-                    let _ = self.unify(ret, &Type::Error, span);
+                    let _ = self.unify(ret, &Type::Error, at.span);
                 }
             }
             return;
@@ -602,7 +600,7 @@ impl TypeChecker {
         let within = self.gradual.current;
         let bounds = self.current_type_param_bounds.clone();
         let lengths = self.current_comptime_params.clone();
-        self.gradual.waiting.push(Waiting { of, instance, receiver, ident, call, span, within, bounds, lengths, own });
+        self.gradual.waiting.push(Waiting { at, within, bounds, lengths });
     }
 
     fn gradual_instance(&mut self, sym: SymbolId) -> Type {
@@ -640,8 +638,8 @@ impl TypeChecker {
     /// one. Records what the reference passes for the copy's type
     /// parameters under `node`.
     fn gradual_copy(&mut self, node: NodeId, w: &Waiting) -> usize {
-        let (of, receiver, span, within) = (w.of, w.receiver.clone(), w.span, w.within);
-        let Type::Fn { params, ret } = &w.instance else {
+        let (of, receiver, span, within) = (w.at.of, w.at.receiver.clone(), w.at.span, w.within);
+        let Type::Fn { params, ret } = &w.at.instance else {
             unreachable!("collect_gradual_fns takes functions only")
         };
         let params: Vec<Type> = params.iter().map(|p| p.ty.clone()).collect();
@@ -707,7 +705,7 @@ impl TypeChecker {
             receiver_args.iter().map(|t| Self::substitute_type_params(t, &renamed)).chain(at).collect()
         };
         let passing = |generics: &[CopyParam], inside: bool| -> Vec<(String, Type)> {
-            let own = w.own.iter().cloned();
+            let own = w.at.own.iter().cloned();
             own.chain(generics.iter().map(|g| {
                 (g.name.clone(), Type::UnresolvedNamed(if inside { g.name.clone() } else { g.caller.clone() }))
             }))
@@ -1064,9 +1062,9 @@ impl TypeChecker {
             self.propagate_constraints();
             if !self.gradual.waiting.is_empty() {
                 for w in std::mem::take(&mut self.gradual.waiting) {
-                    let node = w.call.unwrap_or(w.ident);
+                    let node = w.at.call.unwrap_or(w.at.ident);
                     let k = self.gradual_copy(node, &w);
-                    self.gradual_use(k, w.ident, w.call);
+                    self.gradual_use(k, w.at.ident, w.at.call);
                 }
                 continue;
             }
