@@ -1358,6 +1358,18 @@ impl<'a> MirLowerer<'a> {
                         }
                     }
                     // Field assignment: obj.field = value → Store at field offset
+                    ExprKind::Field { object, .. }
+                        if self.ctx.stand_in
+                            && self.ctx.lookup_raw_type(object.id).is_some_and(|t| {
+                                matches!(*t, rask_types::Type::Error) || t.has_unsolved_var()
+                            }) =>
+                    {
+                        // A store into a value of unknown type
+                        // (`lower_unknown`): the value is read, not handed on.
+                        self.read_for_unknown(val_op, val_ty)?;
+                        let (obj_op, obj_ty) = self.lower_expr(object)?;
+                        self.read_for_unknown(obj_op, obj_ty)?;
+                    }
                     ExprKind::Field { object, field, .. } => {
                         // `box.write().field = v`. The receiver is a lock chain,
                         // so lowering it as an ordinary expression takes the
@@ -3777,6 +3789,11 @@ impl<'a> MirLowerer<'a> {
             self.extract_iterator_elem_type(iter_expr)
                 // A comptime-built global records what it holds beside its bytes.
                 .or_else(|| self.collection_elem_of_expr(iter_expr))
+                // Walking a value of unknown type, in a stand-in for a
+                // function no call reached: its elements are as unknown, a
+                // placeholder word (`lower_unknown`).
+                .or_else(|| (self.ctx.stand_in && self.ctx.lookup_raw_type(iter_expr.id)
+                    .is_some_and(|t| matches!(*t, rask_types::Type::Error))).then_some(MirType::Ptr))
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/stmt:for_loop_elem"))
         };
         let (pair_tys, _binding_ty, binding_local, elem_slot) =
