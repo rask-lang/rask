@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // A program's own function may share a name with a C function the stdlib
-// declares `extern` privately (fs.rk's `strlen`). A call in the program runs
-// the program's function; the stdlib's calls still reach C (#2245).
+// declares `extern` privately (fs.rk's `rask_libc_strlen`). A call in the
+// program runs the program's function; the stdlib's calls still reach C
+// (#2245).
 import fs
 
-func strlen(s: string) -> i64 {
+func rask_libc_strlen(s: string) -> i64 {
     return 42
 }
 
-test "the program's strlen runs, not libc's" {
-    assert strlen("abc") == 42
+test "the program's strlen runs, not the runtime's" {
+    assert rask_libc_strlen("abc") == 42
 }
 
 test "the stdlib's own strlen still reaches C" {
