@@ -227,6 +227,16 @@ func main() {
     let h30 = ThreadPool.spawn(requires_pool: false) { "bb".chars().count() }
     println("{"cc".chars().count()}")
     println("{h30.join()!}")
+    // `keys()` builds its closure from the map alone, which holds no node and
+    // no function value, so walking it beside a task that reads a node is
+    // fine (#3034).
+    mut names: Map<string, i64> = Map.new()
+    names.insert("a", 1)
+    let h31 = ThreadPool.spawn(requires_pool: false) { n1.hp }
+    for k in names.keys() {
+        println("{k}")
+    }
+    println("{h31.join()!}")
     let h13 = ThreadPool.spawn(requires_pool: false) { n1.hp + n2.hp }
     println("{v.len()}")
     println("{h13.join()!}")

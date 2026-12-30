@@ -238,7 +238,8 @@ fn side(frame: &Frame, program: &Program, values: &FnValues, a: LocalId) -> Side
         let graph = { let (t, w) = graph::closure_side(frame, program, a); (t, w.map(|w| w.0)) };
         return Side { closure: Some(a), writes, reads, graph, bound: closure_bound(frame, program, &values.opaque, a), fresh };
     }
-    let reaches = frame.func.local_ty(a).is_some_and(|t| program.edges.reaches(t));
+    let func = frame.func;
+    let reaches = values.parts(a).into_iter().any(|l| func.rack_locals.contains(&l) || func.local_ty(l).is_some_and(|t| program.edges.reaches(t)));
     let name = || frame.name_of(a).unwrap_or_default();
     let bound = if frame.func.local_boxes.contains(&a) {
         Some((name(), false))
