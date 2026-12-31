@@ -10,7 +10,7 @@
 //! it for the variables lowering broke into field debts, and reports a part
 //! paid twice: `p.a.close()` a second time closes it again.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rask_ast::Span;
 
@@ -66,16 +66,17 @@ impl Owed {
 /// `never` holds the edges the move check found never taken (block index,
 /// successor); debts aren't carried along them. `partly` holds the edges
 /// from an exit into a cleanup whose flag is set along only some paths.
+/// Also gives the exits where an unnamed temp is owed whole, for `held`.
 pub(super) fn unpaid(
     frame: &Frame,
     index: &HashMap<BlockId, usize>,
     never: &std::collections::HashSet<(usize, BlockId)>,
     partly: &std::collections::HashSet<(usize, BlockId)>,
-) -> Vec<Finding> {
+) -> (Vec<Finding>, HashSet<(BlockId, LocalId)>) {
     let func = frame.func;
     let debts = &func.field_debts;
     if debts.is_empty() {
-        return Vec::new();
+        return (Vec::new(), HashSet::new());
     }
     let params: BTreeSet<LocalId> = func.params.iter().map(|p| p.id).collect();
     let mut start = Owed::default();
@@ -246,10 +247,8 @@ pub(super) fn unpaid(
         }
     }
 
-    // An unnamed temp nothing is ever taken out of is reported whole by the
-    // move check (`held`): dropped, or left half-built by an early exit.
-    let whole: Vec<bool> = debts.iter().map(|d| reported_whole(frame, d.owner)).collect();
     let mut found = Vec::new();
+    let mut owed_whole = HashSet::new();
     for (bi, block) in func.blocks.iter().enumerate() {
         let Some(mut owed) = entry[bi].clone() else { continue };
         run(bi, &mut owed, &mut found);
@@ -257,9 +256,26 @@ pub(super) fn unpaid(
             continue;
         }
         let at: Span = block.terminator.span;
+        // An unnamed temp whose parts are all owed alike here is owed whole,
+        // and the move check (`held`) reports it: dropped, or left half-built
+        // by an early exit. A literal owes every part from the moment its
+        // storage is cleared, so this is also what tells a `try` or `break`
+        // in a later field from a part that was taken and is maybe owed.
+        let alike = |owner: LocalId| {
+            let state = |d: usize| (owed.some.contains(&d), owed.all.contains(&d));
+            let mut mine = (0..debts.len()).filter(|&d| debts[d].owner == owner).map(state);
+            let first = mine.next();
+            first.is_some_and(|f| f.0 && mine.all(|x| x == f))
+        };
+        for (d, debt) in debts.iter().enumerate() {
+            let unnamed = func.linear_locals.get(&debt.owner).is_some_and(|o| o.discarded.is_some());
+            if unnamed && owed.some.contains(&d) && alike(debt.owner) {
+                owed_whole.insert((block.id, debt.owner));
+            }
+        }
         // One report per part, owed for sure if any of its payloads is.
         let mut parts: BTreeMap<&str, bool> = BTreeMap::new();
-        for &d in owed.some.iter().filter(|&&d| !whole[d]) {
+        for &d in owed.some.iter().filter(|&&d| !owed_whole.contains(&(block.id, debts[d].owner))) {
             *parts.entry(&debts[d].shown).or_default() |= owed.all.contains(&d);
         }
         for (name, every) in parts {
@@ -275,30 +291,16 @@ pub(super) fn unpaid(
             });
         }
     }
-    found
+    (found, owed_whole)
 }
 
-/// An unnamed temp no part of which is taken anywhere in the function. Its
-/// parts are owed together on every path, so it is owed whole: `held`
-/// reports it, and `unpaid` leaves it alone. Deciding this per exit split
-/// `Holds(c: Conn(id: i), n: if i == 1 { break } else { i })` in a loop:
-/// the break path owed the whole temp, the finished one owed nothing, and
-/// the join read as one part maybe owed rather than an early exit.
-pub(super) fn reported_whole(frame: &Frame, owner: LocalId) -> bool {
-    let func = frame.func;
-    if !func.linear_locals.get(&owner).is_some_and(|o| o.discarded.is_some()) {
-        return false;
-    }
-    let part_of = |(v, path): &Place| *v == owner && !path.is_empty();
-    !func.blocks.iter().any(|block| {
-        block.statements.iter().any(|stmt| paid(frame, stmt).iter().any(part_of))
-            || match &block.terminator.kind {
-                MirTerminatorKind::Return { value } | MirTerminatorKind::CleanupReturn { value, .. } => {
-                    value.as_ref().and_then(|op| place_of(frame, op)).is_some_and(|p| part_of(&p))
-                }
-                _ => false,
-            }
-    })
+/// Whether some statement gives a part of `owner` away on its own, as
+/// `eat(One(a: mk(1), n: 2).a)` gives `a`.
+pub(super) fn part_given(frame: &Frame, owner: LocalId) -> bool {
+    frame.func.field_debts.iter().any(|d| d.owner == owner)
+        && frame.func.blocks.iter().flat_map(|b| &b.statements).any(|stmt| {
+            paid(frame, stmt).iter().any(|(v, path)| *v == owner && !path.is_empty())
+        })
 }
 
 /// The debts a store writes over. `s.c = Conn(id: 9)` after `s.c` was

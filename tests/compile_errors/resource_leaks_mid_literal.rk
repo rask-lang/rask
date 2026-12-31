@@ -28,6 +28,11 @@ struct Holds {
     n: i64
 }
 
+struct Two {
+    a: Conn
+    b: Conn
+}
+
 struct BadError {
     why: string
 }
@@ -98,6 +103,24 @@ func continue_in_argument() -> i64 {
     for i in 0..3 {
         // ERROR: this `Conn` leaks when the code leaves before it's finished [E1031]
         total = total + eat2(Conn(id: i), if i == 1 { continue } else { i })
+    }
+    return total
+}
+
+// Taking one part of the finished value doesn't change what an early exit
+// from the middle of building it leaves behind: the whole half-built value.
+func part_taken_after_try(n: i64) -> i64 or BadError {
+    // ERROR: `Two(…).b` must be consumed [E0805]
+    // ERROR: this `Two` would leak if this fails [E1031]
+    return eat2(Two(a: Conn(id: 7), b: Conn(id: try get(n))).a, 0)
+}
+
+func part_taken_after_break() -> i64 {
+    mut total = 0
+    for i in 0..3 {
+        // ERROR: this `Two` leaks when the code leaves before it's finished [E1031]
+        let t = Two(a: Conn(id: i), b: if i == 1 { break } else { Conn(id: i) })
+        total = total + t.a.close() + t.b.close()
     }
     return total
 }
