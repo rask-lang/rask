@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure whose body hands another closure to a function may run it, so
+// it deletes what that one deletes. `outer` hands `inner` to `run`, which
+// calls it; running `outer` kills the link.
+import memory.Rack
+
+struct Ent {
+    x: i64
+}
+
+func run(f: func()) {
+    f()
+}
+
+func main() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1))
+    let outer = || {
+        let inner = || { r.delete(a) }
+        run(inner)
+    }
+    outer()
+    println("{a.x}")            // ERROR: E0328 — `outer` handed `inner` to `run`
+}

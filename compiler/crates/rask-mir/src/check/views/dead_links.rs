@@ -3404,56 +3404,69 @@ pub(super) fn closure_kills(
                     emptied.push((at.0, 0, u32::MAX));
                 }
             }
-            // A closure it captured is counted where this one runs, as a
-            // closure that may run with it (`spawn { plain() }`); the caller
-            // reads one it can't name as deleting anything.
-            MirStmtKind::ClosureCall { closure, .. } if capture_of(*closure).is_some() => {}
-            // One made in this body deletes what its own body deletes, read
-            // through the captures it was made with, and so does every
-            // closure it may run in turn: one it captured, or one of the
-            // closures a choice may be (#3075). A function value among them
-            // that this body can't name, and didn't capture, may delete
-            // anything.
-            MirStmtKind::ClosureCall { closure, .. } => {
-                let mut seen = HashSet::new();
-                let mut work = vec![*closure];
-                while let Some(c) = work.pop() {
-                    if !seen.insert(c) || capture_of(c).is_some() {
-                        continue;
-                    }
-                    if let Some(choices) = frame.fn_choices.get(&c) {
-                        work.extend(choices.iter().copied());
-                        continue;
-                    }
-                    let Some(&(body, captures)) = frame.closure_fn.get(&c) else { return Some(Kill::Every) };
-                    work.extend(captures.iter().map(|k| k.local_id).filter(|&l| matches!(func.local_ty(l), Some(MirType::FuncPtr(_)))));
-                    match made_kills.get(&body) {
-                        None => {}
-                        Some(Kill::Every) => return Some(Kill::Every),
-                        Some(Kill::Unnamed) => unnamed = true,
-                        Some(Kill::Captures { named, emptied: inner }) => {
-                            for k in captures.iter().filter(|k| named.contains(&k.offset)) {
-                                match capture_of(k.local_id) {
-                                    Some(o) => offsets.push(o),
-                                    None if known.origin_in(k.local_id, &known.rewritten_at(at)).is_some() => {}
-                                    None => return Some(Kill::Every),
-                                }
+            _ => {}
+        }
+        // A closure run here, or handed to a callee that may run it
+        // (`run(inner)`, #3159), deletes what its own body deletes, read
+        // through the captures it was made with, and so does every closure
+        // it may run in turn: one it captured, or one of the closures a
+        // choice may be (#3075). A function value among them that this body
+        // can't name, and didn't capture, may delete anything. One this
+        // closure captured is counted where this one runs, as a closure that
+        // may run with it (`spawn { plain() }`).
+        let handed: Vec<LocalId> = match &stmt.kind {
+            MirStmtKind::ClosureCall { closure, .. } => vec![*closure],
+            // Copying, building or releasing one runs nothing.
+            MirStmtKind::Assign { rvalue: MirRValue::Use(_), .. }
+            | MirStmtKind::ClosureCreate { .. }
+            | MirStmtKind::ClosureDrop { .. }
+            | MirStmtKind::Drop { .. }
+            | MirStmtKind::ScopeEnd { .. }
+            | MirStmtKind::RcInc { .. }
+            | MirStmtKind::RcDec { .. } => Vec::new(),
+            _ => uses::stmt_uses(stmt)
+                .into_iter()
+                .filter(|l| frame.closure_fn.contains_key(l) || frame.fn_choices.contains_key(l))
+                .collect(),
+        };
+        if !handed.is_empty() {
+            let mut seen = HashSet::new();
+            let mut work = handed;
+            while let Some(c) = work.pop() {
+                if !seen.insert(c) || capture_of(c).is_some() {
+                    continue;
+                }
+                if let Some(choices) = frame.fn_choices.get(&c) {
+                    work.extend(choices.iter().copied());
+                    continue;
+                }
+                let Some(&(body, captures)) = frame.closure_fn.get(&c) else { return Some(Kill::Every) };
+                work.extend(captures.iter().map(|k| k.local_id).filter(|&l| matches!(func.local_ty(l), Some(MirType::FuncPtr(_)))));
+                match made_kills.get(&body) {
+                    None => {}
+                    Some(Kill::Every) => return Some(Kill::Every),
+                    Some(Kill::Unnamed) => unnamed = true,
+                    Some(Kill::Captures { named, emptied: inner }) => {
+                        for k in captures.iter().filter(|k| named.contains(&k.offset)) {
+                            match capture_of(k.local_id) {
+                                Some(o) => offsets.push(o),
+                                None if known.origin_in(k.local_id, &known.rewritten_at(at)).is_some() => {}
+                                None => return Some(Kill::Every),
                             }
-                            for &(o, off, len) in inner {
-                                for k in captures.iter().filter(|k| k.offset == o) {
-                                    if let Some((co, coff, clen)) = captured_at(k.local_id) {
-                                        emptied.push(match clen == u32::MAX || len == u32::MAX {
-                                            true => (co, 0, u32::MAX),
-                                            false => (co, coff.saturating_add(off), len),
-                                        });
-                                    }
+                        }
+                        for &(o, off, len) in inner {
+                            for k in captures.iter().filter(|k| k.offset == o) {
+                                if let Some((co, coff, clen)) = captured_at(k.local_id) {
+                                    emptied.push(match clen == u32::MAX || len == u32::MAX {
+                                        true => (co, 0, u32::MAX),
+                                        false => (co, coff.saturating_add(off), len),
+                                    });
                                 }
                             }
                         }
                     }
                 }
             }
-            _ => {}
         }
         match deletes(stmt, deleting, racks, modes, &is_link, &rack, &holds_rack) {
             Some(Deletes::Every(_) | Deletes::Left(..) | Deletes::Gave(_)) => return Some(Kill::Every),
