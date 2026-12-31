@@ -533,7 +533,7 @@ static void register_slot_cb(void **slot, void *ctx) {
 }
 
 void rask_link_register_element_fields(RaskVec *v, const void *elem) {
-    if (!v || !elem) return;
+    if (!v || !elem || rask_vec_in_key(v)) return;
     RegisterCtx c = { RACK_EDGE_VEC, v };
     rask_elem_links((char *)elem, rask_vec_elem_strs(v), register_slot_cb, &c);
 }
@@ -612,7 +612,7 @@ void rask_link_guarded(void *base, int64_t reg, int64_t count, const int32_t *ow
 // position: `push`, `remove` and `sort` all move elements around, and a record
 // that named an index would be wrong by the next call.
 void rask_link_register_element(RaskVec *v, void *target) {
-    if (!v || rask_link_is_none(target)) return;
+    if (!v || rask_link_is_none(target) || rask_vec_in_key(v)) return;
     edge_register(RACK_EDGE_VEC, v, target);
 }
 
@@ -944,7 +944,9 @@ void rask_link_forget_struct(void *base, int64_t field_count, const int32_t *fie
 // (`rask_vec_clone`), so the inner vectors a deep clone makes are recorded one
 // by one as they are made.
 void rask_link_register_vec(RaskVec *v) {
-    if (!v) return;
+    // A loop or a call that may delete registers what it walks; a vector
+    // inside a map key stays covered by the map's records instead.
+    if (!v || rask_vec_in_key(v)) return;
     int64_t n = rask_vec_len(v);
     if (rask_vec_holds_struct_links(v)) {
         for (int64_t i = 0; i < n; i++) {
@@ -970,6 +972,7 @@ static void register_key_cb(void **slot, void *ctx) {
 
 void rask_link_register_map(RaskMap *m) {
     if (!m) return;
+    rask_map_quiet_key_vecs(m);
     rask_map_each_key_link(m, register_key_cb, m);
     if (rask_map_holds_struct_links(m)) {
         rask_map_each_value(m, register_entry_cb, m);
@@ -1824,6 +1827,26 @@ static void snapshot_remap_map(RaskMap *m, SnapshotCtx *sc) {
     snapshot_nested_in_map(m, sc);
 }
 
+// A container in a node that holds links only further down
+// (`Map<i64, Vec<Link<T>>>`, `Vec<Vec<Link<T>>>`) isn't one of the rack's
+// fields, but the copy's clone of it still names the original's nodes
+// (#3067). The node's owned descriptor lists it; the fields the loop in
+// `rask_rack_snapshot` already re-pointed are skipped.
+typedef struct {
+    const RaskRack *rack;
+    char           *node;
+    SnapshotCtx    *snap;
+} SnapshotNodeCtx;
+
+static void snapshot_unlisted_cb(void **slot, uint32_t kind, void *ctx) {
+    SnapshotNodeCtx *c = (SnapshotNodeCtx *)ctx;
+    int64_t off = (char *)slot - c->node;
+    for (int32_t f = 0; f < c->rack->field_count; f++) {
+        if (field_offset(c->rack, f) == off && field_kind(c->rack, f) != RASK_RACK_FIELD_LINK) return;
+    }
+    snapshot_nested_cb(slot, kind, c->snap);
+}
+
 RaskRack *rask_rack_snapshot(const RaskRack *r) {
     if (!r) return NULL;
     RaskRack *copy = rask_rack_new();
@@ -1945,6 +1968,9 @@ RaskRack *rask_rack_snapshot(const RaskRack *r) {
             }
             }
         }
+        SnapshotCtx sc = { r, origin, n_slots };
+        RaskElemStrs owned = { r->owned, r->owned_count, 0 };
+        rask_elem_containers(dst, &owned, snapshot_unlisted_cb, &(SnapshotNodeCtx){ r, dst, &sc });
     }
 
     // Remember where the copy came from, so `corresponding` can translate.
