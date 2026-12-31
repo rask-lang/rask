@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: an opaque C struct held by value (#3086). Rask knows no
+// size for `extern "C" struct Hidden`, so a struct holding one was laid out
+// without it and C wrote past its end. Only a pointer to one can exist.
+
+extern "C" struct Hidden
+
+// ERROR: a field [E1041]
+@layout(C)
+struct Holder {
+    h: Hidden
+    n: i64
+}
+
+@layout(C)
+struct ByPointer {
+    h: *Hidden
+    cb: *func(*Hidden) -> i64
+}
+
+enum Slot {
+    // ERROR: an enum payload [E1041]
+    Full(Hidden)
+    Empty
+}
+
+// ERROR: a parameter of a C function [E1041]
+extern "C" func use_hidden(h: Hidden) -> i64
+
+// ERROR: a result [E1041]
+extern "C" func make_hidden() -> Hidden
+
+// ERROR: a callback's parameter [E1041]
+extern "C" func on_hidden(cb: *func(Hidden) -> i64) -> i64
+
+extern "C" func new_hidden() -> *Hidden
+
+// ERROR: a container of them [E1041]
+func keep(v: Vec<Hidden>) {
+}
+
+func main() {
+    let p = unsafe new_hidden()
+    // ERROR: a copy read through the pointer [E1041]
+    let _h = unsafe p.read()
+}

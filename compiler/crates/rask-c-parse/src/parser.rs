@@ -694,6 +694,12 @@ impl CParser {
                     base = Some(self.enum_specifier()?);
                     break;
                 }
+                // `__int128` takes `signed`/`unsigned` like a keyword does.
+                CTokenKind::Ident(ref name) if name == "__int128" && long_count == 0 && !is_short => {
+                    base = Some(CType::FixedInt { bits: 128, signed: is_signed != Some(false) });
+                    self.advance();
+                    break;
+                }
                 CTokenKind::Ident(ref name) => {
                     // If we already have type modifiers (unsigned, long, short),
                     // this ident is a declarator name, not a type name.

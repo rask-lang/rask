@@ -4269,6 +4269,13 @@ impl TypeChecker {
     /// A bare link inside a container is a different thing and stays allowed:
     /// `Vec<Link<T>>` and `Map<K, Link<T>>` lose the *entry* at delete rather
     /// than nulling it, which is what a list of live things means.
+    /// CI2: an opaque C struct only behind a pointer.
+    pub(super) fn refuse_opaque_by_value(&mut self, ty: &Type, span: Span) {
+        if let Some(name) = self.types.opaque_by_value(ty) {
+            self.errors.push(TypeError::OpaqueByValue { name, span });
+        }
+    }
+
     fn reject_non_optional_link(&mut self, ty: &Type, span: Span) {
         if self.link_node_type(ty).is_some() {
             self.errors.push(TypeError::NonOptionalLink { span });
@@ -4547,6 +4554,7 @@ impl TypeChecker {
                         .collect();
                     let own = self.types.get_type_id(&s.name).map(|id| self.types.param_bounds(id).to_vec()).unwrap_or_default();
                     for (ty, span) in fields {
+                        self.refuse_opaque_by_value(&ty, span);
                         self.reject_non_optional_link(&ty, span);
                         self.note_declared_type_bounds(&ty, span, &own);
                     }
@@ -4575,6 +4583,7 @@ impl TypeChecker {
                     .collect();
                 let own = self.types.get_type_id(&e.name).map(|id| self.types.param_bounds(id).to_vec()).unwrap_or_default();
                 for (ty, span) in payloads {
+                    self.refuse_opaque_by_value(&ty, span);
                     self.reject_non_optional_link(&ty, span);
                     self.note_declared_type_bounds(&ty, span, &own);
                 }
@@ -4849,7 +4858,9 @@ impl TypeChecker {
             // here, once.
             DeclKind::Union(u) => {
                 for field in &u.fields {
-                    self.resolve_written(&field.ty, field.name_span);
+                    if let Some(ty) = self.resolve_written(&field.ty, field.name_span) {
+                        self.refuse_opaque_by_value(&ty, field.name_span);
+                    }
                 }
             }
             // A name in an extern's signature that names nothing used to cross
@@ -4862,6 +4873,7 @@ impl TypeChecker {
                     let ty = self.resolve_written(ty, p.name_span);
                     if let Some(ty) = &ty {
                         self.refuse_closure_crossing_to_c(ty, p.name_span);
+                        self.refuse_opaque_by_value(ty, p.name_span);
                     }
                     params.push((p.name.clone(), ty.unwrap_or(Type::Error)));
                 }
@@ -4870,6 +4882,7 @@ impl TypeChecker {
                         let ty = self.resolve_written(ret, decl.span);
                         if let Some(ty) = &ty {
                             self.refuse_closure_crossing_to_c(ty, decl.span);
+                            self.refuse_opaque_by_value(ty, decl.span);
                         }
                         ty.unwrap_or(Type::Error)
                     }

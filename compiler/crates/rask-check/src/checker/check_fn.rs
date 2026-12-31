@@ -10,6 +10,7 @@ use super::declarations::for_each_unresolved_name;
 use super::errors::TypeError;
 use rask_ast::ty::TypeExpr;
 use super::TypeChecker;
+use super::parse_type::resolve_type_expr;
 
 use rask_types::{GenericArg, Type};
 
@@ -129,6 +130,13 @@ impl TypeChecker {
     fn check_fn_scoped(&mut self, f: &FnDecl, owner: &[String]) {
         let written = f.params.iter().filter_map(|p| p.ty.as_ref()).chain(f.ret_ty.as_ref());
         self.check_param_kinds(&f.type_params, written, f.span);
+        // CI2: an opaque C struct only behind a pointer. Resolved quietly:
+        // a name that resolves to nothing is reported below.
+        let signature = f.params.iter().filter_map(|p| Some((p.ty.as_ref()?, p.name_span))).chain(f.ret_ty.as_ref().map(|t| (t, f.span)));
+        let signature: Vec<_> = signature.filter_map(|(t, sp)| Some((resolve_type_expr(t, &self.types).ok()?, sp))).collect();
+        for (ty, span) in signature {
+            self.refuse_opaque_by_value(&ty, span);
+        }
         // GC5: public functions must have full type annotations
         let unannotated_params: Vec<String> = f.params.iter()
             .filter(|p| p.name != "self" && p.ty.is_none())

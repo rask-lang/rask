@@ -532,6 +532,14 @@ pub enum TypeError {
     NonOptionalLink {
         span: Span,
     },
+    /// CI2: an opaque C struct (`extern "C" struct Name`) held by value. Rask
+    /// knows neither its size nor its fields, so a struct holding one was
+    /// laid out without it and C wrote past the end (#3086).
+    #[error("`{name}` is an opaque C type, so it can only be used behind a pointer")]
+    OpaqueByValue {
+        name: String,
+        span: Span,
+    },
     /// mem.resources/RC5: a `for` over a vector it owns (`v.take_all()`, a
     /// call's result) whose elements must be consumed. Leaving the loop early
     /// drops what's left.
@@ -2920,6 +2928,7 @@ impl TypeError {
             | SharedAccessClosure { .. }
             | SharedStrategyMismatch { .. }
             | NonOptionalLink { .. }
+            | OpaqueByValue { .. }
             | RecursiveTypeHasNoSize { .. }
             | LinkNotOrderable { .. }
             | CollectionNotOrderable { .. }

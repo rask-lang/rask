@@ -83,6 +83,10 @@ impl<'a> Visit<'a> for Stores<'_> {
             return true;
         }
         let Some(Type::RawPtr(inner)) = self.typed.node_types.get(&object.id) else { return true };
+        // An opaque C struct has no copy to make at all: E1041 says so.
+        if self.typed.types.opaque_by_value(inner).is_some() {
+            return true;
+        }
         // A type parameter without a `Copy` bound moves: the body is written
         // for every `T`, and one of them is a `Vec`.
         let verdict = self.typed.types.copy_verdict_params_move(inner, self.is_param, self.is_copy_param);

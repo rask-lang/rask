@@ -116,6 +116,7 @@ fn base_name(t: &CType) -> String {
         CType::Bool => "_Bool".into(),
         CType::SizeT => "size_t".into(),
         CType::SSizeT => "ptrdiff_t".into(),
+        CType::FixedInt { bits: 128, signed } => (if *signed { "__int128" } else { "unsigned __int128" }).into(),
         CType::FixedInt { bits, signed } => format!("{}int{}_t", if *signed { "" } else { "u" }, bits),
         CType::IntPtr { signed } => (if *signed { "intptr_t" } else { "uintptr_t" }).into(),
         CType::Named(n) => n.clone(),

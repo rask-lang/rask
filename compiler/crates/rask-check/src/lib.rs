@@ -19,6 +19,7 @@ mod writes;
 pub mod moving_reads;
 mod repeat_copy;
 mod pointer_stores;
+mod opaque_values;
 mod c_callbacks;
 mod const_branches;
 pub use const_branches::CallConditions;

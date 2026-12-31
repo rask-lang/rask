@@ -150,6 +150,9 @@ pub fn int_shape(ty: &CType) -> Option<(u32, bool)> {
         CType::UnsignedInt => (32, false),
         CType::Long | CType::LongLong | CType::SSizeT => (64, true),
         CType::UnsignedLong | CType::UnsignedLongLong | CType::SizeT => (64, false),
+        // A value here is an `i128`, which can't hold every `unsigned
+        // __int128`, so 128-bit arithmetic is left to C.
+        CType::FixedInt { bits: 128, .. } => return None,
         CType::FixedInt { bits, signed } => (*bits as u32, *signed),
         CType::IntPtr { signed } => (64, *signed),
         CType::Const(inner) => return int_shape(inner),
@@ -173,6 +176,7 @@ pub fn canonical(ty: &CType) -> CType {
             (16, false) => CType::UnsignedShort,
             (32, true) => CType::Int,
             (32, false) => CType::UnsignedInt,
+            (128, _) => ty.clone(),
             (_, true) => CType::Long,
             (_, false) => CType::UnsignedLong,
         },
@@ -271,6 +275,9 @@ pub fn type_of_in(e: &CExpr, params: &[CType], header: &dyn Header) -> Result<CT
     // is a pointer in C, and pointer arithmetic isn't something to copy.
     let arith = |e: &CExpr| -> Result<CType, String> {
         let t = type_of_in(e, params, header)?;
+        if matches!(t, CType::FixedInt { bits: 128, .. }) {
+            return Err("arithmetic on a 128-bit integer".to_string());
+        }
         if int_shape(&t).is_none() && !is_float(&t) {
             return Err("arithmetic on a string or a pointer".to_string());
         }

@@ -293,3 +293,24 @@ fn a_packed_enum_is_the_smallest_integer_that_holds_it() {
     has(&out, "public type alias Neg = i16");
     has(&out, "public type alias Plain = c_uint");
 }
+
+/// GCC and Clang's 128-bit integers are Rask's `i128` and `u128`, so a
+/// struct holding one is a real struct, not one around an opaque type
+/// (#3086). A macro doing arithmetic on one is left out: bindc's constant
+/// evaluator holds values in an `i128`, too narrow for `unsigned __int128`.
+#[test]
+fn a_128_bit_integer_is_i128_or_u128() {
+    let out = bind(
+        "struct wide { __int128 a; long b; };\n\
+         __int128 dbl(__int128 x);\n\
+         unsigned __int128 udbl(unsigned __int128 x);\n\
+         __uint128_t ut(__int128_t x, signed __int128 y);\n\
+         #define BIG ((__int128)1 << 100)",
+    );
+    has(&out, "public struct Wide {\n    public a: i128\n    public b: c_long\n}");
+    has(&out, "func dbl(x: i128) -> i128");
+    has(&out, "func udbl(x: u128) -> u128");
+    has(&out, "func ut(x: i128, y: i128) -> u128");
+    assert!(!out.contains("Int128"), "{out}");
+    assert!(!out.contains("const BIG"), "{out}");
+}

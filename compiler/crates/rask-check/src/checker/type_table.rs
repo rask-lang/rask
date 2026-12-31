@@ -1483,6 +1483,28 @@ impl TypeTable {
         self.types.get(id.0 as usize)
     }
 
+    /// The name of an opaque C struct (`extern "C" struct Name`) that `ty`
+    /// holds by value, if any. Such a type has no size or fields Rask knows,
+    /// so only a pointer to it can exist (c-interop CI2). A pointer stops the
+    /// search, except a function pointer, whose parameters and result are
+    /// still values.
+    pub fn opaque_by_value(&self, ty: &Type) -> Option<String> {
+        let args = |args: &[GenericArg]| args.iter().find_map(|GenericArg::Type(t)| self.opaque_by_value(t));
+        match ty {
+            Type::Named(id) => self.get(*id).filter(|d| d.attrs().iter().any(|a| a.is(rask_ast::attr::OPAQUE))).map(|d| d.name().to_string()),
+            Type::Generic { args: a, .. } => args(a),
+            Type::RawPtr(inner) => match &**inner {
+                f @ Type::Fn { .. } => self.opaque_by_value(f),
+                _ => None,
+            },
+            Type::Fn { params, ret } => params.iter().find_map(|p| self.opaque_by_value(&p.ty)).or_else(|| self.opaque_by_value(ret)),
+            Type::Tuple(ts) | Type::Union(ts) => ts.iter().find_map(|t| self.opaque_by_value(t)),
+            Type::Array { elem, .. } | Type::ArrayView(elem) | Type::SimdVector { elem, .. } => self.opaque_by_value(elem),
+            Type::Result { ok, err } => self.opaque_by_value(ok).or_else(|| self.opaque_by_value(err)),
+            _ => None,
+        }
+    }
+
     /// Is the `i`th generic argument of `base` a length rather than a type?
     /// It is where `base` declares that parameter `comptime N: usize`, so
     /// the `N` in `Buf<N>` is a length when `Buf` is `Buf<comptime N: usize>`.

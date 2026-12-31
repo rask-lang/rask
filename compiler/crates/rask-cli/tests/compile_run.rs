@@ -12210,6 +12210,44 @@ fn c_layout_attributes_cross_by_value_on_both_backends() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// C's `__int128` binds as `i128`/`u128`, in a struct field, a parameter and a
+/// result, and both backends agree with C on the values (#3086).
+#[test]
+fn a_c_int128_crosses_as_i128() {
+    let dir = temp_project(
+        "c_int128",
+        &[
+            (
+                "pa/s.h",
+                "struct wide { __int128 a; long b; long c; };\n\
+                 static inline struct wide mkw(long a) { struct wide s = { a, a + 1, a + 2 }; return s; }\n\
+                 static inline __int128 dbl(__int128 x) { return x * 2; }\n\
+                 static inline unsigned __int128 udbl(unsigned __int128 x) { return x * 2; }\n",
+            ),
+            (
+                "main.rk",
+                "import c \"pa/s.h\"\n\n\
+                 func main() {\n\
+                 \x20   let s = unsafe c.mkw(1)\n\
+                 \x20   println(\"made {s.b} {s.c} {s.a}\")\n\
+                 \x20   let big: i128 = 1 << 100\n\
+                 \x20   println(\"dbl {unsafe c.dbl(big) == big * 2} {unsafe c.dbl(-3)}\")\n\
+                 \x20   let ub: u128 = 1 << 127\n\
+                 \x20   println(\"udbl {unsafe c.udbl(ub)} {unsafe c.udbl(5)}\")\n\
+                 }\n",
+            ),
+        ],
+    );
+    for mode in ["--native", "--interp"] {
+        let (out, ok) = run_project(mode, &dir);
+        assert!(ok, "{mode}: {out}");
+        for want in ["made 2 3 1", "dbl true -6", "udbl 0 10"] {
+            assert!(out.contains(want), "{mode}: no `{want}` in {out}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An arithmetic C macro in `comptime` is computed while compiling (#1731).
 #[test]
 fn an_arithmetic_c_macro_runs_in_comptime() {
