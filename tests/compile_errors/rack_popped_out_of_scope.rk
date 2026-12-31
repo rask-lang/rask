@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A rack moved out of a vector into a variable is freed where that
+// variable's scope ends, and so is every node in it (E0328).
+import memory.Rack
+
+struct Conn {
+    fd: i64
+}
+
+struct Pool {
+    racks: Vec<Rack<Conn>>
+}
+
+func tru() -> bool { return true }
+
+func popped_from_a_local() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    if tru() {
+        let x = v.pop()
+        println("{x?}")
+    }
+    // ERROR: `x` held `a`'s rack and was freed at the end of the `if` [E0328]
+    println("{a.fd}")
+}
+
+func popped_from_a_field() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new())
+    p.racks.push(r)
+    if tru() {
+        let x = p.racks.pop()
+        println("{x?}")
+    }
+    // ERROR: `x` held `a`'s rack and was freed at the end of the `if` [E0328]
+    println("{a.fd}")
+}
+
+func field_moved_out() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new())
+    p.racks.push(r)
+    if tru() {
+        mut old = p.racks
+        println("{old.len()}")
+        p.racks = Vec.new()
+    }
+    // ERROR: `old` took the vector holding `a`'s rack and was freed [E0328]
+    println("{a.fd}")
+}
+
+func main() {
+    popped_from_a_local()
+    popped_from_a_field()
+    field_moved_out()
+}

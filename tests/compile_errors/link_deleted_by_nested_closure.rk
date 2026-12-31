@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure made and called inside another closure deletes what its body
+// deletes, so the outer call does too (E0328).
+import memory.Rack
+
+struct Ent {
+    x: i64
+}
+
+func one_level() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1))
+    let outer = || {
+        let inner = || { r.delete(a) }
+        inner()
+    }
+    outer()
+    // ERROR: the inner closure deleted `a`'s node [E0328]
+    println("{a.x}")
+}
+
+func two_levels() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1))
+    let outer = || {
+        let mid = || {
+            let inner = || { r.delete(a) }
+            inner()
+        }
+        mid()
+    }
+    outer()
+    // ERROR: the innermost closure deleted `a`'s node [E0328]
+    println("{a.x}")
+}
+
+func rack_cleared() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1))
+    mut v: Vec<Rack<Ent>> = Vec.new()
+    v.push(r)
+    let outer = || {
+        let inner = || { v.clear() }
+        inner()
+    }
+    outer()
+    // ERROR: the inner closure freed the rack `a` is in [E0328]
+    println("{a.x}")
+}
+
+func through_captured_closure() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1))
+    let outer = || {
+        let del = || { r.delete(a) }
+        let inner = || { del() }
+        inner()
+    }
+    outer()
+    // ERROR: `inner` called `del`, which deleted `a`'s node [E0328]
+    println("{a.x}")
+}
+
+func through_chosen_closure() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1))
+    let outer = || {
+        let del = if pick() { || { r.delete(a) } } else { || { println("kept") } }
+        let inner = || { del() }
+        inner()
+    }
+    outer()
+    // ERROR: one choice of `del` deleted `a`'s node [E0328]
+    println("{a.x}")
+}
+
+func through_copied_closure() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1))
+    let outer = || {
+        let del = || { r.delete(a) }
+        let mid = || { del() }
+        let inner = || { mid() }
+        let g = inner
+        g()
+    }
+    outer()
+    // ERROR: three closures down, `del` deleted `a`'s node [E0328]
+    println("{a.x}")
+}
+
+func cleared_through_captured_closure() {
+    mut r: Rack<Ent> = Rack.new()
+    let a = r.insert(Ent(x: 1))
+    mut v: Vec<Rack<Ent>> = Vec.new()
+    v.push(r)
+    let outer = || {
+        let clr = || { v.clear() }
+        let inner = || { clr() }
+        inner()
+    }
+    outer()
+    // ERROR: `clr` freed the rack `a` is in [E0328]
+    println("{a.x}")
+}
+
+func pick() -> bool { return true }
+
+func main() {
+    one_level()
+    two_levels()
+    rack_cleared()
+    through_captured_closure()
+    through_chosen_closure()
+    through_copied_closure()
+    cleared_through_captured_closure()
+}
