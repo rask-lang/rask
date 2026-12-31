@@ -670,11 +670,13 @@ impl Escapes<'_, '_, '_> {
                 }
                 true
             }
-            // An element of an array or tuple literal lands in it, as a
-            // field does in a struct literal: `Vec.from([bump])` keeps
-            // `bump` in the vector, so it carries what it captures. Left
-            // pointing, it was copied after lowering instead, and the
-            // variable it captured was never moved (#3141).
+            // Workaround for #3260: lowering copies a closure stored into an
+            // array or tuple to the heap with copies of its captures, as it
+            // does a struct literal's field. Pointing, `Vec.from([bump])`
+            // then wrote to the copy and `h.w` stayed 0 (#3141). Marked
+            // carrying, the captures move and a later use is refused instead.
+            // CM1 says a literal kept in the frame points; this goes once
+            // lowering lets it.
             ExprKind::Array(items) | ExprKind::Tuple(items) => {
                 for item in items {
                     self.mark(item, named);
