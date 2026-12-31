@@ -544,9 +544,12 @@ pub fn holds_rack(ty: &MirType, holders: &std::collections::HashSet<u32>) -> boo
 }
 
 /// The struct layouts that hold a `Rack` anywhere inside them, by value: in a
-/// field, a nested struct, a tuple or array, or an optional's payload.
+/// field, a nested struct, a tuple or array, or an optional's payload. A
+/// `Vec<Rack<T>>` field shows only in the checker's types, which
+/// `struct_racks` carries (#3158).
 pub fn rack_holding_structs(fields: &FieldTypes) -> std::collections::HashSet<u32> {
-    let mut holders = std::collections::HashSet::new();
+    let mut holders: std::collections::HashSet<u32> =
+        (0..fields.struct_racks.len() as u32).filter(|&id| !fields.struct_racks(id).is_empty()).collect();
     loop {
         let before = holders.len();
         for (id, tys) in fields.structs.iter().enumerate() {

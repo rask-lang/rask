@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct whose `Vec` holds racks holds racks, though MIR's type for the
+// vector doesn't say what's in it (#3158). Taking one out of a field and
+// letting it die frees the racks: in a `mutate` callee that needs
+// `deleting`, and a link into them read afterwards is a use after free.
+// Handing it back to the caller frees nothing.
+import memory.Rack
+
+struct Conn { fd: i64 }
+struct Pool { racks: Vec<Rack<Conn>> }
+struct Outer { id: i64, pool: Pool }
+
+func swap(mutate o: Outer) {
+    // ERROR: `old` holds the caller's racks and dies at the end [E0329]
+    mut old = o.pool
+    o.pool = Pool(racks: Vec.new())
+    println("{old.racks.len()}")
+}
+
+func hand(mutate o: Outer) -> Pool {
+    let old = o.pool
+    o.pool = Pool(racks: Vec.new())
+    return old
+}
+
+func tru() -> bool { return true }
+
+func main() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut o = Outer(id: 0, pool: Pool(racks: Vec.new()))
+    o.pool.racks.push(r)
+    if tru() {
+        mut old = o.pool
+        println("{old.racks.len()}")
+        o.pool = Pool(racks: Vec.new())
+    }
+    // ERROR: `old` freed the rack `a` points into [E0328]
+    println("{a.fd}")
+    swap(mutate o)
+    let p = hand(mutate o)
+    println("{p.racks.len()}")
+}

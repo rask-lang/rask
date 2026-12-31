@@ -27,11 +27,6 @@ pub struct PassContext {
     pub bounds_checks_eliminated: u32,
     /// BE2: Number of bounds checks retained (couldn't prove in-bounds).
     pub bounds_checks_retained: u32,
-    /// Struct layouts that hold a `Rack` somewhere inside (`rack_holding_structs`).
-    /// A value of one lives until its function exits, however early its name
-    /// is last read: links elsewhere point into the rack, and those don't show
-    /// up as reads of the name (#1587).
-    pub rack_holders: HashSet<u32>,
     /// Which struct and enum layouts are Copy (`CopyLayouts`).
     pub copy_layouts: crate::CopyLayouts,
     /// What each struct and variant field is, so a pass can ask whether a

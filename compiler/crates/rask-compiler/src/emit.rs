@@ -243,7 +243,6 @@ fn run_passes(
     let calls_as_lowered = functions.iter().map(|f| (f.id, referred_to(f, input))).collect();
     let names = functions.iter().map(|f| (f.id, f.name.clone())).collect();
     let field_types = ctx.field_types();
-    let rack_holders = rask_mir::rack_holding_structs(&field_types);
     let copy_layouts = ctx.copy_layouts(&field_types);
     let const_init_all = ctx.const_init_all_fn();
     let entries = entry_fns(input.mono, entry)?;
@@ -258,7 +257,6 @@ fn run_passes(
         &mut functions,
         rask_mir::transform::pass::PassContext {
             target,
-            rack_holders,
             copy_layouts,
             field_types,
             const_init_order,
