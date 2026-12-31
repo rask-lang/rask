@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `Link<T>??` has a tag in front of the `Link<T>?`, so a container must find
+// the link behind the tag, not read the tag as one (#3150).
+import memory.{Rack, Link}
+
+struct Kid { y: i64 }
+
+test "a map keyed by a doubly optional link drops the entry on delete" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    let oa: Link<Kid>? = a
+    let ob: Link<Kid>? = b
+    let ooa: Link<Kid>?? = oa
+    let oob: Link<Kid>?? = ob
+    mut m: Map<Link<Kid>??, i64> = Map.new()
+    m.insert(ooa, 1)
+    m.insert(ooa, 2)
+    m.insert(oob, 3)
+    assert m.len() == 2
+    assert (m.get(ooa) ?? -1) == 2
+    r.delete(a)
+    assert m.len() == 1
+    assert (m.get(oob) ?? -1) == 3
+}
+
+test "a vector of doubly optional links forgets a deleted node" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    let oa: Link<Kid>? = a
+    let ob: Link<Kid>? = b
+    let ooa: Link<Kid>?? = oa
+    let oob: Link<Kid>?? = ob
+    mut v: Vec<Link<Kid>??> = Vec.new()
+    v.push(ooa)
+    v.push(oob)
+    r.delete(a)
+    mut live = 0
+    for e in v {
+        if e? as inner {
+            if inner? as k { live += k.y }
+        }
+    }
+    assert live == 2
+}

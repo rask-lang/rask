@@ -140,11 +140,7 @@ pub fn owned_offsets(ty: &MirType, shapes: Shapes<'_>) -> Option<Vec<i32>> {
 /// layout), the one entry that says so. Only a container's own description
 /// says it; a link held anywhere else owns nothing and is listed nowhere.
 pub fn container_elem_offsets(ty: &MirType, shapes: Shapes<'_>) -> Option<Vec<i32>> {
-    let bare = match ty {
-        MirType::Option(inner) => inner,
-        _ => ty,
-    };
-    if bare.as_link().is_some() {
+    if ty.as_link().is_some() {
         return Some(vec![entry(0, KIND_ELEM_LINK)]);
     }
     owned_offsets(ty, shapes)
