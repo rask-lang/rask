@@ -295,13 +295,22 @@ fn refill_pairs(f: &Finder<'_, '_>, stmts: &[Stmt]) -> Vec<(NodeId, NodeId)> {
         // A field the value moves into a literal (`a = Pair(s.f, 0)`) is moved
         // out the same way. One the target overlaps is full again after the
         // write: `s = Wrap(inner: s.inner)`.
-        let moved_by_assign: Vec<_> = match &stmt.kind {
+        let reads: Vec<&Expr> = match &stmt.kind {
             StmtKind::Assign { target, value, .. } => moved_field_reads(f, value)
                 .into_iter()
                 .filter(|r| !place_path(target).is_some_and(|t| overlaps(r, &t)))
-                .filter_map(|r| place_path(r).zip(index_keys(r)).map(|(p, k)| (p, r.id, k)))
                 .collect(),
+            StmtKind::Let { init, .. } | StmtKind::Mut { init, .. } => moved_field_reads(f, init),
             _ => Vec::new(),
+        };
+        let written = places_written(f.writes, stmt);
+        // Does the statement write the place `p`, the value around it, or
+        // an index on the way (`v[i].a` with `i` written)?
+        let writes = |p: &[String], keys: &[String]| {
+            written.iter().any(|w| {
+                let n = w.len().min(p.len());
+                w[..n] == p[..n]
+            }) || written.iter().any(|w| w.len() == 1 && keys.contains(&w[0]))
         };
         match &stmt.kind {
             StmtKind::Assign { target, .. }
@@ -330,17 +339,6 @@ fn refill_pairs(f: &Finder<'_, '_>, stmts: &[Stmt]) -> Vec<(NodeId, NodeId)> {
                     }
                 }
             }
-            StmtKind::Let { init, .. } | StmtKind::Mut { init, .. } if !moved_field_reads(f, init).is_empty() => {
-                // A second read of the same field reads the emptied slot; the
-                // latest read is the one the refill pairs with.
-                for read in moved_field_reads(f, init) {
-                    let place = place_path(read).unwrap_or_default();
-                    emptied.retain(|(p, _, _)| *p != place);
-                    if let Some(keys) = index_keys(read) {
-                        emptied.push((place, read.id, keys));
-                    }
-                }
-            }
             _ => {
                 // A closure called here may read the field while it's empty,
                 // and which fields it reads isn't known here.
@@ -350,18 +348,22 @@ fn refill_pairs(f: &Finder<'_, '_>, stmts: &[Stmt]) -> Vec<(NodeId, NodeId)> {
                 }
                 // Anything else that writes the field, or the value around it,
                 // breaks the pair: what the refill would put back went first.
-                let written = places_written(f.writes, stmt);
-                emptied.retain(|(p, _, keys)| {
-                    !written.iter().any(|w| {
-                        let n = w.len().min(p.len());
-                        w[..n] == p[..n]
-                    }) && !written.iter().any(|w| w.len() == 1 && keys.contains(&w[0]))
-                });
+                emptied.retain(|(p, _, keys)| !writes(p, keys));
             }
         }
-        for (place, read, keys) in moved_by_assign {
+        // A read of a field already emptied reads the empty slot; the latest
+        // read is the one the refill pairs with. A field read twice in one
+        // statement (`(p.a, p.a)`), or one the statement also writes
+        // (`(p.a, { p.a = v; 1 })`, `(v[i].a, bump(mutate i))`), pairs with
+        // nothing: which value the refill would release can't be told.
+        for (i, read) in reads.iter().enumerate() {
+            let place = place_path(read).unwrap_or_default();
             emptied.retain(|(p, _, _)| *p != place);
-            emptied.push((place, read, keys));
+            let twice = reads.iter().enumerate().any(|(j, r)| j != i && place_path(r).as_ref() == Some(&place));
+            match index_keys(read) {
+                Some(keys) if !twice && !writes(&place, &keys) && !calls_a_closure(f.typed, stmt) => emptied.push((place, read.id, keys)),
+                _ => {}
+            }
         }
     }
     pairs
