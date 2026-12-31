@@ -1381,6 +1381,25 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// `r` as bytes of what its root is bound to, when the root is a name
+    /// bound to a place: `with arr[1] as e` and `for mutate e in arr` on a
+    /// fixed array bind `e` to the element where it sits, so `e.v = …`
+    /// writes `arr`'s bytes and a view of `arr[1].v` taken before the block
+    /// sees it (#3049). The place can be inside another binding (`with
+    /// arr[1] as o { with o.bs[0] as e { … } }`), so this follows each
+    /// binding out to a root that isn't one. Anything else is `r` itself.
+    fn unbound(&self, r: Region) -> Region {
+        let mut r = r;
+        let mut seen = HashSet::new();
+        while let Some(&a) = self.place_bound.get(&r.root).filter(|a| self.places.contains_key(a)) {
+            if !seen.insert(r.root) {
+                break;
+            }
+            r = self.handed(a, r.block, r.off, r.len);
+        }
+        r
+    }
+
     /// `pointee`, when `reach` allows it, as `written_if`.
     fn pointee_if(&self, reach: Reach, addr: LocalId, off: u32, len: u32) -> Option<Region> {
         let p = self.past(addr, self.place(addr));
@@ -3809,7 +3828,7 @@ fn run_block(
         for l in used {
             read(l, stmt.span, state, report);
         }
-        for w in frame.refills(stmt, replaces, Reach::May) {
+        for w in frame.refills(stmt, replaces, Reach::May).into_iter().map(|w| frame.unbound(w)) {
             for &v in frame.func.views.keys() {
                 if frame.region(v).is_some_and(|r| r.overlaps(w))
                     || frame.slot_region(v).is_some_and(|r| r.overlaps(w))
