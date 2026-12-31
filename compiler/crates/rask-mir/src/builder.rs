@@ -709,6 +709,12 @@ impl BlockBuilder {
         Some((d, self.function.moving_locals.get(&id).cloned()))
     }
 
+    /// `id` is the caller's own variable: a `mutate` parameter, or a
+    /// capture of one (`BorrowedCapture::callers`).
+    pub fn callers_variable(&self, id: LocalId) -> bool {
+        self.mutate_param(id) || self.function.borrowed_captures.iter().any(|c| c.local == id && c.callers)
+    }
+
     /// `id` is a `mutate` parameter, written or inlined.
     pub fn mutate_param(&self, id: LocalId) -> bool {
         use rask_ast::ty::ParamMode;

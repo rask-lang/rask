@@ -998,6 +998,10 @@ pub struct BorrowedCapture {
     /// The enclosing function's parameter without `take`, when that is
     /// what was captured: its caller owns it, whoever runs the closure.
     pub param: Option<DeclaredParam>,
+    /// The enclosing function's `mutate` parameter, or a capture of one:
+    /// the caller's own variable, which outlives every call of the closure,
+    /// so what the body stores there does too (#3057).
+    pub callers: bool,
 }
 
 /// A parameter of a closure lowered in place. `xs.take_all().reduce(|a, b|

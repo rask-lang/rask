@@ -223,18 +223,31 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             .collect()
     };
 
+    // A capture of the enclosing function's lent parameter is that
+    // parameter: the caller's, here as much as there (#3057).
+    let captured_param = |l: LocalId| func.borrowed_captures.iter().find(|c| c.local == l).and_then(|c| c.param.as_ref());
     let lent_param = |l: LocalId| {
-        !captured.contains(&l)
-            && func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) != Some(&ParamMode::Take))
+        if captured.contains(&l) {
+            return captured_param(l).is_some();
+        }
+        func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) != Some(&ParamMode::Take))
     };
+    let lent_capture = |l: LocalId| func.borrowed_captures.iter().any(|c| c.local == l && !c.carried);
     let limiter = |l: LocalId| match () {
         _ if !lent_param(l) => Limiter::Own,
         _ if holds_fn(l) => Limiter::LentClosure,
         _ => Limiter::Lent,
     };
+    // A sequence loop body's capture of the enclosing frame's `mutate`
+    // parameter is listed with its lender instead.
     let lent_out = |l: LocalId| {
-        !captured.contains(&l)
-            && func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Mutate))
+        if captured.contains(&l) {
+            return func.borrowed_captures.iter().any(|c| c.local == l && c.callers)
+                || func.seq_body.as_ref().is_some_and(|s| {
+                    s.lenders.iter().any(|(c, lent)| *c == l && matches!(lent, crate::check::Lender::Param { is_mutate: true, .. }))
+                });
+        }
+        func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Mutate))
     };
 
     let of = |limits: &Limits, l: LocalId| -> BTreeSet<Limit> {
@@ -253,8 +266,12 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         // frame, and a clone of it points there too (mem.closures/CV2), so
         // it is limited to the parameter: the call. The same for a struct
         // holding one: its clone holds a clone of the closure.
+        // Inside a closure body, one read from what the enclosing frame
+        // lends it points wherever that frame's does, which the body can't
+        // see; it is limited to the capture, which lives as long as that
+        // frame does (#3057). One carried in is the body's own.
         if holds_fn(l) {
-            if let Some(r) = root(l).filter(|r| lent_param(*r)) {
+            if let Some(r) = root(l).filter(|r| lent_param(*r) || lent_capture(*r)) {
                 s.insert((r, false, None, NONE_READ));
             }
         }
@@ -323,6 +340,25 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             MirStmtKind::BindPlace { dst, addr } => {
                 let from = of(limits, *addr);
                 set(limits, *dst, from);
+            }
+            // A closure may hand back, or store in any variable it writes, a
+            // clone of any closure it captured: `mk()` with `mk = || f.clone()`,
+            // `set()` with `set = || { g = f.clone() }`. What it answers and
+            // what it writes point wherever those closures do (#3057). Only a
+            // closure-holding type is judged: MIR's `Vec<func>` looks like a
+            // `Vec<i64>`, and a `Vec<i64>` the closure pushes to points at
+            // nothing.
+            MirStmtKind::ClosureCall { dst, closure, .. } if frame.closure_fn.contains_key(closure) => {
+                let (_, captures) = frame.closure_fn[closure];
+                let from: BTreeSet<Limit> =
+                    captures.iter().filter(|c| holds_fn(c.local_id)).flat_map(|c| of(limits, c.local_id)).collect();
+                for to in footprint(*closure).0.iter().map(|r| r.root).filter(|to| holds_fn(*to)) {
+                    let kept = from.iter().filter(|l| l.0 != to).copied();
+                    limits.entry(to).or_default().extend(kept);
+                }
+                if let Some(d) = dst.filter(|d| holds_fn(*d)) {
+                    set(limits, d, from);
+                }
             }
             MirStmtKind::Store { addr, value, .. } => {
                 let from = op_of(limits, value);

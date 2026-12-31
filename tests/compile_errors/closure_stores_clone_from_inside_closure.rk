@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import sync.Shared
+
+// A clone of a pointing closure, stored somewhere that outlives it from
+// inside another closure (E0862, SL4, CV2, #3057).
+//
+// Inside a closure body the enclosing function's parameters and variables
+// are captures, so a clone of one used to start with no limits: pushed into
+// the caller's `keep`, it was called after `w` was freed.
+
+func stash(mutate keep: Vec<func() -> i64>, f: func() -> i64) {
+    // ERROR: E0862 — `keep` is the caller's; `f` is lent only for the call
+    let g = || keep.push(f.clone())
+    g()
+}
+
+func put(mutate out: Vec<func() -> i64>) {
+    let w = Vec.from([1, 2, 3])
+    let g = || w.len().to<i64>()!
+    // ERROR: E0862 — `g` points at `w`
+    let doit = || out.push(g.clone())
+    doit()
+}
+
+func boxed(s: Shared<Vec<func() -> i64>>) {
+    let w = Vec.from([1, 2, 3])
+    let g = || w.len().to<i64>()!
+    // ERROR: E0862 — the box outlives `w`
+    s.try_write(|mutate v: Vec<func() -> i64>| v.push(g.clone()))
+}
+
+// The clone handed back by a closure, or written into a variable by one,
+// points where the captured closure did.
+func answered(mutate keep: Vec<func() -> i64>, f: func() -> i64) {
+    let mk = || f.clone()
+    // ERROR: E0862
+    keep.push(mk())
+}
+
+func written(mutate keep: Vec<func() -> i64>, f: func() -> i64) {
+    mut g = || 0
+    let set = || { g = f.clone() }
+    set()
+    // ERROR: E0862
+    keep.push(g)
+}
+
+// A clone used inside the call, and closures over nothing, must compile.
+func used(f: func() -> i64) -> i64 {
+    let g = || f.clone()()
+    return g()
+}
+
+func fresh(mutate keep: Vec<func() -> i64>) {
+    let push = || keep.push(|| 4)
+    push()
+}
+
+func ints(mutate out: Vec<i64>, f: func() -> i64) {
+    let add = || out.push(f())
+    add()
+}
+
+func main() {
+    mut keep: Vec<func() -> i64> = Vec.new()
+    let w = Vec.from([7, 8, 9])
+    stash(mutate keep, || w.len().to<i64>()!)
+    put(mutate keep)
+    boxed(Shared.new(Vec.new()))
+    answered(mutate keep, || 1)
+    written(mutate keep, || 2)
+    fresh(mutate keep)
+    mut o: Vec<i64> = Vec.new()
+    ints(mutate o, || 9)
+    println("{keep.len()} {used(|| 3)} {o[0]}")
+}
