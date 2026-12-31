@@ -156,6 +156,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         });
         assert_eq!(prog.functions().len(), 1);
         assert_eq!(prog.functions()[0].name, "main");
@@ -253,6 +254,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         });
         prog.functions_mut()[0].name = "bar".to_string();
         assert_eq!(prog.functions()[0].name, "bar");

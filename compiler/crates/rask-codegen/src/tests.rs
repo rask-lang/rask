@@ -155,6 +155,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -237,6 +238,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -332,6 +334,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -432,6 +435,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let main_fn = MirFunction {
@@ -509,6 +513,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -591,6 +596,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let main_fn = MirFunction {
@@ -666,6 +672,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -775,6 +782,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -902,6 +910,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -1004,6 +1013,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let run_fn = MirFunction {
@@ -1105,6 +1115,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -1192,6 +1203,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -1294,6 +1306,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -1382,6 +1395,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -1470,6 +1484,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -1553,6 +1568,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -1653,6 +1669,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mono = mono_with_point_struct();
@@ -1751,6 +1768,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mono = mono_with_point_struct();
@@ -1848,6 +1866,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mono = mono_with_result_enum();
@@ -1959,6 +1978,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mono = mono_with_result_enum();
@@ -2056,6 +2076,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mono = mono_with_point_struct();
@@ -2148,6 +2169,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -2242,6 +2264,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -2332,6 +2355,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -2423,6 +2447,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -2514,6 +2539,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -2613,6 +2639,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mono = mono_with_point_struct();
@@ -2710,6 +2737,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mono = mono_with_result_enum();
@@ -2816,6 +2844,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -2908,6 +2937,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -2997,6 +3027,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -3088,6 +3119,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -3181,6 +3213,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = gen_with_stdlib();
@@ -3270,6 +3303,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = gen_with_stdlib();
@@ -3349,6 +3383,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let caller_fn = MirFunction {
@@ -3424,6 +3459,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = gen_with_stdlib();
@@ -3552,6 +3588,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let main_fn = MirFunction {
@@ -3643,6 +3680,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -3751,6 +3789,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let main_fn = MirFunction {
@@ -3854,6 +3893,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -3965,6 +4005,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let make_fn = MirFunction {
@@ -4053,6 +4094,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let main_fn = MirFunction {
@@ -4137,6 +4179,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -4238,6 +4281,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let main_fn = MirFunction {
@@ -4330,6 +4374,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut gen = CodeGenerator::new(rask_ast::Profile::debug()).unwrap();
@@ -4441,6 +4486,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let outer_fn = MirFunction {
@@ -4537,6 +4583,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let main_fn = MirFunction {
@@ -4632,6 +4679,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let all_fns = [inner_fn.clone(), outer_fn.clone(), main_fn.clone()];
@@ -4736,6 +4784,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let main_fn = MirFunction {
@@ -4849,6 +4898,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let all_fns = [closure_fn.clone(), main_fn.clone()];
@@ -4956,6 +5006,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let sub_fn = MirFunction {
@@ -5042,6 +5093,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let main_fn = MirFunction {
@@ -5151,6 +5203,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let all_fns = [add_fn.clone(), sub_fn.clone(), main_fn.clone()];

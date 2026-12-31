@@ -116,6 +116,7 @@ impl BlockBuilder {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         Self {
@@ -507,6 +508,10 @@ impl BlockBuilder {
     }
 
     /// The function's declaration says its result points into parameter `i`.
+    pub fn note_returns_frame_pointer(&mut self) {
+        self.function.returns_frame_pointer = true;
+    }
+
     pub fn note_lends_from(&mut self, i: usize) {
         self.function.lends_from = Some(i);
     }

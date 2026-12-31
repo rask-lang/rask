@@ -636,6 +636,9 @@ pub struct Modes {
     sequences: HashMap<crate::FuncId, Vec<bool>>,
     /// Per parameter: can its declared type hold what points into a frame.
     frame_holders: HashMap<crate::FuncId, Vec<bool>>,
+    /// Functions whose declared return type can hold what points into a
+    /// frame (`MirFunction::returns_frame_pointer`).
+    frame_returners: HashSet<crate::FuncId>,
     names: HashMap<crate::FuncId, String>,
     /// Each sequence loop's body (`MirFunction::seq_body`): the captures it
     /// may give away, by their offset in its environment, and where. The
@@ -680,6 +683,12 @@ impl Modes {
     /// points into a frame. Yes when the callee isn't the program's.
     pub fn holds_frame_pointer(&self, func: &crate::FunctionRef, j: usize) -> bool {
         func.func_id().and_then(|id| self.frame_holders.get(&id)).is_none_or(|s| s.get(j) != Some(&false))
+    }
+
+    /// Can what the program function `func` calls returns hold something
+    /// that points into a frame.
+    pub fn returns_frame_pointer(&self, func: &crate::FunctionRef) -> bool {
+        func.func_id().is_some_and(|id| self.frame_returners.contains(&id))
     }
 
     /// How a message names the program function `id`: as the program
@@ -733,6 +742,7 @@ pub fn modes_of(fns: &[MirFunction]) -> Modes {
                 (f.id, f.params.iter().map(holds).collect())
             })
             .collect(),
+        frame_returners: fns.iter().filter(|f| f.returns_frame_pointer).map(|f| f.id).collect(),
         names: fns.iter().map(|f| (f.id, f.source_name.clone().unwrap_or_else(|| f.name.clone()))).collect(),
         seq_gives: HashMap::new(),
         seq_flags: fns

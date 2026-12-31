@@ -205,6 +205,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let removed = eliminate_dead_code(&mut func);
@@ -302,6 +303,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let removed = eliminate_dead_code(&mut func);
@@ -401,6 +403,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let removed = eliminate_dead_code(&mut func);

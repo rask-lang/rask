@@ -405,7 +405,10 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                     // A struct holding a closure, answered by a call that
                     // was lent one (`h.clone()`, `wrap(f)`), holds a clone of
                     // it: limited like a closure answered.
-                    (Some(d), None) if holds_fn(*d) => set(limits, *d, from),
+                    // So does a result whose declared type can hold one
+                    // (`fs.clone()` with `fs: Vec<func>`), which MIR's
+                    // `Vec` can't tell from a `Vec<i64>` (#3071).
+                    (Some(d), None) if holds_fn(*d) || modes.returns_frame_pointer(callee) => set(limits, *d, from),
                     // `Vec.from([n])`: a value built from what the call kept
                     // holds it.
                     (Some(d), None) => {

@@ -1557,6 +1557,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
 
         }
     }
@@ -1644,6 +1645,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
 
         }
     }
@@ -1771,6 +1773,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
         let caller = MirFunction {
             id: crate::fid("main"),
@@ -1849,6 +1852,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut fns = vec![caller, callee];
@@ -1977,6 +1981,7 @@ mod tests {
                 param_modes: Vec::new(),
                 item_mode_from_body: false,
                 seq_body: None,
+                returns_frame_pointer: false,
     
             },
         ];
@@ -2070,6 +2075,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         }
     }
 
@@ -2181,6 +2187,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
 
         }];
         let blocks_before = fns[0].blocks.len();

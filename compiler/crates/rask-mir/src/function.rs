@@ -799,6 +799,11 @@ pub struct MirFunction {
     /// A `for` loop's body lowered as a sequence's callback: the blocks it
     /// leaves by.
     pub seq_body: Option<SeqBody>,
+    /// Can the declared return type hold what points into a frame (a
+    /// closure, a `Vec<func>`, a type parameter). A call to it answers
+    /// something limited to what it was lent (mem.borrowing/SL4), even when
+    /// MIR's type of the result (`Vec`) can't say so.
+    pub returns_frame_pointer: bool,
     /// The declaration this was lowered from, where a stack overflow in it
     /// is reported. `Span::new(0, 0)` for one lowering made up.
     pub span: rask_ast::Span,

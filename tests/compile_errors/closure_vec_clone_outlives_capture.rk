@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// A clone of a `Vec` of closures points wherever the closures did (E0862,
+// SL4, #3071).
+//
+// MIR's `Vec` doesn't say what the elements are, so the clone's result used
+// to start with no limits at all: returning it handed back closures reading
+// the dead `w`, and the caller read freed memory. The function's declared
+// return type says it can hold a closure, so the result is limited to what
+// the call was lent.
+
+func returned() -> Vec<func() -> i64> {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w[0]
+    mut fs: Vec<func() -> i64> = Vec.new()
+    fs.push(g.clone())
+    let r = fs.clone()
+    // ERROR: E0862 — `r` holds a clone of `g`, which reads `w`
+    return r
+}
+
+func stored(mutate out: Vec<Vec<func() -> i64>>) {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w[0]
+    mut fs: Vec<func() -> i64> = Vec.new()
+    fs.push(g.clone())
+    // ERROR: E0862 — the caller's `out` outlives `w`
+    out.push(fs.clone())
+}
+
+// A clone used inside the frame, and a clone of closures over nothing, must
+// compile.
+func used() -> i64 {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w[1]
+    mut fs: Vec<func() -> i64> = Vec.new()
+    fs.push(g.clone())
+    let r = fs.clone()
+    return r[0]()
+}
+
+func plain() -> Vec<func() -> i64> {
+    mut fs: Vec<func() -> i64> = Vec.new()
+    fs.push(|| 5)
+    return fs.clone()
+}
+
+func main() {
+    let a = returned()
+    mut o: Vec<Vec<func() -> i64>> = Vec.new()
+    stored(mutate o)
+    println("{a.len()} {o.len()} {used()} {plain()[0]()}")
+}

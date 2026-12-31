@@ -6033,6 +6033,9 @@ impl<'a> MirLowerer<'a> {
         }
         // A stdlib method that hands back a view says so in its declaration;
         // an instance carries the declaration's fact under its own symbol.
+        if own_sig.as_ref().is_some_and(|sig| ctx.type_defs.holds_frame_pointer(&sig.ret)) {
+            lowerer.builder.note_returns_frame_pointer();
+        }
         let declared = instance.map_or(fn_decl.name.as_str(), |m| m.declared.as_str());
         if let Some(i) = rask_stdlib::mir_metadata::lookup(declared).and_then(|m| m.viewed_argument()) {
             lowerer.builder.note_lends_from(i);
