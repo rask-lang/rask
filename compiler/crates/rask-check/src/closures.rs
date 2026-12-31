@@ -221,14 +221,16 @@ impl<'a, 'b> Frame<'a, 'b> {
     }
 
     /// Whether a value of this type can hold a closure: a function type
-    /// somewhere in it, in a declared field or variant, or something the type
-    /// alone doesn't settle (a type variable, an interface object). A field
-    /// typed by a type parameter is left to the arguments, which `contains`
-    /// walks anyway.
+    /// somewhere in it, in a declared field or variant or behind an alias, a
+    /// sequence, or something the type alone doesn't settle (a type variable, an
+    /// interface, an interface object). A field typed by a type parameter is
+    /// left to the arguments, which `contains` walks anyway.
     fn may_hold_closure(&self, ty: &Type, seen: &mut HashSet<TypeId>) -> bool {
+        let types = &self.typed.types;
         ty.contains(&|t| match t {
             Type::Fn { .. } | Type::Var(_) | Type::Assoc { .. } | Type::InterfaceObject { .. } => true,
-            _ => false,
+            // A sequence's adapters hold their callbacks, behind no field.
+            _ => types.is_lang(t, rask_types::LangItem::Sequence) || types.is_lang(t, rask_types::LangItem::SequenceMut),
         }) || {
             let ids = std::cell::RefCell::new(Vec::new());
             ty.contains(&|t| {
@@ -240,13 +242,17 @@ impl<'a, 'b> Frame<'a, 'b> {
             ids.into_inner().into_iter().any(|id| {
                 seen.insert(id)
                     && match self.typed.types.get(id) {
-                        Some(TypeDef::Struct { fields, .. }) => {
+                        Some(TypeDef::Struct { fields, .. } | TypeDef::Union { fields, .. }) => {
                             fields.iter().any(|(_, f)| self.may_hold_closure(f, seen))
                         }
                         Some(TypeDef::Enum { variants, .. }) => {
                             variants.iter().flat_map(|(_, v)| v).any(|f| self.may_hold_closure(f, seen))
                         }
-                        _ => false,
+                        // `type Sizer = func() -> usize` is the function type
+                        // it names.
+                        Some(TypeDef::NominalAlias { underlying, .. }) => self.may_hold_closure(underlying, seen),
+                        Some(TypeDef::Primitive { .. }) => false,
+                        _ => true,
                     }
             })
         }
