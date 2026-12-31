@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A key holding a link next to a heap string hashes and compares part by
+// part: the string by its text, the link by its node (#3068).
+import memory.Link
+import memory.Rack
+
+struct Kid { y: i64 }
+
+struct Named { name: string, kid: Link<Kid>? }
+
+test "a tuple key with a long runtime string and a link finds its entry" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let n = 7
+    mut m: Map<(string, Link<Kid>), i64> = Map.new()
+    m.insert(("node number {n} with a long name", a), 1)
+    assert (m.get(("node number {n} with a long name", a)) ?? -9) == 1
+}
+
+test "a link key part tells apart nodes with equal fields" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 1))
+    let n = 7
+    mut m: Map<(string, Link<Kid>), i64> = Map.new()
+    m.insert(("node number {n} with a long name", a), 1)
+    m.insert(("node number {n} with a long name", b), 2)
+    assert m.len() == 2
+    assert (m.get(("node number {n} with a long name", b)) ?? -9) == 2
+}
+
+test "a struct key holding a link derives eq and hash" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let n = 7
+    mut m: Map<Named, i64> = Map.new()
+    m.insert(Named(name: "node number {n} with a long name", kid: a), 1)
+    assert (m.get(Named(name: "node number {n} with a long name", kid: a)) ?? -9) == 1
+    assert (m.get(Named(name: "node number {n} with a long name", kid: none)) ?? -9) == -9
+}
+
+test "an optional link key still finds its entry" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let oa: Link<Kid>? = a
+    mut m: Map<Link<Kid>?, i64> = Map.new()
+    m.insert(oa, 1)
+    m.insert(oa, 2)
+    m.insert(none, 3)
+    m.insert(none, 4)
+    assert m.len() == 2
+    assert (m.get(oa) ?? -1) == 2
+    assert (m.get(none) ?? -1) == 4
+    mut s: Set<Link<Kid>?> = Set.new()
+    s.insert(a)
+    s.insert(none)
+    assert s.contains(a)
+    assert s.contains(none)
+}

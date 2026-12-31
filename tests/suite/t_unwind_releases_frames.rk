@@ -269,3 +269,44 @@ test "a struct handed to a callee that panics is released once" {
         return takes_rec(r, 0)
     })
 }
+
+// Each interpolation arms a slot for its string temporaries, and slots in a
+// row that release the same way are walked by one loop in the unwind glue
+// (#3162). The panic comes with the slots ahead of it armed and the ones
+// after it still empty, and a vector's slot sits between two runs. It
+// recurses once so the inliner leaves it a frame of its own.
+func many_strings(n: i64) -> i64 {
+    if n > 100 {
+        return many_strings(n - 100)
+    }
+    mut total: i64 = 0
+    let a = "first {n} and {total}"
+    total += a.len().to<i64>()!
+    let b = "second {n} and {total}"
+    total += b.len().to<i64>()!
+    let v: Vec<i64> = [n, total]
+    let c = "third {n} and {total}"
+    total += c.len().to<i64>()!
+    if n > 3 {
+        panic("in the middle")
+    }
+    let d = "fourth {n} and {total}"
+    total += d.len().to<i64>()!
+    let e = "fifth {n} and {total}"
+    return total + e.len().to<i64>()! + v.len().to<i64>()!
+}
+
+test "a panic between interpolations releases the armed ones and skips the rest" {
+    mut died = false
+    using Multitasking {
+        let h = spawn {
+            return many_strings(104)
+        }
+        match h.join() {
+            i64 as v => { died = false },
+            JoinError.Panicked(msg) => { died = true },
+        }
+    }
+    assert died
+    assert many_strings(1) > 0
+}

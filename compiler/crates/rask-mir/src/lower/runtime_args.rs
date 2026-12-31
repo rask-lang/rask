@@ -168,6 +168,16 @@ impl MirLowerer<'_> {
                         TypeFact::CutOnCrossing => unreachable!("answered above"),
                         TypeFact::HashEq => {
                             let mir = at.clone();
+                            // Link keys get the link-key constructor, which
+                            // hashes by slot and buckets entries per rack.
+                            let link_key = match &mir {
+                                MirType::Link(_) => true,
+                                MirType::Option(inner) => matches!(**inner, MirType::Link(_)),
+                                _ => false,
+                            };
+                            if link_key {
+                                continue;
+                            }
                             if let Some((hash, eq)) = call.and_then(|c| self.map_key_fn_addrs(c, &mir)) {
                                 args.push(hash);
                                 args.push(eq);
