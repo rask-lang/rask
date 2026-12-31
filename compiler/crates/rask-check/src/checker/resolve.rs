@@ -1514,6 +1514,20 @@ impl TypeChecker {
                 _ => None,
             };
             if let Some(name) = container {
+                // `Map.new<string>()` used to reach codegen with one argument
+                // short and `Vec.new<i64, i64>()` dropped the second.
+                let params = self.types.stdlib_type(name).map(|id| self.types.declared_type_params(id)).unwrap_or_default();
+                if written.len() != params.len() {
+                    self.errors.push(TypeError::TypeArgCount {
+                        name: name.to_string(),
+                        expected: params.len(),
+                        found: written.len(),
+                        params,
+                        site: super::errors::TypeArgSite::Type,
+                        span,
+                    });
+                    return self.unify(&ret, &Type::Error, span);
+                }
                 let spelled = self.stdlib_ty(name, written.to_vec());
                 return self.unify(&ret, &spelled, span);
             }
