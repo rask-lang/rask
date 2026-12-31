@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // A rack inside a vector is freed when the vector is, wherever the vector
 // went: through copies given more than one value (#3005), or into a struct
-// field by a literal (#3006).
+// field by a literal (#3006), or both, or a literal picked by an `if` (#3093).
 
 import memory.Rack
 
@@ -83,6 +83,54 @@ func store_into_an_existing_struct_is_fine() -> usize {
     s.v = v
     println("{a.fd}")
     return s.v.len()
+}
+
+func pop_from_a_field_filled_on_one_branch() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut s = if cond() { Holder(v: v) } else { Holder(v: Vec.new()) }
+    if cond() { s.v.pop() }
+    return a.fd                     // ERROR: rack freed [E0328]
+}
+
+func pop_from_a_field_filled_by_a_copy_of_a_reassigned_copy() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut t = w
+    w = Vec.new()
+    mut s = Holder(v: t)
+    if cond() { s.v.pop() }
+    return a.fd                     // ERROR: rack freed [E0328]
+}
+
+// `w = Vec.new()` frees `r`'s rack before the empty vector goes in the field.
+func overwrite_a_copy_then_store_it_in_a_field() -> usize {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    w = Vec.new()
+    mut s = Holder(v: w)
+    println("{a.fd}")               // ERROR: rack freed [E0328]
+    return s.v.len()
+}
+
+func store_a_copy_in_a_field_then_overwrite_it_is_fine() -> usize {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut w = v
+    mut s = Holder(v: w)
+    w = Vec.new()
+    println("{a.fd}")
+    return s.v.len() + w.len()
 }
 
 func main() {}
