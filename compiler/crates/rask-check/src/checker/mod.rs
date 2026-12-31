@@ -257,6 +257,9 @@ pub struct TypeChecker {
     /// MN2: where each method name on a type was first defined by a block in
     /// this program, so a second block defining it is reported as a duplicate.
     pub(super) declared_methods: HashMap<(rask_types::TypeId, String), (rask_ast::Span, Option<String>)>,
+    /// The `declared_methods` the compiler wrote for a `@binary` struct
+    /// (type.binary/G1–G3), so writing one again says that, not "two blocks".
+    pub(super) binary_methods: std::collections::HashSet<(rask_types::TypeId, String)>,
     pub(super) reported_ambiguous_conformances:
         std::collections::HashSet<(rask_types::TypeId, String, String)>,
     /// Current function's return type (for checking return statements).
@@ -331,8 +334,11 @@ pub struct TypeChecker {
     /// `current_type_param_bounds` from this before layering the method's own
     /// bounds on top (#838).
     pub(super) current_impl_type_param_bounds: HashMap<String, Vec<TypeExpr>>,
-    /// The current function's `comptime` parameters (`N` in `<comptime N: usize>`).
-    pub(super) current_comptime_params: Vec<String>,
+    /// The lengths in scope in the function body being checked: its own
+    /// `comptime` parameters (`N` in `<comptime N: usize>`) and its type's.
+    /// `None` outside a body, where a bare parameter name could be either a
+    /// type or a length.
+    pub(super) current_comptime_params: Option<Vec<String>>,
     /// Derived bodies written and not yet checked (`derive.rs`), with the
     /// type whose methods they are.
     pub(super) pending_derived: Vec<(Decl, Option<rask_types::TypeId>)>,
@@ -357,6 +363,11 @@ pub struct TypeChecker {
     /// While auto-derive runs: which types will derive which methods, decided
     /// up front so a type can lean on its own (`derivable_methods`).
     pub(super) derive_assumed: std::collections::HashSet<(rask_types::TypeId, &'static str)>,
+    /// The newtypes `type_has_method_in` is answering for, with the method.
+    /// `type Tree = Vec<Tree>` has `clone` when `Vec<Tree>` does, which asks
+    /// `Tree` again; asked a second time, the answer is yes, the same as a
+    /// recursive struct is assumed to derive (#3119).
+    pub(super) newtypes_asked: std::cell::RefCell<Vec<(rask_types::TypeId, String)>>,
     /// The `eq`/`hash` pairs written for wrapper types, and their symbols.
     pub(super) wrapper_fns: Vec<derive::WrapperFns>,
     pub(super) wrapper_symbols: HashMap<String, rask_resolve::SymbolId>,
@@ -389,6 +400,8 @@ pub struct TypeChecker {
     /// A collection filling a `Sequence<E>` slot (SEQ48): value node → the
     /// node of the `as_sequence()` call that wraps it.
     pub(super) sequence_coercions: HashMap<NodeId, NodeId>,
+    /// Every index expression and its object, for `heap_index_derefs`.
+    pub(super) index_objects: Vec<(NodeId, NodeId)>,
     /// String slices as values (`slices.rs`).
     pub(super) reads_as: ReadsAs,
     pub(super) filed_methods: type_defs::FiledMethods,
@@ -950,6 +963,7 @@ impl TypeChecker {
             conformance_disambiguation: HashMap::new(),
             conformance_interfaces: HashMap::new(),
             declared_methods: HashMap::new(),
+            binary_methods: std::collections::HashSet::new(),
             reported_ambiguous_conformances: std::collections::HashSet::new(),
             types,
             ctx: InferenceContext::new(),
@@ -979,7 +993,7 @@ impl TypeChecker {
             current_self_type: None,
             current_type_param_bounds: HashMap::new(),
             current_impl_type_param_bounds: HashMap::new(),
-            current_comptime_params: Vec::new(),
+            current_comptime_params: None,
             pending_derived: Vec::new(),
             in_derived_body: false,
             derive_span: rask_ast::Span::new(0, 0),
@@ -987,6 +1001,7 @@ impl TypeChecker {
             derived_decls: Vec::new(),
             derived_written: std::collections::HashSet::new(),
             derive_assumed: std::collections::HashSet::new(),
+            newtypes_asked: std::cell::RefCell::new(Vec::new()),
             wrapper_fns: Vec::new(),
             wrapper_symbols: HashMap::new(),
             generic_wrapper_clones: Vec::new(),
@@ -1000,6 +1015,7 @@ impl TypeChecker {
             wrapper_calls: HashMap::new(),
             method_call_args: HashMap::new(),
             sequence_coercions: HashMap::new(),
+            index_objects: Vec::new(),
             reads_as: ReadsAs::default(),
             filed_methods: Default::default(),
             operators_left_to_inherent: Vec::new(),
@@ -1501,7 +1517,7 @@ impl TypeChecker {
         // checker. Unification leaves its own type open (`!` fits any slot),
         // so `if c { 1 } else { std.exit(2) }` typed the exit call `i64`, and
         // MIR read on past it into the arm's value.
-        let node_types: HashMap<_, _> = self
+        let mut node_types: HashMap<_, _> = self
             .node_types
             .iter()
             .map(|(id, ty)| {
@@ -1513,6 +1529,7 @@ impl TypeChecker {
                 (*id, ty)
             })
             .collect();
+        let heap_index_derefs = self.heap_index_derefs(&mut node_types);
 
         if resolved_types::tracing_open_nodes() {
             // Split by origin. A stub's type parameter is abstract-but-known
@@ -1864,6 +1881,7 @@ impl TypeChecker {
             copied_clones: self.copied_clones,
             copied_reads: self.copied_reads,
             sequence_coercions: self.sequence_coercions,
+            heap_index_derefs,
             reads_as: self.reads_as,
             filed_methods: self.filed_methods,
             wrapper_fns: self.wrapper_fns,

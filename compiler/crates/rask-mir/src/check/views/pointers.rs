@@ -300,7 +300,7 @@ impl<'f, 'a> Walk<'f, 'a> {
 
     fn named(&self, l: LocalId) -> bool {
         let f = self.frame.func;
-        f.locals.iter().chain(&f.params).any(|x| x.id == l && x.name.is_some())
+        f.local(l).is_some_and(|x| x.name.is_some())
     }
 
     /// The variable whose storage `l` is: itself, the variable it is a part

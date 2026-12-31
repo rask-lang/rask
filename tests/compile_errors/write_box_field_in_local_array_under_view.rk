@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: replacing a field of a boxed element while a view of it lives
+//
+// `arr` holds boxes. `v` views the `Vec` inside the second one, and the
+// store replaces that `Vec`, freeing the buffer `v` reads. This compiled
+// and printed freed memory (#2986).
+
+import memory.Heap
+
+struct Inner { n: i64, name: Vec<i64> }
+
+func make(k: i64) -> Heap<Inner> { return Heap(Inner(n: k, name: Vec.from([k, k]))) }
+
+func known_index() {
+    mut arr: [Heap<Inner>; 2] = [make(1), make(2)]
+    let v = arr[1].name
+    if v.len() > 1 {
+        // ERROR: `arr` written while `v` views one of its elements [E0958]
+        arr[1].name = Vec.from([8])
+    }
+    println("{v[0]}")
+}
+
+func run_time_index() {
+    mut arr: [Heap<Inner>; 2] = [make(1), make(2)]
+    let v = arr[1].name
+    let i = v.len() - 1
+    // ERROR: `arr` written while `v` views one of its elements [E0958]
+    arr[i].name = Vec.from([8])
+    println("{v[0]}")
+}
+
+func main() {
+    known_index()
+    run_time_index()
+}

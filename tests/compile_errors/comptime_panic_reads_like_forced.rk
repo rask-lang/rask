@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A plain `panic` is reported as one, whatever its text says: it isn't
+// taken for a `!` on an error (#309).
+comptime func f() -> i64 {
+    panic("! on a value that was an error: fake")
+}
+
+// ERROR: the panic stops the build [E0383]
+const H = comptime f()
+
+func main() {
+    println(H)
+}

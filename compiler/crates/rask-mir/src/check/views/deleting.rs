@@ -758,6 +758,8 @@ impl<'f> Links<'f> {
                 ours(*addr) && uses::operand_local(value).is_none_or(|v| !ours(v))
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(_) } => lent.contains(dst),
+            // Which variant it is (`x?` on a popped `Rack<T>?`) moves nothing.
+            MirStmtKind::Assign { rvalue: MirRValue::EnumTag { .. }, .. } => true,
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } => {
                 whole || self.frame.copied_from.get(dst) == Some(u)
             }

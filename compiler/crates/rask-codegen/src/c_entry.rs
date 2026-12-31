@@ -111,7 +111,7 @@ impl CodeGenerator {
     pub(crate) fn c_entry_signature(&self, name: &str, plan: &CEntryPlan) -> CodegenResult<Signature> {
         let unsupported = || {
             CodegenError::UnsupportedFeature(format!(
-                "`{}` is called from C with a struct, and how one crosses isn't worked out for this target yet",
+                "`{}` is called from C with a struct Rask can't take: one aligned past 16 bytes, where compilers disagree, or any on a target whose C convention Rask doesn't know",
                 name
             ))
         };
@@ -134,12 +134,12 @@ impl CodeGenerator {
             };
             match arg {
                 CArg::Scalar(_) => sig.params.push(AbiParam::new(mir_to_cranelift_type(ty)?)),
-                CArg::Registers(pieces) => {
+                CArg::Registers { pieces, .. } => {
                     for p in pieces {
                         sig.params.push(AbiParam::new(piece_type(p.kind)));
                     }
                 }
-                CArg::StackCopy(size) => {
+                CArg::StackCopy { bytes: size, .. } => {
                     sig.params.push(AbiParam::special(types::I64, ArgumentPurpose::StructArgument(*size)))
                 }
                 CArg::ByAddress(_) | CArg::Int128ByAddress => sig.params.push(AbiParam::new(types::I64)),
@@ -232,7 +232,7 @@ impl CodeGenerator {
             by_arg[i] = Some(match arg {
                 // A struct C split across registers is put back together here,
                 // and the body gets its address, as every Rask caller passes one.
-                CArg::Registers(pieces) => {
+                CArg::Registers { pieces, .. } => {
                     let addr = slot(&mut b, rask_layout::size_of(ty, target));
                     for p in pieces {
                         let v = incoming.next().expect("one block param per piece");
@@ -245,7 +245,7 @@ impl CodeGenerator {
                     b.ins().load(types::I128, MemFlags::trusted(), addr, 0)
                 }
                 // Already an address: of C's stack copy, or of the copy C made.
-                CArg::StackCopy(_) | CArg::ByAddress(_) | CArg::Scalar(_) => {
+                CArg::StackCopy { .. } | CArg::ByAddress(_) | CArg::Scalar(_) => {
                     incoming.next().expect("one block param per argument")
                 }
                 CArg::Unsupported => unreachable!("refused by c_entry_signature"),

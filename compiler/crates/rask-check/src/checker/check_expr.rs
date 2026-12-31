@@ -8,7 +8,7 @@ use rask_ast::{NodeId, Span};
 use rask_resolve::{SymbolId, SymbolKind};
 
 use rask_types::TypeDef;
-use super::errors::{FreeConversion, IndexErrorKind, InvalidCastClass, TypeError};
+use super::errors::{FreeConversion, IndexErrorKind, InvalidCastClass, TypeArgSite, TypeError};
 use super::inference::{LiteralKind, TypeConstraint};
 use super::parse_type::resolve_type_expr;
 use rask_ast::ty::TypeExpr;
@@ -537,7 +537,13 @@ impl TypeChecker {
             return None;
         }
         match resolve_type_expr(&TypeExpr::generic(base, type_args.to_vec()), &self.types) {
-            Ok(ty @ Type::Generic { .. }) => Some(ty),
+            Ok(ty @ Type::Generic { .. }) => match self.misplaced_type_arg(&ty, span) {
+                Some(err) => {
+                    self.errors.push(err);
+                    None
+                }
+                None => Some(ty),
+            },
             // Here writing none is fine too, so the fix says so.
             Err(TypeError::TypeArgCount { name, params, expected, found, .. }) => {
                 self.errors.push(TypeError::TypeArgCount {
@@ -1491,7 +1497,7 @@ impl TypeChecker {
                 ty
             } else if let Some(type_id) = self
                 .types
-                .alias_target_name(name)
+                .alias_head(name)
                 .and_then(|target| self.types.get_type_id(&target))
             {
                 // A transparent alias used where a type name goes — the
@@ -1699,6 +1705,7 @@ impl TypeChecker {
     #[inline(never)]
     fn infer_index_expr(&mut self, expr: &Expr) -> Type {
         let ExprKind::Index { object, index } = &expr.kind else { unreachable!("dispatched on this variant") };
+        self.index_objects.push((expr.id, object.id));
         let ty = {
             let raw_obj_ty = self.infer_expr(object);
             let idx_ty = self.infer_expr(index);
@@ -2441,14 +2448,22 @@ impl TypeChecker {
                                 };
                                 let _ = self.unify(&inner_ty, &inner_result, expr.span);
                                 if self.accumulate_errors {
-                                    self.inferred_errors.push((err_ty.clone(), expr.span));
+                                    // Collected, like a settled operand's:
+                                    // the body's returns and its other
+                                    // `try`s shape the return together
+                                    // (`settle_open_return`). Pinned here
+                                    // to this one error, a closure's
+                                    // `return Bad(n: n)` became its
+                                    // success (#3100).
+                                    self.inferred_errors.push((err_ty, expr.span));
+                                } else {
+                                    let ret_ok = self.ctx.fresh_var();
+                                    let ret_result = Type::Result {
+                                        ok: Box::new(ret_ok),
+                                        err: Box::new(err_ty),
+                                    };
+                                    let _ = self.unify(&resolved_ret, &ret_result, expr.span);
                                 }
-                                let ret_ok = self.ctx.fresh_var();
-                                let ret_result = Type::Result {
-                                    ok: Box::new(ret_ok),
-                                    err: Box::new(err_ty),
-                                };
-                                let _ = self.unify(&resolved_ret, &ret_result, expr.span);
                                 ok_ty
                             }
                             _ => {
@@ -3619,7 +3634,7 @@ impl TypeChecker {
                     Ok(n) => ArrayLen::Known(n),
                     Err(_) => return Type::Error,
                 },
-                ExprKind::Ident(name) if self.current_comptime_params.contains(name) => {
+                ExprKind::Ident(name) if self.is_length_param(name) => {
                     ArrayLen::Of(Box::new(Type::UnresolvedNamed(name.clone())))
                 }
                 ExprKind::Ident(name) if self.names_module_const(name) => match self
@@ -3969,7 +3984,32 @@ impl TypeChecker {
         })
     }
 
+    /// The index expressions whose container sits in a box, with the
+    /// derefs each object gets, innermost first (`TypedProgram::
+    /// heap_index_derefs`). Each deref's type, the box's payload, goes
+    /// into `node_types`.
+    pub(super) fn heap_index_derefs(&mut self, node_types: &mut std::collections::HashMap<NodeId, Type>) -> std::collections::HashMap<NodeId, Vec<NodeId>> {
+        let mut out = std::collections::HashMap::new();
+        for (index, object) in std::mem::take(&mut self.index_objects) {
+            let Some(mut ty) = node_types.get(&object).cloned() else { continue };
+            let mut derefs = Vec::new();
+            while let Some(payload) = ty.heap_payload().cloned() {
+                let id = self.derived_id();
+                node_types.insert(id, payload.clone());
+                derefs.push(id);
+                ty = payload;
+            }
+            if !derefs.is_empty() {
+                out.insert(index, derefs);
+            }
+        }
+        out
+    }
+
     pub(super) fn index_result_type(&self, obj_ty: &Type) -> Option<Type> {
+        // `hb[i]` on a `Heap<[T; N]>` indexes the array in the block (HP5),
+        // not the box's own type argument.
+        let obj_ty = obj_ty.peel_heap();
         match obj_ty {
             Type::Array { elem, .. }
             | Type::SimdVector { elem, .. }
@@ -4370,16 +4410,17 @@ impl TypeChecker {
                                 let wants_len = comptime.contains(&name);
                                 let is_len = match &resolved {
                                     Type::Len(_) => true,
-                                    Type::UnresolvedNamed(n) => self.current_comptime_params.contains(n),
+                                    Type::UnresolvedNamed(n) => self.is_length_param(n),
                                     _ => false,
                                 };
                                 if !matches!(resolved, Type::Error) && wants_len != is_len {
-                                    let msg = if wants_len {
-                                        format!("`{name}` is a `comptime` length, and `{}` is a type", self.fmt_ty(&resolved))
-                                    } else {
-                                        format!("`{name}` is a type parameter, and `{}` is a number", self.fmt_ty(&resolved))
-                                    };
-                                    self.errors.push(TypeError::GenericError(msg, span));
+                                    self.errors.push(TypeError::TypeArgKind {
+                                        name: func.name().unwrap_or_default().to_string(),
+                                        param: name.clone(),
+                                        wants_length: wants_len,
+                                        found: self.fmt_ty(&resolved),
+                                        span,
+                                    });
                                 } else if !matches!(resolved, Type::Error) {
                                     let _ = self.unify(&fresh, &resolved, span);
                                 }
@@ -4445,7 +4486,15 @@ impl TypeChecker {
             // `open_generic_return`. Test the return as declared: a written
             // `-> R` becomes a Var only through the substitution, and that
             // one is already the call's own type.
+            //
+            // Not for a function checked per call: `gradual_reference` gave
+            // its instance this call's variables already, and its copy
+            // settles the return. Settled, that return can name the
+            // caller's own `T`; substituting it again by name read it as the
+            // callee's `T` (`second(7, b, 1)` inside `relay_same<T>`).
+            let per_call = self.resolved.resolutions.get(&func.id).is_some_and(|s| self.is_gradual(*s));
             let open_ret = match &func_ty {
+                _ if per_call => None,
                 Type::Fn { ret, .. } => match self.ctx.apply(ret) {
                     v @ Type::Var(_) => Some(v),
                     _ => None,
@@ -5552,6 +5601,7 @@ impl TypeChecker {
         method: &str,
         args: &[CallArg],
         type_args: Option<&[TypeExpr]>,
+        via_alias: Option<&AliasReceiver>,
         span: Span,
     ) -> Option<Type> {
         // AN8: a `get<A>()` that reaches here wasn't field-projected — the
@@ -5638,7 +5688,7 @@ impl TypeChecker {
             // `N + 1` that desugars to `N.add(1)` call the value's methods.
             if self.lookup_local(name).is_none()
                 && self.types.is_type_param_in_scope(name)
-                && !self.current_comptime_params.contains(name)
+                && !self.is_length_param(name)
             {
                 self.type_param_static_calls.insert(call_id);
                 let arg_types: Vec<_> = args.iter().map(|a| self.infer_expr(&a.expr)).collect();
@@ -5677,7 +5727,7 @@ impl TypeChecker {
         // (which would return Type::Error for unregistered type names).
         // Also handles generic forms like Vec<Route>.from().
         if let Some(spelled) = object.name() {
-            let type_args = object.written_type_args();
+            let type_args = via_alias.map_or(object.written_type_args(), |a| a.args.as_slice());
             // IM3: a transparent alias names the same type, so a namespace call
             // through one is a call on the target. The gate below asks the stub
             // registry by spelling, and `import time.Duration as Span` puts
@@ -5685,11 +5735,11 @@ impl TypeChecker {
             // was skipped, the receiver went through `infer_expr`, and `let d =
             // Span.from_millis(1)` came back "couldn't work out the type of `d`"
             // (#923).
-            let aliased = self.types.alias_target_name(spelled);
+            let aliased = via_alias.map(|a| a.base.as_str());
             // `import fs as files` makes `files.exists(p)` the call `fs.exists(p)`,
             // on the module's namespace struct either way.
             let module = self.module_named_by(object);
-            let base_name = aliased.as_deref().or(module).unwrap_or(spelled);
+            let base_name = aliased.or(module).unwrap_or(spelled);
             // A real local of the same name wins. The stub registry holds the
             // module namespaces (`fs`, `io`, `os`, `time`, `http`, …) as types,
             // so `let fs = Vec.new()` used to land here and answer "no method
@@ -5719,7 +5769,7 @@ impl TypeChecker {
                     || rask_stdlib::StubRegistry::load().get_type(base_name).is_some())
             {
                 let base_name = base_name.to_string();
-                let declared = aliased.is_some().then(|| self.types.alias_target_id(spelled)).flatten();
+                let declared = via_alias.and_then(|a| a.declared);
                 return Some(self.static_call_on_stdlib_type(call_id, declared, &base_name, type_args, object.span, method, args, span));
             }
         }
@@ -6015,11 +6065,18 @@ impl TypeChecker {
         let on_type = matches!(object.kind, ExprKind::Type(_))
             || matches!(object.kind, ExprKind::Ident(_) | ExprKind::GenericName { .. })
                 && object.name().is_some_and(|n| {
-                    self.lookup_local(n).is_none() && self.types.get_type_id(n).is_some()
+                    // An alias names its target's type: `Sack<i64>.size()`
+                    // calls `Bag`'s method on no value.
+                    let ty_name = self.types.alias_head(n).unwrap_or_else(|| n.to_string());
+                    self.lookup_local(n).is_none() && self.types.get_type_id(&ty_name).is_some()
                 });
         self.note_method_call(call_id, span, on_value, on_type);
 
-        if let Some(ret) = self.check_method_call_on_a_name(call_id, object, method, args, type_args, span) {
+        let via_alias = object
+            .name()
+            .filter(|n| self.lookup_local(n).is_none())
+            .and_then(|n| self.alias_receiver(call_id, n, object.written_type_args(), method, type_args, object.span));
+        if let Some(ret) = self.check_method_call_on_a_name(call_id, object, method, args, type_args, via_alias.as_ref(), span) {
             return ret;
         }
 
@@ -6155,16 +6212,18 @@ impl TypeChecker {
                 // `Vec.new<i64>()` is. Left to the method, they bound nothing
                 // and the receiver's `T` stayed open (#2935).
                 let spelled_after = type_args.filter(|_| {
-                    object.written_type_args().is_empty()
+                    via_alias.is_none()
+                        && object.written_type_args().is_empty()
                         && !self.declared_type_params(id).is_empty()
                         && self.method_takes_no_type_params(id, method)
                 });
-                let written = match spelled_after {
-                    Some(after) => {
+                let written = match (spelled_after, &via_alias) {
+                    (_, Some(alias)) => alias.args.as_slice(),
+                    (Some(after), None) => {
                         self.written_method_type_args.remove(&call_id);
                         after
                     }
-                    None => object.written_type_args(),
+                    (None, None) => object.written_type_args(),
                 };
                 self.static_receiver(id, written, object.span)
                     .unwrap_or(obj_ty)
@@ -8528,6 +8587,66 @@ impl TypeChecker {
         )
     }
 
+    /// A static call's receiver spelled through a transparent alias, as the
+    /// call on what it stands for (IM3): `Sack<string>.new()` is
+    /// `Bag<string>.new()`, `IntBag.new()` is `Bag<i64>.new()`, and
+    /// `Sack.new<string>()` is `Sack<string>.new()`. A bare generic alias
+    /// that renames its target outright (`Sack<T> = Bag<T>`) leaves the
+    /// arguments to inference, as `Bag.new()` does; one that fixes some of
+    /// them has nothing to infer the rest into, so it has to be written out.
+    fn alias_receiver(
+        &mut self,
+        call_id: NodeId,
+        spelled: &str,
+        written: &[TypeExpr],
+        method: &str,
+        after: Option<&[TypeExpr]>,
+        span: Span,
+    ) -> Option<AliasReceiver> {
+        let params = self.types.alias(spelled)?.params.clone();
+        let head = self.types.alias_head(spelled)?;
+        let head_id = self.types.get_type_id(&head);
+        let after = after.filter(|_| {
+            written.is_empty()
+                && !params.is_empty()
+                && head_id.is_none_or(|id| self.method_takes_no_type_params(id, method))
+        });
+        if after.is_some() {
+            self.written_method_type_args.remove(&call_id);
+        }
+        let written = after.unwrap_or(written);
+        let bare = || AliasReceiver { base: head.clone(), declared: None, args: Vec::new() };
+        if written.is_empty() && !params.is_empty() {
+            if !self.types.alias_renames(spelled) {
+                self.errors.push(TypeError::TypeArgCount {
+                    name: spelled.to_string(),
+                    params: params.clone(),
+                    expected: params.len(),
+                    found: 0,
+                    site: TypeArgSite::Type,
+                    span,
+                });
+            }
+            return Some(bare());
+        }
+        let Some(applied) = self.types.alias_applied(spelled, written) else {
+            self.errors.push(TypeError::TypeArgCount {
+                name: spelled.to_string(),
+                params: params.clone(),
+                expected: params.len(),
+                found: written.len(),
+                site: TypeArgSite::Type,
+                span,
+            });
+            return Some(bare());
+        };
+        let declared = match &applied {
+            TypeExpr::Declared { id, .. } => Some(rask_types::TypeId(*id)),
+            _ => None,
+        };
+        Some(AliasReceiver { base: head, declared, args: applied.args().to_vec() })
+    }
+
     /// The stdlib types whose static methods `resolve_method` matches by their
     /// bare name (`Type::UnresolvedNamed("Vec")`).
     fn resolved_by_name(name: &str) -> bool {
@@ -9554,6 +9673,7 @@ impl TypeChecker {
     /// Recognize the indexable stdlib containers. Returns `None` for anything
     /// whose index type we don't police (user generics, type vars, `Handle`).
     fn classify_index_container(&self, ty: &Type) -> Option<IndexContainer> {
+        let ty = ty.peel_heap();
         match ty {
             Type::Array { .. }
             | Type::ArrayView(_)
@@ -9919,7 +10039,7 @@ impl TypeChecker {
     fn constant_index(&self, index: &Expr) -> Option<i128> {
         use rask_ast::comptime_if::{self, Fact};
         let mut fact = |e: &Expr| match &e.kind {
-            ExprKind::Ident(name) if !self.current_comptime_params.contains(name) && self.names_module_const(name) => {
+            ExprKind::Ident(name) if !self.is_length_param(name) && self.names_module_const(name) => {
                 self.module_const_decl(e.id).and_then(|d| self.types.const_int_of(d)).map(Fact::int)
             }
             _ => None,
@@ -9937,7 +10057,8 @@ impl TypeChecker {
             if !seen.insert(span) {
                 continue;
             }
-            match self.ctx.apply(&container) {
+            // `hv[7]` on a `Heap<f32x4>` indexes the vector in the block.
+            match self.ctx.apply(&container).peel_heap().clone() {
                 ty @ Type::SimdVector { lanes: ArrayLen::Known(lanes), .. } => {
                     if usize::try_from(index).map_or(true, |i| i >= lanes) {
                         self.errors.push(TypeError::LaneIndexOutOfRange { ty, index, lanes, span });
@@ -10858,3 +10979,12 @@ pub(super) fn module_members(module: &str) -> Vec<String> {
     available
 }
 
+
+/// A static call's receiver written through a transparent alias, as the
+/// declaration it names (`base`, pinned to `declared` when the alias was) and
+/// the arguments it stands for there.
+pub(super) struct AliasReceiver {
+    base: String,
+    declared: Option<rask_types::TypeId>,
+    args: Vec<TypeExpr>,
+}

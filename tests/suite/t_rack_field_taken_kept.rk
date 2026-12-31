@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A vector of racks taken out of a field keeps its nodes while it lives on
+// somewhere that outlasts the links.
+import memory.Rack
+
+struct Conn {
+    fd: i64
+}
+
+struct Pool {
+    racks: Vec<Rack<Conn>>
+    spare: Vec<Rack<Conn>>
+}
+
+func tru() -> bool { return true }
+
+test "a field assigned to an outer variable keeps its links" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    mut old: Vec<Rack<Conn>> = Vec.new()
+    old = p.racks
+    assert old.len() == 1
+    assert a.fd == 1
+}
+
+test "a field moved into another field keeps its links" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 2))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    if tru() {
+        mut old = p.racks
+        p.racks = p.spare
+        p.spare = old
+    }
+    assert p.spare.len() == 1
+    assert a.fd == 2
+}
+
+test "a field moved into an outer struct keeps its links" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    mut old = p.racks
+    p.racks = Vec.new()
+    let q = Pool(racks: old, spare: Vec.new())
+    assert q.racks.len() == 1
+    assert a.fd == 3
+}
+
+test "a second take of a refilled field holds only the refill" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    mut keep = p.racks
+    p.racks = Vec.new()
+    mut x = p.racks
+    x = Vec.new()
+    assert a.fd == 4
+    assert keep.len() == 1
+    assert x.len() == 0
+}
+
+test "popping the refill leaves the first take's racks alone" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 5))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    mut keep = p.racks
+    p.racks = Vec.new()
+    if tru() {
+        mut x = p.racks
+        x.pop()
+    }
+    assert a.fd == 5
+    assert keep.len() == 1
+}

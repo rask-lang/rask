@@ -36,6 +36,11 @@ impl TypeChecker {
             .collect()
     }
 
+    /// Is `name` a `comptime` length of the body being checked?
+    pub(super) fn is_length_param(&self, name: &str) -> bool {
+        self.current_comptime_params.as_ref().is_some_and(|l| l.iter().any(|n| n == name))
+    }
+
     /// struct.targets: what an entry point may look like. No parameters, and
     /// nothing back or `void or E`. Anything else has no caller to supply it:
     /// `func main(x: i64)` ran with garbage in `x` natively and failed on the
@@ -192,6 +197,29 @@ impl TypeChecker {
         if self.is_entry_point(f) {
             self.check_entry_signature(f);
         }
+        // GC2: with no `->`, the body says what the function returns. A call
+        // checked before the body may already have shaped the return: a copy
+        // checked per call always is, after its call (`only_err(k) catch`
+        // makes it `_ or _`, `first(v) ?? d` makes it `string or _`). Read
+        // as the body's own, that shape said the success side was settled:
+        // falling off the end didn't make it `void`, and a `return none`
+        // was refused as a `try` into a `T or E` (#3098, #3099). The body
+        // gets a return of its own, and meets the call's once it settles.
+        // Not a shape the body itself already fixed: a body that propagates
+        // was shaped `_ or _` up front from its own `try` (#2886), and a
+        // recursive `try f(..)` must keep meeting that same return; a return
+        // with nothing open left (`void` from an interface it implements)
+        // has nothing for the body to settle.
+        let mut ret_ty = ret_ty;
+        let call_shaped_return = (f.ret_ty.is_none()
+            && inferred.is_some()
+            && !self.is_entry_point(f)
+            && !Self::body_propagates(&f.body)
+            && {
+                let now = self.ctx.apply(&ret_ty);
+                matches!(now, Type::Result { .. }) && now.has_unsolved_var()
+            })
+        .then(|| std::mem::replace(&mut ret_ty, self.ctx.fresh_var()));
         // #314: record interface bounds so the body can call interface methods on a
         // bounded type param (`func f(g: T) where T: Greeter { g.greet() }`).
         // `where` bounds already folded into `type_params` by the parser.
@@ -204,7 +232,7 @@ impl TypeChecker {
         // `Buf<comptime N: usize>` reads the `N` that instance was built with.
         let mut comptime_params = self.self_type_lengths();
         comptime_params.extend(f.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()));
-        let saved_comptime_params = std::mem::replace(&mut self.current_comptime_params, comptime_params);
+        let saved_comptime_params = self.current_comptime_params.replace(comptime_params);
         for tp in &f.type_params {
             if !tp.bounds.is_empty() {
                 self.current_type_param_bounds
@@ -294,7 +322,11 @@ impl TypeChecker {
                 continue;
             }
             // GC1: Look up pre-created type var for inferred params
+            // Read as a signature, not as body code: `check_param_kinds`
+            // already judged which of its names are lengths.
+            let lengths = self.current_comptime_params.take();
             let resolved = param.ty.as_ref().map(|t| self.resolve_written(t, param.name_span));
+            self.current_comptime_params = lengths;
             let ty = match resolved {
                 None => {
                     if let Some((ref pvars, _)) = inferred {
@@ -450,6 +482,12 @@ impl TypeChecker {
                         span: end_span,
                     });
                 }
+            }
+        }
+
+        if let Some(shaped) = call_shaped_return {
+            if let Err(e) = self.unify(&ret_ty, &shaped, f.span) {
+                self.errors.push(e);
             }
         }
 
@@ -1348,9 +1386,21 @@ impl TypeChecker {
                     returns_a_success = true;
                 }
             }
-                        if returns_an_error && (returns_a_success || falls_off) && matches!(own, Type::Var(_)) {
+            // A `try` that can fail with an error counts as an error return
+            // here: it only collected its error, and the shape is made once,
+            // from everything (#3100). A `try` on an optional collects
+            // `none`: the return is a `T?`, shaped here too, before the
+            // returns are coerced. Left open, `return x * 2` after `try
+            // v.get(0)` made it a bare `i64`, the `none` was dropped, and
+            // the closure handed back garbage when `get` found nothing.
+            let propagates = self.inferred_errors.iter().any(|(t, _)| self.ctx.apply(t) != Type::None);
+            let propagates_none = self.inferred_errors.iter().any(|(t, _)| self.ctx.apply(t) == Type::None);
+            if (returns_an_error || propagates) && (returns_a_success || falls_off) && matches!(own, Type::Var(_)) {
                 let ok = if returns_a_success { self.ctx.fresh_var() } else { Type::Unit };
                 let shape = Type::Result { ok: Box::new(ok), err: Box::new(self.ctx.fresh_var()) };
+                let _ = self.unify(&shape, &ret, span);
+            } else if propagates_none && matches!(own, Type::Var(_)) {
+                let shape = Type::option(self.ctx.fresh_var());
                 let _ = self.unify(&shape, &ret, span);
             }
             for (ty, node, span) in held {

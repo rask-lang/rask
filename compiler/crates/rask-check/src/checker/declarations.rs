@@ -2211,6 +2211,14 @@ impl TypeChecker {
             for (m, sig) in i.methods.iter().zip(new_methods.iter()) {
                 let key = (type_id, sig.name.clone());
                 match self.declared_methods.get(&key) {
+                    Some((first, _)) if self.binary_methods.contains(&key) => {
+                        self.errors.push(TypeError::BinaryMethodClash {
+                            ty: i.target_ty.to_string(),
+                            method: m.name.clone(),
+                            first: *first,
+                            span: m.span,
+                        });
+                    }
                     Some((first, pkg)) if *pkg == here => {
                         let first = *first;
                         self.errors.push(TypeError::DuplicateMethod {
@@ -2462,6 +2470,19 @@ impl TypeChecker {
         self.check_own_shapes(&s.name, type_id, &s.methods, &sigs, None);
         for m in &s.methods {
             self.note_method_access(type_id, m);
+        }
+        // The methods a struct carries itself (a `@binary` struct's generated
+        // `build`, `build_into`, `parse`, `from_bytes`) count as declared, so
+        // an `extend` block writing one again is E0898 at that block. Without
+        // this both bodies went through and codegen found neither (#1539).
+        if !self.types.stdlib_mode {
+            for m in &s.methods {
+                let here = self.package_of(m.span).map(str::to_string);
+                self.declared_methods.entry((type_id, m.name.clone())).or_insert((m.span, here));
+                if is_binary {
+                    self.binary_methods.insert((type_id, m.name.clone()));
+                }
+            }
         }
         self.types.note_layout_type(type_id);
         type_id
@@ -3401,6 +3422,7 @@ impl TypeChecker {
                     })
                     .collect()
             },
+            lengths: m.type_params.iter().filter(|tp| tp.is_comptime).map(|tp| tp.name.clone()).collect(),
             owner_patterns: owner_patterns.to_vec(),
             header_params: header_params.to_vec(),
             owner_bounds: Vec::new(),
@@ -3752,6 +3774,7 @@ impl TypeChecker {
                 owner_patterns: Vec::new(),
                 header_params: Vec::new(),
                 owner_bounds: Vec::new(),
+                lengths: Vec::new(),
                 type_params: Vec::new(),
                 name: name.to_string(),
                 self_param,
@@ -3995,11 +4018,19 @@ impl TypeChecker {
                             let declared = with_interfaces
                                 .iter()
                                 .any(|i| checker.interface_methods_written(i).iter().any(|m| m.name == family));
-                            declared && {
-                                let mut inner: Vec<String> = params.to_vec();
-                                inner.extend(type_params.iter().cloned());
-                                self.type_has_method_in(underlying, method, &inner)
+                            if !declared {
+                                return false;
                             }
+                            let key = (*id, method.to_string());
+                            if self.newtypes_asked.borrow().contains(&key) {
+                                return true;
+                            }
+                            self.newtypes_asked.borrow_mut().push(key);
+                            let mut inner: Vec<String> = params.to_vec();
+                            inner.extend(type_params.iter().cloned());
+                            let has = self.type_has_method_in(underlying, method, &inner);
+                            self.newtypes_asked.borrow_mut().pop();
+                            has
                         }
                         _ => false,
                     }
@@ -4031,6 +4062,13 @@ impl TypeChecker {
             }
             // Tuples: all elements must have the method
             Type::Tuple(elems) => elems.iter().all(|e| self.type_has_method_in(e, method, params)),
+            // A link compares, hashes and copies as the word naming its node,
+            // whatever the node holds (mem.racks/RK2). Its declaration has no
+            // methods to find, so asked like any other generic it had none,
+            // and a tuple or struct holding one derived no `eq` or `hash`: a
+            // map keyed by `(string, Link<T>)` hashed the string's pointer
+            // and missed equal keys (#3068).
+            t if self.types.is_lang(t, rask_types::LangItem::Link) => self.has_by_shape(t, method, params),
             // `Vec<T>` is Equal and Hashable when `T` is (EQ1/HA1), compared
             // and hashed element by element. Not Comparable: no order is
             // defined on it. A fixed array borrows `Vec`'s methods, so it
@@ -4107,11 +4145,16 @@ impl TypeChecker {
             // error union derived no `clone` though the field met `T:
             // Cloneable`, and its `.clone()` copied the struct's other fields
             // in place, sharing their heap blocks (#2563, #2616).
-            _ => crate::interfaces::shape_of(&self.types, ty).is_some_and(|shape| {
-                shape.conformances.iter().any(|i| crate::interfaces::interface_requires(i, method))
-                    && shape.parts.iter().all(|p| self.type_has_method_in(p, method, params))
-            }),
+            _ => self.has_by_shape(ty, method, params),
         }
+    }
+
+    /// Whether `ty` has `method` from its shape alone (`interfaces::shape_of`).
+    fn has_by_shape(&self, ty: &Type, method: &str, params: &[String]) -> bool {
+        crate::interfaces::shape_of(&self.types, ty).is_some_and(|shape| {
+            shape.conformances.iter().any(|i| crate::interfaces::interface_requires(i, method))
+                && shape.parts.iter().all(|p| self.type_has_method_in(p, method, params))
+        })
     }
 
     /// Whether `base<args>` has `method`. A written one is there when the
