@@ -147,6 +147,9 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
     let ty_of = |l: LocalId| func.local(l).map(|x| &x.ty);
     // A closure, or a struct, enum, tuple or optional with one inside.
     let holds_fn = |l: LocalId| ty_of(l).is_some_and(|t| program.edges.holds_fn(t));
+    // A parameter whose declared type can hold one, which its MIR type may
+    // not say: `fs: Vec<func() -> i64>` is a `Vec` like any other (#3071).
+    let declared_fn = |l: LocalId| func.declared_params.iter().any(|d| d.local == l && d.holds_frame_pointer);
     let named = |l: LocalId| func.locals.iter().chain(&func.params).any(|x| x.id == l && x.name.is_some());
     // The variable a local reads or points into, when it has a name.
     let root = |l: LocalId| {
@@ -235,7 +238,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
     let lent_capture = |l: LocalId| func.borrowed_captures.iter().any(|c| c.local == l && !c.carried);
     let limiter = |l: LocalId| match () {
         _ if !lent_param(l) => Limiter::Own,
-        _ if holds_fn(l) => Limiter::LentClosure,
+        _ if holds_fn(l) || declared_fn(l) => Limiter::LentClosure,
         _ => Limiter::Lent,
     };
     // A sequence loop body's capture of the enclosing frame's `mutate`
@@ -270,10 +273,10 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         // lends it points wherever that frame's does, which the body can't
         // see; it is limited to the capture, which lives as long as that
         // frame does (#3057). One carried in is the body's own.
-        if holds_fn(l) {
-            if let Some(r) = root(l).filter(|r| lent_param(*r) || lent_capture(*r)) {
-                s.insert((r, false, None, NONE_READ));
-            }
+        // The parameter itself counts when its declared type can hold one.
+        let declared = |r: LocalId| declared_fn(r) && ty_of(l) == ty_of(r);
+        if let Some(r) = root(l).filter(|r| (holds_fn(l) || declared(*r)) && (lent_param(*r) || lent_capture(*r))) {
+            s.insert((r, false, None, NONE_READ));
         }
         s
     };
@@ -468,13 +471,13 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 {
                     limits.remove(&root(*recv).unwrap_or(*recv));
                 }
-                // `v.push(n)`: the receiver keeps what it was handed.
-                if link.is_none() {
-                    for (to, _, a) in call_stores(callee, args) {
-                        let kept = of(limits, a);
-                        if !kept.is_empty() {
-                            limits.entry(to).or_default().extend(kept);
-                        }
+                // `v.push(n)`: the receiver keeps what it was handed, also
+                // when the call answers a closure too (`m.insert(k, g)`
+                // hands back the one it displaced).
+                for (to, _, a) in call_stores(callee, args) {
+                    let kept = of(limits, a);
+                    if !kept.is_empty() {
+                        limits.entry(to).or_default().extend(kept);
                     }
                 }
             }
