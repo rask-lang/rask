@@ -953,9 +953,10 @@ impl TypeChecker {
                             args: struct_args.iter().cloned().map(|t| GenericArg::Type(Box::new(t))).collect(),
                         }
                     };
-                    // Constrain scrutinee to be this struct type
+                    // Constrain scrutinee to be this struct type. A box is
+                    // what it holds to a pattern (mem.heap/HP5), every layer.
                     self.ctx.add_constraint(TypeConstraint::Equal(
-                        scrutinee_ty.clone(),
+                        self.ctx.apply(scrutinee_ty).peel_heap().clone(),
                         struct_ty,
                         span,
                     ));

@@ -567,6 +567,7 @@ impl<'a> MirContext<'a> {
             catch_block_errors: &typed.catch_block_errors,
             arm_widenings: &typed.arm_widenings,
             c_fn_pointers: &typed.c_fn_pointers,
+            heap_payload_reads: &typed.heap_payload_reads,
             c_contexts: &typed.c_contexts,
             copied_reads: &typed.copied_reads,
             c_macro_calls: &typed.c_macro_calls,
@@ -876,6 +877,8 @@ pub struct MirContext<'a> {
     pub arm_widenings: &'a HashMap<NodeId, rask_types::Type>,
     /// CB1/CB2: function values passed where C wants a function pointer.
     pub c_fn_pointers: &'a std::collections::HashSet<NodeId>,
+    /// See `TypedProgram::heap_payload_reads`.
+    pub heap_payload_reads: &'a std::collections::HashSet<NodeId>,
     /// CB3: externs whose callback takes a closure through its context.
     pub c_contexts: &'a HashMap<String, rask_check::CContext>,
     /// Field reads standing in for a `.clone()` that is a byte copy.
@@ -1435,6 +1438,7 @@ impl<'a> MirContext<'a> {
             catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &EMPTY_ESCAPING,
+            heap_payload_reads: &EMPTY_ESCAPING,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
             copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
@@ -4308,26 +4312,10 @@ impl<'a> MirLowerer<'a> {
         dst_ty: &MirType,
         lends: bool,
     ) -> (MirOperand, MirType) {
-        let (op, src_ty) = self.peel_heap_into(op, src_ty, dst_ty);
         let wraps = Self::wrapper_layers(dst_ty).0.len() > Self::wrapper_layers(&src_ty).0.len();
         let site = rask_ast::coercion::CoercionSite::Argument;
         let op = self.wrap_into(site, op, &src_ty, dst_ty, lends);
         (op, if wraps { dst_ty.clone() } else { src_ty })
-    }
-
-    /// HP5: a `Heap<T>` handed to a slot that holds a `T` (or a `T?`) is its
-    /// payload. The checker lets it through by unifying `Heap<T>` with `T`;
-    /// lowering has to read the value out of the block, or `plus_one(p)` on a
-    /// `Heap<i64>` passed the block's address as the number (#3088). An
-    /// aggregate payload is the block itself, so for one this costs nothing.
-    fn peel_heap_into(&mut self, val: MirOperand, src_ty: MirType, dst_ty: &MirType) -> (MirOperand, MirType) {
-        let core = Self::wrapper_layers(dst_ty).1;
-        if !matches!(src_ty, MirType::Heap(_))
-            || matches!(core, MirType::Heap(_) | MirType::Ptr | MirType::InterfaceObject { .. })
-        {
-            return (val, src_ty);
-        }
-        self.peel_heap_value(val, src_ty)
     }
 
     /// Wrap `val` into the layers `dst_ty` has and `src_ty` doesn't.
@@ -4373,8 +4361,6 @@ impl<'a> MirLowerer<'a> {
         // the side by type.
         let err_branch_by_type = site == rask_ast::coercion::CoercionSite::CatchArm;
 
-        let (val, peeled) = self.peel_heap_into(val, src_ty.clone(), dst_ty);
-        let src_ty = &peeled;
         let (dst_layers, _) = Self::wrapper_layers(dst_ty);
         let (src_layers, _) = Self::wrapper_layers(src_ty);
         // An `i32?` going where an `i64?` belongs widens first (CV1a), so the
@@ -9346,6 +9332,7 @@ mod tests {
             catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
+            heap_payload_reads: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
             copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
@@ -9463,6 +9450,7 @@ mod tests {
             catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
+            heap_payload_reads: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
             copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
@@ -9587,6 +9575,7 @@ mod tests {
             catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
+            heap_payload_reads: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
             copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,

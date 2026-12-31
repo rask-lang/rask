@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An operand is not a place a box is read as its payload: `1 + h` used to add
+// the block's address. Write `1 + *h`.
+import memory.Heap
+
+func main() {
+    let h = Heap(5)
+    ensure drop(h)
+    // ERROR: a box is not a number [E0382]
+    let a = 1 + h
+    println("{a}")
+}

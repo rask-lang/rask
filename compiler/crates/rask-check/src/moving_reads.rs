@@ -269,6 +269,10 @@ impl Found<'_> {
             return false;
         }
         let Some(ty) = self.typed.node_types.get(&e.id) else { return false };
+        // A box read as its payload (mem.heap/HP5) hands on the payload, not
+        // the box: `x = h` on a `Heap<i64>` copies the number and `h` keeps
+        // its block.
+        let ty = if self.typed.heap_payload_reads.contains(&e.id) { ty.peel_heap() } else { ty };
         let is_param = |n: &str| self.params.iter().any(|p| p == n);
         let copy_param = |n: &str| self.copy_params.iter().any(|p| p == n);
         self.typed.types.copy_verdict_with(ty, &is_param, &copy_param) != CopyVerdict::Copy

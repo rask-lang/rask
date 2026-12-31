@@ -2126,6 +2126,13 @@ impl<'a> MirLowerer<'a> {
                 self.builder.set_local_type(*id, ty.clone());
             }
         }
+        // HP5: a `Heap<T>` the checker saw go where a `T` goes is its
+        // payload, read here at the value so every position is covered.
+        let (op, ty) = if self.ctx.heap_payload_reads.contains(&expr.id) {
+            self.peel_heap_value(op, ty)
+        } else {
+            (op, ty)
+        };
         // OPT6: an `if`/`match` arm that's a bare `T` where another arm is a
         // `T?` gains the layer here, at the arm's own value, so every way an
         // arm is lowered gets it (#1692).
@@ -7987,6 +7994,13 @@ impl<'a> MirLowerer<'a> {
         obj_ty: MirType,
         wb_mark: usize,
     ) -> Result<TypedOperand, LoweringError> {
+        // The checker resolved the call on the box's payload, as `{h}` is
+        // (mem.heap/HP5): the method gets the payload, not the block.
+        let on_payload = matches!(obj_ty, MirType::Heap(_))
+            && self.ctx.call_targets.get(&expr.id).is_some_and(|c| {
+                matches!(&*c, rask_check::Callee::Method { recv, .. } if recv.heap_payload().is_none())
+            });
+        let (obj_op, obj_ty) = if on_payload { self.peel_heap_value(obj_op, obj_ty) } else { (obj_op, obj_ty) };
         if let Some(r) = self.try_lower_raw_ptr_method(object, method, args, &obj_op, &obj_ty)? {
             return Ok(r);
         }
@@ -14184,9 +14198,14 @@ impl<'a> MirLowerer<'a> {
                 };
                 return self.try_lower_interface_object(expr, &render.to_string(), &[], obj_op, obj_ty);
             }
+            // The receiver's checked type, less the box when the receiver
+            // came out of one (`{h}` on a `Heap<string>`).
+            let checked = self.ctx.lookup_raw_type(object.id).map(|t| {
+                if matches!(obj_ty, MirType::Heap(_)) { t.into_owned() } else { t.peel_heap().clone() }
+            });
             // Check if the type checker knows this is a type with its own to_string
-            let has_own_to_string = self.ctx.lookup_raw_type(object.id)
-                .and_then(|ty| super::MirContext::type_prefix(&ty, self.ctx.type_names))
+            let has_own_to_string = checked.as_ref()
+                .and_then(|ty| super::MirContext::type_prefix(ty, self.ctx.type_names))
                 .map(|prefix| {
                     let qualified = format!("{}_to_string", prefix);
                     rask_stdlib::mir_metadata::lookup(&qualified).is_some()
@@ -14200,7 +14219,7 @@ impl<'a> MirLowerer<'a> {
             // receiver's address as a decimal number (#471).
             let is_user_aggregate = self.mir_aggregate_prefix(obj_ty).is_some();
 
-            if self.ctx.node_is_text(object.id) {
+            if checked.as_ref().is_some_and(|t| self.ctx.is_text(t)) {
                 return Ok(Some((obj_op.clone(), MirType::Buffer)));
             }
             if !has_own_to_string && !is_user_aggregate {

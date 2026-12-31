@@ -1328,6 +1328,13 @@ impl TypeChecker {
         let renders_here = (method == "to_string" && args.is_empty())
             || (method == "__fmt" && args.len() == 5);
         if renders_here {
+            // A box renders as what it holds (mem.heap/HP5). The call is
+            // recorded on the payload type, which tells lowering to read the
+            // payload out: recorded on the box, `{h}` handed the block's
+            // address to `i64`'s formatter and printed it (#3088).
+            if let Type::Heap(inner) = &ty {
+                return self.resolve_method((**inner).clone(), method, args, ret, span, call_node);
+            }
             // The answer is a string either way, so pin that now — deferring it
             // as well would leave the interpolation's own type open and produce
             // a second, unrelated error about it.
@@ -3922,6 +3929,8 @@ impl TypeChecker {
         // the body knows nothing about, so it never turns into a number.
         // `z - s` with `z: i64` and `s: T` went through, and so did `z == s`
         // (#2681).
+        // A box is no number either: an operand is not a place a `Heap<T>` is
+        // read as its `T`, and `1 + h` added the block's address (#3088).
         let param = matches!(&arg, Type::UnresolvedNamed(n) if self.types.is_type_param_in_scope(n));
         let arg_is_resolved = param || matches!(
             arg,
@@ -3932,6 +3941,7 @@ impl TypeChecker {
             | Type::SimdVector { .. }
             | Type::Array { .. } | Type::Fn { .. } | Type::Unit
             | Type::RawPtr(_) | Type::InterfaceObject { .. }
+            | Type::Heap(_)
         ) || Self::integer_is_signed(&arg).is_some();
         if !arg_is_resolved {
             return Ok(());

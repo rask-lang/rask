@@ -40,3 +40,33 @@ test "a boxed struct passed as the struct" {
     ensure drop(q)
     assert sum(q) == 7
 }
+
+struct Pt {
+    x: i64
+}
+
+extend Pt {
+    public func to_string(self) -> string {
+        return "Pt({self.x})"
+    }
+}
+
+test "a box assigned to a number variable stores the number" {
+    let p = Heap(5)
+    ensure drop(p)
+    mut x = 0
+    x = p
+    assert x == 5
+    assert *p == 5
+}
+
+test "a box renders as what it holds" {
+    let n = Heap(1)
+    ensure drop(n)
+    let s = Heap("str")
+    ensure drop(s)
+    let q = Heap(Pt(x: 7))
+    ensure drop(q)
+    assert "{n} {n:x} {s} {q}" == "1 1 str Pt(7)"
+    assert n.to_string() == "1"
+}

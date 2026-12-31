@@ -29,7 +29,6 @@ fn literal_fits(kind: super::inference::LiteralKind, ty: &Type) -> bool {
             kind == LiteralKind::Integer
         }
         Type::F32 | Type::F64 => true,
-        Type::Heap(inner) => literal_fits(kind, inner),
         Type::Var(_)
         | Type::UnresolvedNamed(_)
         | Type::UnresolvedGeneric { .. }
@@ -1870,6 +1869,72 @@ impl TypeChecker {
         self.method_call_args.get(&call)?.get(written).copied()
     }
 
+    /// mem.heap/HP5: a `Heap<T>` going where a `T` goes is read as its
+    /// payload, and a `T` going where a `Heap<T>` goes is boxed by the slot.
+    /// Only a whole value meets a box this way, at a position with a
+    /// direction. Inside a type nothing converts: a `Vec<Heap<i64>>` holds
+    /// pointers, and read as a `Vec<i64>` it handed out addresses and freed
+    /// them twice (#3088).
+    ///
+    /// The payload read is recorded on the value's node, and MIR reads the
+    /// payload out exactly there. Lowering used to guess from the types at
+    /// the few places it looked, and every place it didn't look (an
+    /// assignment, an array element) used the box's address as the value.
+    fn heap_payload_coercion(
+        &mut self,
+        value: &Type,
+        expected: &Type,
+        site: CoercionSite,
+        value_node: Option<rask_ast::NodeId>,
+        span: Span,
+    ) -> Result<Option<bool>, TypeError> {
+        let value_now = self.ctx.apply(value);
+        let expected_core = self.wrapper_core(expected);
+        // What has no `T` to compare with keeps the box: an open variable, an
+        // interface object (the box is boxed as itself), a raw pointer.
+        let concrete = |t: &Type| {
+            !matches!(
+                t,
+                Type::Heap(_) | Type::Var(_) | Type::Error | Type::InterfaceObject { .. } | Type::RawPtr(_) | Type::UnresolvedGeneric { .. }
+            )
+        };
+        // A literal's variable is a number still to be sized, never a box:
+        // `mut x = 0` then `x = h` reads the payload into `x`.
+        let literal = |t: &Type| matches!(t, Type::Var(id) if self.ctx.literal_vars.contains_key(id));
+        if let Type::Heap(inner) = &value_now {
+            let core = self.resolve_named(&expected_core);
+            // Lowering reads the payload only where the read is recorded, so a
+            // site that can't name its value keeps the box and the mismatch
+            // stands: `1 + h` passed the block's address to the addition.
+            let Some(node) = value_node else { return Ok(None) };
+            if concrete(&core) || literal(&core) {
+                self.heap_payload_reads.insert(node);
+                return self.resolve_coercion((**inner).clone(), expected.clone(), site, value_node, span).map(Some);
+            }
+            return Ok(None);
+        }
+        // A literal is boxed by the slot like any other value, so a literal
+        // never has a box type of its own: `1 + h` is not box plus box.
+        if let Type::Heap(inner) = self.ctx.apply(expected) {
+            if concrete(&value_now) || literal(&value_now) {
+                return self.resolve_coercion(value_now, *inner, site, value_node, span).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    /// `t` with its optional and result layers off: the slot a value lands
+    /// in once every layer that wraps it is built.
+    fn wrapper_core(&self, t: &Type) -> Type {
+        let mut cur = self.ctx.apply(t);
+        loop {
+            match cur {
+                Type::Result { ok, .. } => cur = self.ctx.apply(&ok),
+                other => return other,
+            }
+        }
+    }
+
     /// A collection filling a `Sequence<E>` slot stands for its own chain head
     /// (type.sequence/SEQ48): `total(v)` with `total(items: Sequence<i64>)`
     /// is `total(v.as_sequence())`.
@@ -2025,6 +2090,10 @@ impl TypeChecker {
                     }
                 }
             }
+        }
+
+        if let Some(progress) = self.heap_payload_coercion(&ret_ty, &resolved_expected, site, value_node, span)? {
+            return Ok(progress);
         }
 
         if let Some(node) = value_node {
@@ -2468,32 +2537,11 @@ impl TypeChecker {
             return Ok(progress);
         }
 
-        // mem.heap/HP5: `Heap<T>` behaves as `T` wherever one is expected. This
-        // is where that rule lives. It used to be implemented by throwing the
-        // wrapper away at parse, which is transparency and erasure at once —
-        // and erasure is what left `func() -> Heap<i64>` checked as
-        // `func() -> i64`, with nothing downstream able to tell a block from
-        // the value in it (#1256).
-        //
-        // Two `Heap`s unify their payloads, so only the mixed pair peels —
-        // and not against an open variable. A variable
-        // has no `T` to accept a `Heap<T>` *as*; peeling there makes inference
-        // pick the payload, so `let f = || { return b }` came out returning the
-        // number rather than the block.
+        // Two `Heap`s unify their payloads. A `Heap<T>` meets a `T` only at a
+        // value position, in `heap_payload_coercion`: inside a type it is a
+        // different layout, so `Vec<Heap<i64>>` is not a `Vec<i64>`.
         if let (Type::Heap(a), Type::Heap(b)) = (&t1, &t2) {
             return self.unify(a, b, span);
-        }
-        let peel_against = |a: &Type, b: &Type| -> Option<Type> {
-            if b.heap_payload().is_some() || matches!(b, Type::Var(_)) {
-                return None;
-            }
-            a.heap_payload().cloned()
-        };
-        if let Some(inner) = peel_against(&t1, &t2) {
-            return self.unify(&inner, &t2, span);
-        }
-        if let Some(inner) = peel_against(&t2, &t1) {
-            return self.unify(&t1, &inner, span);
         }
 
         // AT6: a projection is whatever its base's conformance says. Read it as
