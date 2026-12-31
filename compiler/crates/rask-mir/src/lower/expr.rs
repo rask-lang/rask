@@ -4864,6 +4864,13 @@ impl<'a> MirLowerer<'a> {
                 let (root, text) = self.held_place_text(object)?;
                 Some((root, format!("{text}{}", index_text(place))))
             }
+            // What a box holds is its holder's, and `hb[0]` reaches it
+            // through `*hb`: the element is `hb`'s (#3143).
+            ExprKind::Unary { op: UnaryOp::Deref, operand }
+                if self.ctx.lookup_raw_type(operand.id).is_some_and(|t| t.heap_payload().is_some()) =>
+            {
+                self.held_place_text(operand)
+            }
             _ => None,
         }
     }

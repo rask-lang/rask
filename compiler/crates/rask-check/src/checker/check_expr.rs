@@ -1705,6 +1705,7 @@ impl TypeChecker {
     #[inline(never)]
     fn infer_index_expr(&mut self, expr: &Expr) -> Type {
         let ExprKind::Index { object, index } = &expr.kind else { unreachable!("dispatched on this variant") };
+        self.index_objects.push((expr.id, object.id));
         let ty = {
             let raw_obj_ty = self.infer_expr(object);
             let idx_ty = self.infer_expr(index);
@@ -3983,7 +3984,32 @@ impl TypeChecker {
         })
     }
 
+    /// The index expressions whose container sits in a box, with the
+    /// derefs each object gets, innermost first (`TypedProgram::
+    /// heap_index_derefs`). Each deref's type, the box's payload, goes
+    /// into `node_types`.
+    pub(super) fn heap_index_derefs(&mut self, node_types: &mut std::collections::HashMap<NodeId, Type>) -> std::collections::HashMap<NodeId, Vec<NodeId>> {
+        let mut out = std::collections::HashMap::new();
+        for (index, object) in std::mem::take(&mut self.index_objects) {
+            let Some(mut ty) = node_types.get(&object).cloned() else { continue };
+            let mut derefs = Vec::new();
+            while let Some(payload) = ty.heap_payload().cloned() {
+                let id = self.derived_id();
+                node_types.insert(id, payload.clone());
+                derefs.push(id);
+                ty = payload;
+            }
+            if !derefs.is_empty() {
+                out.insert(index, derefs);
+            }
+        }
+        out
+    }
+
     pub(super) fn index_result_type(&self, obj_ty: &Type) -> Option<Type> {
+        // `hb[i]` on a `Heap<[T; N]>` indexes the array in the block (HP5),
+        // not the box's own type argument.
+        let obj_ty = obj_ty.peel_heap();
         match obj_ty {
             Type::Array { elem, .. }
             | Type::SimdVector { elem, .. }
@@ -9647,6 +9673,7 @@ impl TypeChecker {
     /// Recognize the indexable stdlib containers. Returns `None` for anything
     /// whose index type we don't police (user generics, type vars, `Handle`).
     fn classify_index_container(&self, ty: &Type) -> Option<IndexContainer> {
+        let ty = ty.peel_heap();
         match ty {
             Type::Array { .. }
             | Type::ArrayView(_)
@@ -10030,7 +10057,8 @@ impl TypeChecker {
             if !seen.insert(span) {
                 continue;
             }
-            match self.ctx.apply(&container) {
+            // `hv[7]` on a `Heap<f32x4>` indexes the vector in the block.
+            match self.ctx.apply(&container).peel_heap().clone() {
                 ty @ Type::SimdVector { lanes: ArrayLen::Known(lanes), .. } => {
                     if usize::try_from(index).map_or(true, |i| i >= lanes) {
                         self.errors.push(TypeError::LaneIndexOutOfRange { ty, index, lanes, span });

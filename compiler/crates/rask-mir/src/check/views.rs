@@ -886,6 +886,15 @@ impl<'a> Frame<'a> {
                                     frame.places.insert(*dst, Place { len: 8, loaded: true, ..p });
                                 }
                             }
+                            // `_v = *hv` of a `Heap<Vec<T>>` is the box's
+                            // payload, read once per use: `hv[0]` and
+                            // `(*hv).clear()` each load their own copy. Both
+                            // are the same bytes of the block, so the clear
+                            // reaches the view the first one gave.
+                            else if matches!(frame.ty_of(*s), Some(MirType::Heap(_))) && !frame.places.contains_key(dst) {
+                                let p = frame.past(*s, frame.place(*s));
+                                frame.places.insert(*dst, Place { loaded: true, ..p });
+                            }
                         }
                         if matches!(rvalue, MirRValue::Field { .. }) {
                             field_reads.insert(*dst);
@@ -1695,9 +1704,11 @@ impl<'a> Frame<'a> {
                     MirOperand::Constant(MirConst::Int(i)) => u32::try_from(*i).ok().and_then(|i| i.checked_mul(*elem_size)),
                     _ => None,
                 };
+                // Through a `Heap` the elements are in its block, where a
+                // read of `hb[i]` placed them (#3143).
                 out.push(match at {
-                    Some(at) => self.written(*base, at, *elem_size),
-                    None => self.written(*base, 0, u32::MAX),
+                    Some(at) => self.pointee(*base, at, *elem_size),
+                    None => self.pointee(*base, 0, u32::MAX),
                 });
             }
             _ => {}

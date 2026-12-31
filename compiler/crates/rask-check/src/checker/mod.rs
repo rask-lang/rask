@@ -400,6 +400,8 @@ pub struct TypeChecker {
     /// A collection filling a `Sequence<E>` slot (SEQ48): value node → the
     /// node of the `as_sequence()` call that wraps it.
     pub(super) sequence_coercions: HashMap<NodeId, NodeId>,
+    /// Every index expression and its object, for `heap_index_derefs`.
+    pub(super) index_objects: Vec<(NodeId, NodeId)>,
     /// String slices as values (`slices.rs`).
     pub(super) reads_as: ReadsAs,
     pub(super) filed_methods: type_defs::FiledMethods,
@@ -1013,6 +1015,7 @@ impl TypeChecker {
             wrapper_calls: HashMap::new(),
             method_call_args: HashMap::new(),
             sequence_coercions: HashMap::new(),
+            index_objects: Vec::new(),
             reads_as: ReadsAs::default(),
             filed_methods: Default::default(),
             operators_left_to_inherent: Vec::new(),
@@ -1514,7 +1517,7 @@ impl TypeChecker {
         // checker. Unification leaves its own type open (`!` fits any slot),
         // so `if c { 1 } else { std.exit(2) }` typed the exit call `i64`, and
         // MIR read on past it into the arm's value.
-        let node_types: HashMap<_, _> = self
+        let mut node_types: HashMap<_, _> = self
             .node_types
             .iter()
             .map(|(id, ty)| {
@@ -1526,6 +1529,7 @@ impl TypeChecker {
                 (*id, ty)
             })
             .collect();
+        let heap_index_derefs = self.heap_index_derefs(&mut node_types);
 
         if resolved_types::tracing_open_nodes() {
             // Split by origin. A stub's type parameter is abstract-but-known
@@ -1877,6 +1881,7 @@ impl TypeChecker {
             copied_clones: self.copied_clones,
             copied_reads: self.copied_reads,
             sequence_coercions: self.sequence_coercions,
+            heap_index_derefs,
             reads_as: self.reads_as,
             filed_methods: self.filed_methods,
             wrapper_fns: self.wrapper_fns,
