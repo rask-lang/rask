@@ -246,6 +246,9 @@ pub(super) fn unpaid(
         }
     }
 
+    // An unnamed temp nothing is ever taken out of is reported whole by the
+    // move check (`held`): dropped, or left half-built by an early exit.
+    let whole: Vec<bool> = debts.iter().map(|d| reported_whole(frame, d.owner)).collect();
     let mut found = Vec::new();
     for (bi, block) in func.blocks.iter().enumerate() {
         let Some(mut owed) = entry[bi].clone() else { continue };
@@ -254,15 +257,9 @@ pub(super) fn unpaid(
             continue;
         }
         let at: Span = block.terminator.span;
-        // An unnamed temp nothing was taken from is reported whole, as
-        // dropped, by the move check (`held`), not part by part here.
-        let untouched = |owner: LocalId| {
-            func.linear_locals.get(&owner).is_some_and(|o| o.discarded.is_some())
-                && (0..debts.len()).filter(|&d| debts[d].owner == owner).all(|d| owed.all.contains(&d))
-        };
         // One report per part, owed for sure if any of its payloads is.
         let mut parts: BTreeMap<&str, bool> = BTreeMap::new();
-        for &d in owed.some.iter().filter(|&&d| !untouched(debts[d].owner)) {
+        for &d in owed.some.iter().filter(|&&d| !whole[d]) {
             *parts.entry(&debts[d].shown).or_default() |= owed.all.contains(&d);
         }
         for (name, every) in parts {
@@ -279,6 +276,29 @@ pub(super) fn unpaid(
         }
     }
     found
+}
+
+/// An unnamed temp no part of which is taken anywhere in the function. Its
+/// parts are owed together on every path, so it is owed whole: `held`
+/// reports it, and `unpaid` leaves it alone. Deciding this per exit split
+/// `Holds(c: Conn(id: i), n: if i == 1 { break } else { i })` in a loop:
+/// the break path owed the whole temp, the finished one owed nothing, and
+/// the join read as one part maybe owed rather than an early exit.
+pub(super) fn reported_whole(frame: &Frame, owner: LocalId) -> bool {
+    let func = frame.func;
+    if !func.linear_locals.get(&owner).is_some_and(|o| o.discarded.is_some()) {
+        return false;
+    }
+    let part_of = |(v, path): &Place| *v == owner && !path.is_empty();
+    !func.blocks.iter().any(|block| {
+        block.statements.iter().any(|stmt| paid(frame, stmt).iter().any(part_of))
+            || match &block.terminator.kind {
+                MirTerminatorKind::Return { value } | MirTerminatorKind::CleanupReturn { value, .. } => {
+                    value.as_ref().and_then(|op| place_of(frame, op)).is_some_and(|p| part_of(&p))
+                }
+                _ => false,
+            }
+    })
 }
 
 /// The debts a store writes over. `s.c = Conn(id: 9)` after `s.c` was
