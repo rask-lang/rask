@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Taking a field out of a vector's element (`mut old = ps[0].racks`) takes
+// the racks pushed into it, and `old` dying frees them (#3175). Which
+// element and field a push went into isn't followed, so the rack may be
+// among them. Moving it back into the vector frees nothing.
+import memory.Rack
+
+struct Conn { fd: i64 }
+struct Pool { racks: Vec<Rack<Conn>>, spare: Vec<Rack<Conn>> }
+
+func tru() -> bool { return true }
+
+func dies_in_branch() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut ps: Vec<Pool> = Vec.new()
+    ps.push(Pool(racks: Vec.new(), spare: Vec.new()))
+    ps[0].racks.push(r)
+    if tru() {
+        mut old = ps[0].racks
+        ps[0].racks = Vec.new()
+        old.push(Rack.new())
+    }
+    println("{a.fd} {ps.len()}")    // ERROR: E0328 — `old` may have freed `a`'s rack
+}
+
+func moved_back() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut ps: Vec<Pool> = Vec.new()
+    ps.push(Pool(racks: Vec.new(), spare: Vec.new()))
+    ps[0].racks.push(r)
+    mut old = ps[0].racks
+    ps[0].racks = Vec.new()
+    ps.push(Pool(racks: old, spare: Vec.new()))
+    println("{a.fd} {ps.len()}")
+}
+
+func main() {
+    dies_in_branch()
+    moved_back()
+}

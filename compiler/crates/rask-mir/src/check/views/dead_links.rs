@@ -1839,16 +1839,23 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     };
 
     // The bytes a `rask_field_take` answering `u` emptied: `p.racks =
-    // p.spare` moves out what was stored at `p.spare`.
-    let field_taken = |u: LocalId| -> Option<(Region, (usize, usize))> {
+    // p.spare` moves out what was stored at `p.spare`. With how surely what
+    // was moved there is what the take got: a field of a container's
+    // element (`ps[0].racks`) is placed only at the container, where any of
+    // its elements' fields sit (#3175).
+    let field_taken = |u: LocalId| -> Option<(Region, (usize, usize), LinkLoss)> {
         let &[(bi, si)] = defs_of.get(&u)?.as_slice() else { return None };
         let MirStmtKind::Call { func: f, args, .. } = &func.blocks[bi].statements[si].kind else { return None };
         let [MirOperand::Local(a), MirOperand::Constant(MirConst::Int(n))] = args.as_slice() else { return None };
         if !f.is_native(crate::runtime_ops::FIELD_TAKE) {
             return None;
         }
+        let c = spot(*a);
+        if c.nested {
+            return Some((c.at, (bi, si), LinkLoss::ElementFreed));
+        }
         let r = super::taken_from(frame, *a, *n);
-        Some((Region { root: known.root(r.root), ..r }, (bi, si)))
+        Some((Region { root: known.root(r.root), ..r }, (bi, si), LinkLoss::RackFreed))
     };
     // The racks the bytes `here` hold through what was moved into the
     // containers there, or stored there, when they are freed or written
@@ -1931,7 +1938,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                         keep(&mut held, r, cap(how));
                     }
                     todo.push((spot(u).at, sure, None));
-                    todo.extend(field_taken(u).map(|(r, t)| (r, sure, Some(t))));
+                    todo.extend(field_taken(u).map(|(r, t, how)| (r, cap(how), Some(t))));
                 }
             }
         }
@@ -1942,7 +1949,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let held_in = |here: Region, put_before: &dyn Fn((usize, usize)) -> bool, may_take: &dyn Fn((usize, usize)) -> bool| {
         let mut seeds = vec![(here, LinkLoss::RackFreed, None)];
         if here.off == 0 && here.len == u32::MAX {
-            seeds.extend(field_taken(here.root).map(|(r, t)| (r, LinkLoss::RackFreed, Some(t))));
+            seeds.extend(field_taken(here.root).map(|(r, t, how)| (r, how, Some(t))));
         }
         held_in_from(seeds, put_before, may_take)
     };
@@ -2098,8 +2105,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 _ => continue,
             };
             for _ in 0..8 {
-                if let Some((r, t)) = field_taken(u) {
-                    freed.extend(held_in_from(vec![(r, LinkLoss::RackFreed, Some(t))], &|_| true, &|_| true));
+                if let Some((r, t, how)) = field_taken(u) {
+                    freed.extend(held_in_from(vec![(r, how, Some(t))], &|_| true, &|_| true));
                     break;
                 }
                 let Some(&[(bj, sj)]) = defs_of.get(&u).map(Vec::as_slice) else { break };
@@ -2243,8 +2250,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // field read (`v = p.racks`) or a field moved out (`let Pool(_, racks,
     // _) = p`, a `rask_field_take`).
     let read_out = |v: LocalId| -> Option<(LocalId, u32, u32, (usize, usize))> {
-        if let Some((r, at)) = field_taken(v) {
-            return (r.block.is_none() && r.len != u32::MAX).then(|| (r.root, r.off, r.off.saturating_add(r.len), at));
+        if let Some((r, at, how)) = field_taken(v) {
+            return (how == LinkLoss::RackFreed && r.block.is_none() && r.len != u32::MAX).then(|| (r.root, r.off, r.off.saturating_add(r.len), at));
         }
         let &[at] = defs_of.get(&v)?.as_slice() else { return None };
         if !matches!(&func.blocks[at.0].statements[at.1].kind, MirStmtKind::Assign { rvalue: MirRValue::Field { .. }, .. }) {
