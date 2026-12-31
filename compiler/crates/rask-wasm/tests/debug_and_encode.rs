@@ -17,6 +17,7 @@ const FILES: &[&str] = &[
     "t_json_generic_newtype",
     "t_newtype_holds_itself_clone",
     "t_map_newtype_key",
+    "t_newtype_own_compare",
 ];
 
 #[test]

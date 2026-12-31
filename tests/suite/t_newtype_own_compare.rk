@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A newtype over a string or a number compares with its own `eq` and
+// `compare`, not as the value it wraps (#3194).
+
+type Name = string implements Hashable
+
+Name implements Equal {
+    func eq(self, other: Name) -> bool {
+        return self.value.to_lowercase() == other.value.to_lowercase()
+    }
+}
+
+extend Name {
+    func hash(self) -> u64 {
+        return self.value.to_lowercase().hash()
+    }
+}
+
+type Rev = string
+
+Rev implements Comparable {
+    func eq(self, other: Rev) -> bool {
+        return self.value == other.value
+    }
+    func compare(self, other: Rev) -> Ordering {
+        return other.value.compare(self.value)
+    }
+}
+
+type RevF = f64
+
+RevF implements Comparable {
+    func eq(self, other: RevF) -> bool {
+        return self.value == other.value
+    }
+    func compare(self, other: RevF) -> Ordering {
+        return other.value.compare(self.value)
+    }
+}
+
+type Mod3 = i64
+
+Mod3 implements Equal {
+    func eq(self, other: Mod3) -> bool {
+        return self.value % 3 == other.value % 3
+    }
+}
+
+test "a string newtype's own eq answers == and .eq()" {
+    let a = Name("Ada")
+    let b = Name("ADA")
+    assert a == b
+    assert a.eq(b)
+    assert !(a != b)
+    assert a != Name("Bob")
+}
+
+test "== and a map agree on a string newtype" {
+    mut m: Map<Name, i64> = Map.new()
+    m.insert(Name("Ada"), 1)
+    assert m.contains(Name("ADA"))
+    assert Name("Ada") == Name("ADA")
+}
+
+test "a string newtype's own compare answers < and .compare()" {
+    let a = Rev("a")
+    let b = Rev("b")
+    assert !(a < b)
+    assert b < a
+    assert a.compare(b) == Ordering.Greater
+    assert !a.lt(b)
+}
+
+test "a float newtype's own compare answers < and .compare()" {
+    assert !(RevF(1.0) < RevF(2.0))
+    assert RevF(1.0).compare(RevF(2.0)) == Ordering.Greater
+}
+
+test "an integer newtype's own eq answers ==" {
+    assert Mod3(1) == Mod3(4)
+    assert Mod3(1).eq(Mod3(4))
+    assert !(Mod3(1) != Mod3(4))
+}

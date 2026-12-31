@@ -7989,12 +7989,18 @@ impl<'a> MirLowerer<'a> {
             return Ok(r);
         }
 
-        if let Some(r) = self.try_lower_primitive_compare(method, args, &obj_op, &obj_ty)? {
-            return Ok(r);
-        }
+        // A newtype over a number or a string that writes its own `eq` or
+        // `compare` is compared by that method, not by the bytes it wraps:
+        // `Rev("a") < Rev("b")` with a reversed `compare` answered as the
+        // strings do (#3194).
+        if !self.receiver_declares_method(expr.id, method) {
+            if let Some(r) = self.try_lower_primitive_compare(method, args, &obj_op, &obj_ty)? {
+                return Ok(r);
+            }
 
-        if let Some(r) = self.try_lower_string_compare(object, method, args, &obj_op, &obj_ty)? {
-            return Ok(r);
+            if let Some(r) = self.try_lower_string_compare(object, method, args, &obj_op, &obj_ty)? {
+                return Ok(r);
+            }
         }
 
         if let Some(r) = self.try_lower_string_concat(method, args, &obj_op, &obj_ty)? {
