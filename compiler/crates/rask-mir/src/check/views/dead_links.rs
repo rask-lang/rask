@@ -3414,8 +3414,13 @@ pub(super) fn closure_kills(
         // can't name, and didn't capture, may delete anything. One this
         // closure captured is counted where this one runs, as a closure that
         // may run with it (`spawn { plain() }`).
+        let is_closure = |l: &LocalId| frame.closure_fn.contains_key(l) || frame.fn_choices.contains_key(l);
         let handed: Vec<LocalId> = match &stmt.kind {
-            MirStmtKind::ClosureCall { closure, .. } => vec![*closure],
+            // The closure called, known or not, and any closure handed to it
+            // (`ap(inner)`).
+            MirStmtKind::ClosureCall { closure, args, .. } => std::iter::once(*closure)
+                .chain(args.iter().filter_map(uses::operand_local).filter(is_closure))
+                .collect(),
             // Copying, building or releasing one runs nothing.
             MirStmtKind::Assign { rvalue: MirRValue::Use(_), .. }
             | MirStmtKind::ClosureCreate { .. }
@@ -3424,10 +3429,7 @@ pub(super) fn closure_kills(
             | MirStmtKind::ScopeEnd { .. }
             | MirStmtKind::RcInc { .. }
             | MirStmtKind::RcDec { .. } => Vec::new(),
-            _ => uses::stmt_uses(stmt)
-                .into_iter()
-                .filter(|l| frame.closure_fn.contains_key(l) || frame.fn_choices.contains_key(l))
-                .collect(),
+            _ => uses::stmt_uses(stmt).into_iter().filter(is_closure).collect(),
         };
         if !handed.is_empty() {
             let mut seen = HashSet::new();
