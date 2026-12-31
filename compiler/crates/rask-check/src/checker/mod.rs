@@ -2271,6 +2271,7 @@ pub fn typecheck(
     errors.extend(crate::lent_items::check(decls, &typed));
     errors.extend(crate::repeat_copy::check(decls, &typed));
     errors.extend(crate::pointer_stores::check(decls, &typed));
+    errors.extend(crate::opaque_values::check(decls, &typed));
     errors.extend(crate::c_callbacks::check(decls, &typed));
     typed.attach_derived(decls);
     pattern_modules.strip(decls);

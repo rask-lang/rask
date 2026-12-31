@@ -323,7 +323,7 @@ ERROR [struct.c-interop/CI3]: C call requires unsafe context
 | C++ header | CI1 | Error: "C++ not supported; use explicit bindings" |
 | Variadic C function | VA1–VA3 | Callable from unsafe; Rask cannot define one |
 | Header function the program never calls | CI1 | Not declared to the linker, so a header can describe more than the linked library has |
-| Opaque struct | CI2 | Only pointer operations allowed |
+| Opaque struct | CI2 | Only behind a pointer: by value (a field, parameter, result, local, element or `read()`) is E1041, since Rask knows no size for it |
 | Inline function in header | IN1 | Imported; the compiler builds a wrapper to link against |
 | Static (not inline) function in header | CI1 | Not imported (internal linkage) |
 | Macro with token pasting | PP2 | Skipped, written as a comment |

@@ -1608,6 +1608,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("a rack exists so its nodes can point at each other and `delete` can null the edges into one; a node with no fields has nothing to point with, so it would be a slower `Vec` [mem.racks/RK14]")
             }
 
+            OpaqueByValue { name, span } => {
+                Diagnostic::error(format!("`{name}` is an opaque C type, so it can only be used behind a pointer"))
+                    .with_code("E1041")
+                    .with_primary(*span, format!("holds a `{name}` by value"))
+                    .with_fix(format!("use a pointer, `*{name}`, the way C code passes it around"))
+                    .with_why("`extern \"C\" struct` declares a type by name only: Rask knows neither its size nor its fields, so it can't make room for one. C hands such a type out as a pointer [struct.c-interop/CI2]")
+            }
+
             NonOptionalLink { span } => {
                 Diagnostic::error("a required `Link<T>` edge is not supported yet")
                     .with_code("E0327")

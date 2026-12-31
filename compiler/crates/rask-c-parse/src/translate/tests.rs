@@ -335,3 +335,66 @@ fn a_packed_enum_is_the_smallest_integer_that_holds_it() {
     has(&out, "public type alias Neg = i16");
     has(&out, "public type alias Plain = c_uint");
 }
+
+/// GCC and Clang's 128-bit integers are Rask's `i128` and `u128`, so a
+/// struct holding one is a real struct, not one around an opaque type
+/// (#3086). A macro doing arithmetic on one is left out: bindc's constant
+/// evaluator holds values in an `i128`, too narrow for `unsigned __int128`.
+#[test]
+fn a_128_bit_integer_is_i128_or_u128() {
+    let out = bind(
+        "struct wide { __int128 a; long b; };\n\
+         __int128 dbl(__int128 x);\n\
+         unsigned __int128 udbl(unsigned __int128 x);\n\
+         __uint128_t ut(__int128_t x, signed __int128 y);\n\
+         #define BIG ((__int128)1 << 100)",
+    );
+    has(&out, "public struct Wide {\n    public a: i128\n    public b: c_long\n}");
+    has(&out, "func dbl(x: i128) -> i128");
+    has(&out, "func udbl(x: u128) -> u128");
+    has(&out, "func ut(x: i128, y: i128) -> u128");
+    assert!(!out.contains("Int128"), "{out}");
+    assert!(!out.contains("const BIG"), "{out}");
+}
+
+/// C takes a type's keywords in any order, `__int128` included.
+#[test]
+fn type_keywords_come_in_any_order() {
+    let out = bind(
+        "struct a { __int128 unsigned u; int unsigned i; long int unsigned l; };\n\
+         typedef __int128 signed S;\n\
+         __int128 unsigned f(void);",
+    );
+    has(&out, "public struct A {\n    public u: u128\n    public i: c_uint\n    public l: c_ulong\n}");
+    has(&out, "public type alias S = i128");
+    has(&out, "func f() -> u128");
+}
+
+/// `@bits` packs at most 64 bits, so a record with a bitfield of
+/// `__int128` is opaque, and a function passing it by value is skipped.
+#[test]
+fn a_128_bit_bitfield_leaves_its_record_opaque() {
+    let out = bind("struct f { unsigned __int128 lo : 64; unsigned __int128 hi : 64; };\nlong sum(struct f x);");
+    has(&out, "extern \"C\" struct F\n");
+    has(&out, "// skipped `sum`: it passes `F` by value");
+    assert!(!out.contains("@bits("), "{out}");
+}
+
+/// A record the header declares and never defines has no layout: a
+/// function passing one by value is skipped, not bound to an opaque type
+/// Rask would then refuse.
+#[test]
+fn a_function_passing_an_undefined_record_is_skipped() {
+    let out = bind("struct later;\nstruct later make_later(void);\nvoid use_later(struct later *p);");
+    has(&out, "// skipped `make_later`: it passes `Later` by value");
+    has(&out, "func use_later(p: *Later?)");
+}
+
+// `__builtin_va_list` is never declared: stdio.h's `vprintf` takes it by
+// value, and an opaque type can't cross by value (E1041).
+#[test]
+fn a_function_passing_an_undeclared_type_is_skipped() {
+    let out = bind("typedef __builtin_va_list va_list;\nint vprintf(const char *f, va_list ap);\nint puts(const char *s);");
+    has(&out, "// skipped `vprintf`: it passes `Builtin_va_list` by value");
+    has(&out, "func puts(s: *u8?) -> c_int");
+}

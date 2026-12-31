@@ -393,6 +393,10 @@ pub fn builtin_typedef(name: &str) -> Option<CType> {
         "uint16_t" | "__uint16_t" => CType::FixedInt { bits: 16, signed: false },
         "uint32_t" | "__uint32_t" => CType::FixedInt { bits: 32, signed: false },
         "uint64_t" | "__uint64_t" => CType::FixedInt { bits: 64, signed: false },
+        // GCC and Clang's 128-bit integers, 16 bytes and 16-aligned on
+        // every target Rask builds for: Rask's `i128` and `u128`.
+        "__int128" | "__int128_t" => CType::FixedInt { bits: 128, signed: true },
+        "__uint128_t" => CType::FixedInt { bits: 128, signed: false },
         "intptr_t" => CType::IntPtr { signed: true },
         "uintptr_t" => CType::IntPtr { signed: false },
         _ => return None,
