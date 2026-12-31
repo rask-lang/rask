@@ -70,3 +70,42 @@ test "a box renders as what it holds" {
     assert "{n} {n:x} {s} {q}" == "1 1 str Pt(7)"
     assert n.to_string() == "1"
 }
+
+func pick(c: bool, h: Heap<i64>) -> i64 {
+    let y: i64 = if c { h } else { 3 }
+    return y
+}
+
+test "a box yielded by a branch keeps its block" {
+    let h = Heap(5)
+    ensure drop(h)
+    assert pick(true, h) == 5
+    assert pick(false, h) == 3
+    let z: i64 = match pick(true, h) {
+        5 => h,
+        _ => 0,
+    }
+    assert z == 5
+    assert *h == 5
+}
+
+test "a pattern sees through the box" {
+    let h = Heap(3)
+    ensure drop(h)
+    let word = match h {
+        3 => "three",
+        1..=2 => "small",
+        _ => "other",
+    }
+    assert word == "three"
+    let t = Heap((1, "t"))
+    ensure drop(t)
+    let (a, b) = t
+    assert a == 1
+    assert b == "t"
+    let ints = Heap((4, 6))
+    ensure drop(ints)
+    let pair: (i64, i64) = ints
+    let (c, d) = pair
+    assert c + d == 10
+}

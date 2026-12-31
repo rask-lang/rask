@@ -1870,8 +1870,7 @@ impl TypeChecker {
     }
 
     /// mem.heap/HP5: a `Heap<T>` going where a `T` goes is read as its
-    /// payload, and a `T` going where a `Heap<T>` goes is boxed by the slot.
-    /// Only a whole value meets a box this way, at a position with a
+    /// payload. Only a whole value meets a box this way, at a position with a
     /// direction. Inside a type nothing converts: a `Vec<Heap<i64>>` holds
     /// pointers, and read as a `Vec<i64>` it handed out addresses and freed
     /// them twice (#3088).
@@ -1913,13 +1912,9 @@ impl TypeChecker {
             }
             return Ok(None);
         }
-        // A literal is boxed by the slot like any other value, so a literal
-        // never has a box type of its own: `1 + h` is not box plus box.
-        if let Type::Heap(inner) = self.ctx.apply(expected) {
-            if concrete(&value_now) || literal(&value_now) {
-                return self.resolve_coercion(value_now, *inner, site, value_node, span).map(Some);
-            }
-        }
+        // Nothing goes the other way: a box is made only by `Heap(…)`
+        // (HP5a). A plain `5` given to a `Heap<i64>` slot was never boxed by
+        // lowering, so the number was used as the block's address.
         Ok(None)
     }
 

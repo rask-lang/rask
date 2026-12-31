@@ -590,6 +590,18 @@ impl TypeChecker {
         matches!(&expr.kind, ExprKind::Cast { ty: TypeExpr::Any(_), .. })
     }
 
+    /// A `mutate` argument the coercion read as a box's payload (mem.heap/HP5).
+    /// The callee writes into the place it's lent, and lowering lent the
+    /// word holding the box: `inc(mutate h)` wrote the number over the
+    /// pointer, and dropping the box freed that number.
+    pub(super) fn reject_mutate_through_box(&mut self) {
+        for (node, span, name) in std::mem::take(&mut self.mutate_args) {
+            if self.heap_payload_reads.contains(&node) {
+                self.errors.push(TypeError::MutateThroughBox { name, span });
+            }
+        }
+    }
+
     /// The same question for a collection element whose container only settled
     /// after the call was walked. Runs after solving, from the same list of
     /// deferred checks as the rest.
@@ -4999,6 +5011,8 @@ impl TypeChecker {
     /// a field assignment, because whether a link or a pointer sits on the way
     /// depends on types that aren't settled yet.
     fn check_mutate_target(&mut self, arg: &Expr, arg_is_link: bool) {
+        let text = Self::argument_text(arg).unwrap_or_else(|| "h".to_string());
+        self.mutate_args.push((arg.id, arg.span, text));
         // A cut writes the elements of what it was cut from, so `mutate v[1..]`
         // asks the same of `v` (AR6).
         let mut arg = arg;

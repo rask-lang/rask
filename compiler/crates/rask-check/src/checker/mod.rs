@@ -575,6 +575,9 @@ pub struct TypeChecker {
     pub(super) c_fn_pointers: HashMap<NodeId, rask_ast::Span>,
     /// See `TypedProgram::heap_payload_reads`.
     pub(super) heap_payload_reads: std::collections::HashSet<NodeId>,
+    /// Every `mutate` argument, checked once coercions settle: one read as a
+    /// box's payload has to be written `mutate *h`.
+    pub(super) mutate_args: Vec<(NodeId, rask_ast::Span, String)>,
     /// CB3: externs whose callback takes a closure through a context pointer.
     pub(super) c_contexts: HashMap<String, type_defs::CContext>,
     /// PP4: each extern that stands for a C function-like macro, by symbol.
@@ -1072,6 +1075,7 @@ impl TypeChecker {
             arm_widenings: HashMap::new(),
             c_fn_pointers: HashMap::new(),
             heap_payload_reads: std::collections::HashSet::new(),
+            mutate_args: Vec::new(),
             extern_c_fns: std::collections::HashSet::new(),
             c_contexts: HashMap::new(),
             c_macros: HashMap::new(),
@@ -1480,6 +1484,7 @@ impl TypeChecker {
         // with a vtable, and the container reached through a field wasn't known
         // when the push was walked (#955).
         self.validate_pending_interface_elem_coercions();
+        self.reject_mutate_through_box();
 
 
         // Wrapper `==` and wrapper map keys, which need the settled types.

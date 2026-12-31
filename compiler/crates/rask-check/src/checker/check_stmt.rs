@@ -712,7 +712,13 @@ impl TypeChecker {
             }
             StmtKind::MutTuple { patterns, init } | StmtKind::LetTuple { patterns, init } => {
                 let is_const = matches!(&stmt.kind, StmtKind::LetTuple { .. });
-                let init_ty = self.infer_expr(init);
+                let mut init_ty = self.infer_expr(init);
+                // A boxed tuple destructures through the box (HP5): lowering
+                // reads the payload where the read is recorded.
+                if let Type::Heap(inner) = self.ctx.apply(&init_ty) {
+                    self.heap_payload_reads.insert(init.id);
+                    init_ty = *inner;
+                }
                 self.bind_tuple_patterns(patterns, &init_ty, is_const, stmt.span);
             }
             // `let Point(x, y) = p` and the guard `let Circle(r) = s else { return }`.

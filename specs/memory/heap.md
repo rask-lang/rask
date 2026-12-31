@@ -127,6 +127,8 @@ It is not a rule of type equality. A `Vec<Heap<i64>>` holds block addresses, so 
 - A type parameter takes the box: `first(v)` with `v: Heap<i64>` infers `T = Heap<i64>`.
 - A function value is not wrapped: with `eval(e: Expr)`, `args.map(eval)` over `Heap<Expr>` items is refused. Write `args.map(|a| eval(a))`, which gives `eval` a declared argument.
 - An operand is not a site: `1 + h` is refused, as `h + 1` is. Write `1 + *h`.
+- A `mutate` argument lends a place rather than handing over a value: `inc(mutate h)` with `inc(mutate x: i64)` is refused. The place is the block: write `inc(mutate *h)`.
+- Nothing goes the other way. A box is made only by `Heap(…)` (HP5a), so a plain `T` given to a `Heap<T>` slot is refused.
 
 <!-- test: skip -->
 ```rask

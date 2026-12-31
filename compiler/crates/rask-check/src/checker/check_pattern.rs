@@ -834,8 +834,10 @@ impl TypeChecker {
             PatternKind::Literal(expr) => {
                 self.pattern_literals.insert(expr.id);
                 let lit_ty = self.infer_expr(expr);
+                // A boxed value matches on its payload (HP5).
+                let scrutinee_ty = self.ctx.apply(scrutinee_ty).peel_heap().clone();
                 self.ctx.add_constraint(TypeConstraint::Equal(
-                    scrutinee_ty.clone(),
+                    scrutinee_ty,
                     lit_ty,
                     span,
                 ));
@@ -1030,7 +1032,9 @@ impl TypeChecker {
                 // empty — `(Value.Int(x), Value.Int(y))` matched on a known
                 // `(Value, Value)` couldn't see either element was a `Value`, and
                 // every binding in the arm came out untyped.
-                let resolved = self.ctx.apply(scrutinee_ty);
+                // A boxed tuple destructures through the box (HP5).
+                let resolved = self.ctx.apply(scrutinee_ty).peel_heap().clone();
+                let scrutinee_ty = &resolved;
                 let elem_types: Vec<_> = match &resolved {
                     Type::Tuple(elems) if elems.len() == patterns.len() => elems.clone(),
                     _ => patterns.iter().map(|_| self.ctx.fresh_var()).collect(),
@@ -1052,6 +1056,7 @@ impl TypeChecker {
                 // they're char or int literals of matching kind, so we just unify.
                 let start_ty = self.infer_expr(start);
                 let end_ty = self.infer_expr(end);
+                let scrutinee_ty = &self.ctx.apply(scrutinee_ty).peel_heap().clone();
                 self.ctx.add_constraint(TypeConstraint::Equal(
                     scrutinee_ty.clone(),
                     start_ty,

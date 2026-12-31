@@ -177,6 +177,13 @@ impl Found<'_> {
     /// A value going to a new owner in `at`: the place it reads, through the
     /// blocks and branches that yield it.
     fn hand_on(&mut self, e: &Expr, at: NodeId) {
+        // A box read as its payload hands on what `*h` would, and `*h`
+        // takes nothing from `h`: the box keeps its block and its owner
+        // still drops it. The read is recorded on the branch that yields the
+        // box, `let y: i64 = if c { h } else { 3 }` on the `if` (mem.heap/HP5).
+        if self.typed.heap_payload_reads.contains(&e.id) {
+            return;
+        }
         match &e.kind {
             ExprKind::Ident(_) => {
                 if self.moves(e) {
