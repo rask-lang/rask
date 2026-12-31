@@ -69,6 +69,44 @@ impl Spot {
     }
 }
 
+/// Where in one element of a container a pointer into it points
+/// (`&ps[0].racks`): the container the element access read, the bytes
+/// within the element, and the index the access named.
+#[derive(Clone, Copy, Debug)]
+struct Within<'a> {
+    of: Region,
+    off: u32,
+    len: u32,
+    index: Option<&'a MirOperand>,
+}
+
+impl PartialEq for Within<'_> {
+    fn eq(&self, o: &Self) -> bool {
+        self.of == o.of && self.off == o.off && self.len == o.len && match (self.index, o.index) {
+            (Some(a), Some(b)) => std::ptr::eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+}
+
+impl Within<'_> {
+    /// May the two be the same bytes of one element? Only pointers into
+    /// elements of one container read the same way compare: a field of an
+    /// element of a vector inside another element (`os[0].ps[0].racks`)
+    /// isn't placed against the outer element's fields.
+    fn overlaps(self, o: Self) -> bool {
+        self.of != o.of || self.off < o.off.saturating_add(o.len) && o.off < self.off.saturating_add(self.len)
+    }
+}
+
+/// A field take a value was read out of: where, and for a field of a
+/// container's element, where in the element.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Take<'a> {
+    at: (usize, usize),
+    within: Option<Within<'a>>,
+}
+
 /// Where a vector read through copies may have come from: another
 /// variable, or bytes of one a field take emptied (`mut old = p.racks`).
 #[derive(Clone, Copy)]
@@ -951,6 +989,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let mut vec_calls: Vec<(Spot, (usize, usize), VecStep)> = Vec::new();
     // For a call on a vector inside an element, which element, if named.
     let mut nested_at: HashMap<(usize, usize), Option<&MirOperand>> = HashMap::new();
+    // For a move into a container inside an element, where in the element
+    // that container sits (`ps[0].racks.push(r)`).
+    let mut put_within: HashMap<(usize, usize), Within> = HashMap::new();
     // A vector or map moved whole into a literal under construction, the
     // one value ever stored at those bytes (`Holder(v: v)`), lives there
     // from then on: `v.push(r)` and a later `s.v.pop()` work on one vector
@@ -1028,6 +1069,19 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             None
         })
     };
+    // Where `l` points inside the element an element access handed back:
+    // `&ps[0].racks` is the `racks` bytes of element 0, `len` long. None
+    // when `l` isn't placed on that access's answer itself.
+    let within = |l: LocalId, len: u32| -> Option<Within> {
+        let p = frame.place(l);
+        let &[(bi, si)] = defs_of.get(&p.root)?.as_slice() else { return None };
+        let MirStmtKind::Call { func: f, args, .. } = &func.blocks[bi].statements[si].kind else { return None };
+        let Some(MirOperand::Local(c)) = args.first() else { return None };
+        let view = f.returns_a_view() && f.viewed_argument() == Some(0);
+        let of = frame.place(*c);
+        (view && !p.dynamic && !p.through() && frame.containers.contains_key(&p.root))
+            .then(|| Within { of: Region { root: known.root(of.root), ..of.region() }, off: p.off, len, index: elem_of(l) })
+    };
     // The container an element pointer was read out of: `ps` for
     // `rask_vec_get(ps, 0)`.
     let element_of = |mut l: LocalId| -> Option<LocalId> {
@@ -1088,6 +1142,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 for (i, a) in args.iter().enumerate().skip(if index.is_some() { 2 } else { 1 }) {
                     if let (true, Some(v)) = (gives(i), uses::operand_local(a)) {
                         put_in.push((known.root(v), container, (bi, si), index, elem));
+                        if let Some(w) = within(recv, 1).filter(|_| container.nested) {
+                            put_within.insert((bi, si), w);
+                        }
                     }
                 }
             }
@@ -1842,8 +1899,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // p.spare` moves out what was stored at `p.spare`. With how surely what
     // was moved there is what the take got: a field of a container's
     // element (`ps[0].racks`) is placed only at the container, where any of
-    // its elements' fields sit (#3175).
-    let field_taken = |u: LocalId| -> Option<(Region, (usize, usize), LinkLoss)> {
+    // its elements' fields sit, so where in the element it was comes along
+    // (#3175).
+    let field_taken = |u: LocalId| -> Option<(Region, Take, LinkLoss)> {
         let &[(bi, si)] = defs_of.get(&u)?.as_slice() else { return None };
         let MirStmtKind::Call { func: f, args, .. } = &func.blocks[bi].statements[si].kind else { return None };
         let [MirOperand::Local(a), MirOperand::Constant(MirConst::Int(n))] = args.as_slice() else { return None };
@@ -1851,11 +1909,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             return None;
         }
         let c = spot(*a);
-        if c.nested {
-            return Some((c.at, (bi, si), LinkLoss::ElementFreed));
-        }
         let r = super::taken_from(frame, *a, *n);
-        Some((Region { root: known.root(r.root), ..r }, (bi, si), LinkLoss::RackFreed))
+        if c.nested {
+            return Some((c.at, Take { at: (bi, si), within: within(*a, r.len) }, LinkLoss::ElementFreed));
+        }
+        Some((Region { root: known.root(r.root), ..r }, Take { at: (bi, si), within: None }, LinkLoss::RackFreed))
     };
     // The racks the bytes `here` hold through what was moved into the
     // containers there, or stored there, when they are freed or written
@@ -1867,7 +1925,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // in ways not followed: that may have handed the rack back.
     // Starting from `seeds`: regions, how surely what reaches them is still
     // there, and the field take they were read out of, if any.
-    let held_in_from = |seeds: Vec<(Region, LinkLoss, Option<(usize, usize)>)>, put_before: &dyn Fn((usize, usize)) -> bool, may_take: &dyn Fn((usize, usize)) -> bool| {
+    let held_in_from = |seeds: Vec<(Region, LinkLoss, Option<Take>)>, put_before: &dyn Fn((usize, usize)) -> bool, may_take: &dyn Fn((usize, usize)) -> bool| {
         let mut held: HashMap<LocalId, LinkLoss> = HashMap::new();
         let keep = |held: &mut HashMap<LocalId, LinkLoss>, r: LocalId, how: LinkLoss| {
             let had = held.entry(r).or_insert(how);
@@ -1888,12 +1946,13 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // Bytes a field take emptied (`p.racks = p.spare`) held what was
         // moved in before that take, and only takes before it count.
         let mut todo = seeds;
-        let mut seen: Vec<(Region, LinkLoss, Option<(usize, usize)>)> = Vec::new();
-        while let Some((h, sure, until)) = todo.pop() {
-            if seen.contains(&(h, sure, until)) || sure != LinkLoss::RackFreed && seen.contains(&(h, LinkLoss::RackFreed, until)) {
+        let mut seen: Vec<(Region, LinkLoss, Option<Take>)> = Vec::new();
+        while let Some((h, sure, take)) = todo.pop() {
+            if seen.contains(&(h, sure, take)) || sure != LinkLoss::RackFreed && seen.contains(&(h, LinkLoss::RackFreed, take)) {
                 continue;
             }
-            seen.push((h, sure, until));
+            seen.push((h, sure, take));
+            let until = take.map(|t| t.at);
             let before_take = |p: (usize, usize)| until.map_or(true, |t| comes_before(p, t));
             for &(v, at, put, c) in &moves_in {
                 if at.root != h.root || !at.overlaps(h) || !put_before(put) || !before_take(put) {
@@ -1913,12 +1972,45 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     Some(c) => escaped(Spot { nested: false, ..c }),
                     None => !left_alone(at.root),
                 };
-                if took_from {
+                // A whole element taken out of the container (`ps.remove(0)`)
+                // may be another one than where a rack went into a field
+                // (`ps[1].racks.push(r)`): the rest shift, so the rack may
+                // still be in there.
+                let shifted = took_from && c.is_some_and(|c| c.nested);
+                if took_from && !shifted {
                     continue;
+                }
+                let lost = lost || shifted;
+                // A take of one field of one element (`ps[0].spare`) gets
+                // what was moved into those bytes of that element only: not
+                // a push into another field (`ps[0].racks.push(r)`), nor into
+                // another element while the elements stay where they are.
+                let within = take.and_then(|t| t.within);
+                if let (Some(w), Some(c), Some(&p)) = (within, c, put_within.get(&put)) {
+                    let outer = Spot { nested: false, ..c };
+                    let other_element = w.of == p.of
+                        && matches!((w.index, p.index), (Some(i), Some(j)) if differs(i, j))
+                        && until.is_some_and(|t| between(outer, put, t).iter().all(|(_, s)| matches!(s, VecStep::Read)))
+                        // The take judged doesn't count as reaching the vector.
+                        && !escaped_but(outer, until);
+                    if !w.overlaps(p) || other_element {
+                        continue;
+                    }
                 }
                 let sure = if lost { LinkLoss::ElementFreed } else { sure };
                 let cap = |how: LinkLoss| if sure == LinkLoss::RackFreed { how } else { LinkLoss::ElementFreed };
                 let v = came_from(v);
+                // A literal moved in whole as an element (`ps.push(Pool(racks:
+                // Vec.new(), spare: w))`) gives that take only what was stored
+                // at the field's bytes in it, when every move into the literal
+                // is a store followed there.
+                let element = within.zip(c).filter(|&(w, c)| !c.nested && w.of.root == c.at.root && w.of.off == c.at.off);
+                let placed = |p: (usize, usize)| stored.iter().any(|s| s.2 == p) || put_in.iter().any(|x| x.2 == p);
+                if let Some((w, _)) = element.filter(|_| literal.contains(&v) && spot(v).exact() && known.kept_into(v).all(|(p, x)| rack_free(x) || placed(p))) {
+                    let at = spot(v).at;
+                    todo.push((Region { off: at.off.saturating_add(w.off), len: w.len, ..at }, sure, None));
+                    continue;
+                }
                 let mut inside = vec![v];
                 let mut i = 0;
                 while i < inside.len() {
@@ -2250,8 +2342,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     // field read (`v = p.racks`) or a field moved out (`let Pool(_, racks,
     // _) = p`, a `rask_field_take`).
     let read_out = |v: LocalId| -> Option<(LocalId, u32, u32, (usize, usize))> {
-        if let Some((r, at, how)) = field_taken(v) {
-            return (how == LinkLoss::RackFreed && r.block.is_none() && r.len != u32::MAX).then(|| (r.root, r.off, r.off.saturating_add(r.len), at));
+        if let Some((r, t, how)) = field_taken(v) {
+            return (how == LinkLoss::RackFreed && r.block.is_none() && r.len != u32::MAX).then(|| (r.root, r.off, r.off.saturating_add(r.len), t.at));
         }
         let &[at] = defs_of.get(&v)?.as_slice() else { return None };
         if !matches!(&func.blocks[at.0].statements[at.1].kind, MirStmtKind::Assign { rvalue: MirRValue::Field { .. }, .. }) {
