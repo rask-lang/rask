@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A number literal returned from a function whose error side comes from a
+// `try`.
+//
+// `func g(s) { try s.parse<i64>(); return 5 }` returns `_ or ParseError`. The
+// `5` waited for someone to say what the success side was, and only a
+// caller's handler could: with `catch e => { return }`, which gives nothing,
+// the caller's binding was E0361. A number is never an error, so it is the
+// success and takes its default type (#3107).
+
+func g(s: string) {
+    let n = try s.parse<i64>()
+    return 5
+}
+
+func h() {
+    let r = g("4") catch e => { return }
+    assert r == 5
+}
+
+test "a literal success takes its default type" {
+    h()
+    let z = g("x") catch e => 0
+    assert z == 0
+}
