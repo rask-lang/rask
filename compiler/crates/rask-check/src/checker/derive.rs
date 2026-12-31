@@ -1861,7 +1861,7 @@ fn collect_wrapper_args_in(
                 }
             }
         }
-        Type::Heap(t) => visit_arg(t, out),
+        Type::Heap(t) => visit_wrapper_arg(t, out, types, peeled),
         // An array's elements reach its generic body as `T`, like a type argument.
         Type::Array { elem, .. } => visit_wrapper_arg(elem, out, types, peeled),
         Type::Tuple(elems) => elems.iter().for_each(|e| collect_wrapper_args_in(e, out, types, peeled)),
