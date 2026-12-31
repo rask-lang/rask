@@ -1045,6 +1045,10 @@ pub struct DeclaredParam {
     /// it may keep anywhere. MIR types the two alike, so the checker's answer
     /// rides here.
     pub sequence: bool,
+    /// Its declared type can hold something that points into a frame (a
+    /// closure, a sequence, a link): a `mutate` one is somewhere the callee
+    /// may store such a thing. `mutate out: Vec<i64>` is not.
+    pub holds_frame_pointer: bool,
     /// What a `mutate` parameter passed by pointer points at: its local is
     /// a `Ptr`, and this is the type the program wrote (`mutate s: Rack<T>`).
     pub pointee: Option<MirType>,

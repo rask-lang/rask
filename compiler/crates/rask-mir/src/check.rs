@@ -634,6 +634,8 @@ pub struct Modes {
     /// Which of each function's parameters are declared `Sequence`s, by
     /// position (`DeclaredParam::sequence`).
     sequences: HashMap<crate::FuncId, Vec<bool>>,
+    /// Per parameter: can its declared type hold what points into a frame.
+    frame_holders: HashMap<crate::FuncId, Vec<bool>>,
     names: HashMap<crate::FuncId, String>,
     /// Each sequence loop's body (`MirFunction::seq_body`): the captures it
     /// may give away, by their offset in its environment, and where. The
@@ -672,6 +674,12 @@ impl Modes {
     /// `Sequence`.
     pub fn sequence(&self, func: &crate::FunctionRef, j: usize) -> bool {
         func.func_id().and_then(|id| self.sequences.get(&id)).is_some_and(|s| s.get(j) == Some(&true))
+    }
+
+    /// Can parameter `j` of the function `func` calls hold something that
+    /// points into a frame. Yes when the callee isn't the program's.
+    pub fn holds_frame_pointer(&self, func: &crate::FunctionRef, j: usize) -> bool {
+        func.func_id().and_then(|id| self.frame_holders.get(&id)).is_none_or(|s| s.get(j) != Some(&false))
     }
 
     /// How a message names the program function `id`: as the program
@@ -714,6 +722,15 @@ pub fn modes_of(fns: &[MirFunction]) -> Modes {
             .map(|f| {
                 let seq = |p: &crate::MirLocal| f.declared_params.iter().any(|d| d.local == p.id && d.sequence);
                 (f.id, f.params.iter().map(seq).collect())
+            })
+            .collect(),
+        frame_holders: fns
+            .iter()
+            .map(|f| {
+                let holds = |p: &crate::MirLocal| {
+                    f.declared_params.iter().find(|d| d.local == p.id).is_none_or(|d| d.holds_frame_pointer)
+                };
+                (f.id, f.params.iter().map(holds).collect())
             })
             .collect(),
         names: fns.iter().map(|f| (f.id, f.source_name.clone().unwrap_or_else(|| f.name.clone()))).collect(),

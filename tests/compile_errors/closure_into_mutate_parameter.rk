@@ -137,6 +137,17 @@ func replace_boxed(s: Shared<Vec<func() -> i64>>) {
     }
 }
 
+struct Slot {
+    s: Shared<func() -> i64, Local>,
+}
+
+func set_field(slot: Slot) {
+    let w = Vec.from([1])
+    let g = || w[0]
+    // ERROR: E0862 — `set` on a box reached through a field
+    slot.s.set(g.clone())
+}
+
 // A closure loaded out of a box is the frame's own copy.
 func call_boxed(s: Shared<func() -> i64, Local>) -> i64 {
     let f = s.get()
@@ -169,5 +180,6 @@ func main() {
     replace_boxed(s.clone())
     stash_taken(s, || 2, 3)
     let one: Shared<func() -> i64, Local> = Shared.local(|| 1)
-    println("{call_boxed(one)}")
+    println("{call_boxed(one.clone())}")
+    set_field(Slot(s: one))
 }

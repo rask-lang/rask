@@ -198,7 +198,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         if callee.shape.is_some() {
             j == 0 && !keeps_arg(modes, callee, 0)
         } else {
-            modes.of(callee).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate))
+            modes.of(callee).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate)) && modes.holds_frame_pointer(callee, j)
         }
     };
     // `(container, value)` for each kept argument a call may store in each
@@ -632,9 +632,9 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 let outer = captured.contains(&target);
                 let lent = lent_out(target);
                 // The target is the variable the place roots in, so a box
-                // reached through a field (`app.s`) shows only in the place
-                // named at the store.
-                let in_box = boxed.contains(&target) || boxed.contains(&through) || handle(target);
+                // reached through a field (`app.s.set(..)`, or a `with` over
+                // it) shows only in the place named at the store.
+                let in_box = boxed.contains(&target) || boxed.contains(&through) || handle(target) || handle(through);
                 if named(target) || outer || in_box {
                     for (limit, link, via, _) in of(&state.limits, value) {
                         // A `mutate` parameter is the caller's variable, and a
