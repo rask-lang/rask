@@ -371,6 +371,9 @@ pub struct FunctionRef {
     /// What the program wrote for a runtime call lowering made from a
     /// method (`replace` for `rask_ptr_replace`), for messages.
     pub written: Option<&'static str>,
+    /// The result is the address of a sync box's payload, which every handle
+    /// to the box reaches. A box verb that loads a value out (`get`) is not.
+    pub payload: bool,
 }
 
 impl FunctionRef {
@@ -386,6 +389,7 @@ impl FunctionRef {
             body_effects: rask_ast::decl::DeclaredEffects::NONE,
             abi: Default::default(),
             written: None,
+            payload: false,
         }
     }
 
@@ -653,6 +657,9 @@ pub(crate) struct Mint {
     name: &'static str,
     what: MintWhat,
     abi: crate::call_abi::CallAbi,
+    /// The result is an address into argument 0's payload, which keeps
+    /// owning it.
+    payload: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -664,16 +671,22 @@ enum MintWhat {
 
 impl Mint {
     pub(crate) const fn like(name: &'static str, declared_as: &'static str) -> Self {
-        Self { name, what: MintWhat::Like(declared_as), abi: crate::call_abi::CallAbi::DIRECT }
+        Self { name, what: MintWhat::Like(declared_as), abi: crate::call_abi::CallAbi::DIRECT, payload: false }
     }
 
     pub(crate) const fn borrowing(name: &'static str) -> Self {
-        Self { name, what: MintWhat::Borrowing, abi: crate::call_abi::CallAbi::DIRECT }
+        Self { name, what: MintWhat::Borrowing, abi: crate::call_abi::CallAbi::DIRECT, payload: false }
     }
 
     /// The access a sync box's acquire hands back: the payload's address.
     pub(crate) const fn box_payload(self) -> Self {
-        Self { abi: crate::call_abi::CallAbi::BOX_PAYLOAD, ..self }
+        Self { abi: crate::call_abi::CallAbi::BOX_PAYLOAD, payload: true, ..self }
+    }
+
+    /// A sync box's payload address, as a plain pointer: a word-sized
+    /// payload's slot.
+    pub(crate) const fn payload_address(self) -> Self {
+        Self { payload: true, ..self }
     }
 
     pub(crate) fn call(self) -> FunctionRef {
@@ -682,7 +695,7 @@ impl Mint {
             MintWhat::Borrowing => FunctionRef::borrowing(self.name),
         };
         // A payload's address points into the box, which keeps owning it.
-        let f = if matches!(self.abi.ret, crate::call_abi::RetAdapt::BoxPayloadPtr) { f.viewing() } else { f };
+        let f = if self.payload { FunctionRef { payload: true, ..f.viewing() } } else { f };
         f.with_abi(self.abi)
     }
 }

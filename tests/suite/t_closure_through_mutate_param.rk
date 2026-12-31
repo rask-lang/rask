@@ -64,7 +64,8 @@ func handed_on() -> i64 {
     return g()
 }
 
-func borrowed(h: func() -> i64) -> i64 {
+// Owned: a clone of a lent closure can't be taken (mem.closures/CV3).
+func cloned(take h: func() -> i64) -> i64 {
     mut g: func() -> i64 = || 1
     set_to(mutate g, h.clone())
     return g() + h()
@@ -154,8 +155,8 @@ test "handed on to another mutate parameter" {
     assert handed_on() == 10
 }
 
-test "replaced by a borrowed closure" {
-    assert borrowed(|| 7) == 14
+test "replaced by a clone of the caller's closure" {
+    assert cloned(|| 7) == 14
 }
 
 test "read before it is replaced" {

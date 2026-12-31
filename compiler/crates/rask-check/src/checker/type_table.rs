@@ -43,6 +43,9 @@ enum BoundMode {
     LocalBoxes,
     /// Does it hold a `[T]`.
     Views,
+    /// Can it hold something that points into a frame: a closure, a
+    /// sequence, a link, an `any` box, or a type not known here.
+    Frames,
 }
 
 /// MN3/XC3: an `T implements Interface` block, as the conformance table remembers
@@ -4120,6 +4123,13 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Views).is_some()
     }
 
+    /// Whether a value of this type can hold something that points into a
+    /// frame, however deep: a closure, a sequence, a link, an `any I` box, or
+    /// a type parameter, which may be any of those. `Vec<i64>` can't.
+    pub fn holds_frame_pointer(&self, ty: &Type) -> bool {
+        self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Frames).is_some()
+    }
+
     /// Whether a value of this type has to be walked as it leaves for another
     /// task: for racks to cut (mem.racks/RK24), or for a closure that captured
     /// a link, a `Local` box or a `@local` value (conc.sync/SH7). It holds a
@@ -4329,7 +4339,7 @@ impl TypeTable {
                 BoundMode::Task => args.iter().find_map(|a| match a {
                     GenericArg::Type(t) => self.task_bound_inner(t, &mut Vec::new(), BoundMode::LocalBoxes),
                 }),
-                BoundMode::LocalBoxes | BoundMode::Views => args.iter().find_map(|a| match a {
+                BoundMode::LocalBoxes | BoundMode::Views | BoundMode::Frames => args.iter().find_map(|a| match a {
                     GenericArg::Type(t) => self.task_bound_inner(t, seen, mode),
                 }),
             },
@@ -4340,8 +4350,21 @@ impl TypeTable {
                 GenericArg::Type(t) => self.task_bound_inner(t, seen, mode),
             }),
         };
+        if mode == BoundMode::Frames
+            && (self.is_lang(ty, rask_types::LangItem::Sequence) || self.is_lang(ty, rask_types::LangItem::SequenceMut))
+        {
+            return Some(TaskBound::Rack);
+        }
         match ty {
             Type::ArrayView(_) if mode == BoundMode::Views => Some(TaskBound::View),
+            // A type parameter, an inference variable or a projection may be
+            // anything.
+            Type::UnresolvedNamed(name) if mode == BoundMode::Frames && !self.type_names.contains_key(name) => {
+                Some(TaskBound::Rack)
+            }
+            Type::Var(_) | Type::Assoc { .. } | Type::RawPtr(_) | Type::Error if mode == BoundMode::Frames => {
+                Some(TaskBound::Rack)
+            }
             Type::Named(id) => self.def_task_bound(*id, seen, mode),
             Type::UnresolvedNamed(name) => {
                 self.type_names.get(name).and_then(|&id| self.def_task_bound(id, seen, mode))
@@ -4360,7 +4383,9 @@ impl TypeTable {
             Type::Result { ok, err } => self
                 .task_bound_inner(ok, seen, mode)
                 .or_else(|| self.task_bound_inner(err, seen, mode)),
-            Type::InterfaceObject { .. } | Type::Fn { .. } if mode == BoundMode::Cut => Some(TaskBound::Rack),
+            Type::InterfaceObject { .. } | Type::Fn { .. } if matches!(mode, BoundMode::Cut | BoundMode::Frames) => {
+                Some(TaskBound::Rack)
+            }
             // A plain `any I` only ever holds what may cross (TR17); one of a
             // `@local` interface may hold anything, so it stays.
             Type::InterfaceObject { decl: Some(id), .. }

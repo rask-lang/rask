@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A taken sequence over a local beside a `mutate Vec<i64>`: the vector holds
+// numbers, so the callee has nowhere to keep the sequence. This was refused
+// as if the sequence might be stored in `out` and outlive `v`.
+
+import sequence.Sequence
+
+func run(take s: Sequence<i64>, mutate out: Vec<i64>) -> func() -> i64 {
+    mut t = 0
+    for x in s {
+        out.push(x)
+        t += x
+    }
+    return || t
+}
+
+func sum(take s: Sequence<i64>, mutate out: Vec<i64>) -> i64 {
+    mut t = 0
+    for x in s {
+        out.push(x)
+        t += x
+    }
+    return t
+}
+
+func outer(mutate out: Vec<i64>) -> i64 {
+    let v: Vec<i64> = Vec.from([1, 2, 3])
+    let k = 1
+    let f = run(v.filter(|x| x > k), mutate out)
+    return f() + sum(v.filter(|x| x > k), mutate out)
+}
+
+test "a taken sequence beside a mutate vector of numbers" {
+    mut o: Vec<i64> = Vec.new()
+    assert outer(mutate o) == 10
+    assert o.len() == 4
+}
