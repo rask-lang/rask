@@ -1971,6 +1971,11 @@ impl<'a> Frame<'a> {
                 through.into_iter().chain([whole(*closure)]).collect()
             }
             MirStmtKind::Store { value, .. } => locals(std::slice::from_ref(value)),
+            // Storing an element reads the value and the index, not the
+            // array: `h.cells[1] += 1` in a closure reads `h.cells[1]` (the
+            // load before the store), and the store's address runs from
+            // `h.cells` to the end of `h` (#3142).
+            MirStmtKind::ArrayStore { index, value, .. } => locals(&[index.clone(), value.clone()]),
             MirStmtKind::Assign { dst, .. } if self.places.contains_key(dst) => Vec::new(),
             // Asking whether `h.o` is present reads its tag, not the
             // payload: after `size(h.o!.bag)`, `h.o!.extra` was refused as
@@ -3035,11 +3040,20 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
             let is_take = matches!(&stmt.kind, MirStmtKind::Call { func: f, .. } if f.is_native(crate::runtime_ops::FIELD_TAKE));
             if !is_take {
                 let refills = frame.refills(stmt, replaces, Reach::May);
+                // `s.buf[i] = 5` stores one element, at an index known only
+                // when it runs: its region is the whole array because the
+                // element could be any of them, but it fills one element at
+                // most.
+                let one_of = match &stmt.kind {
+                    MirStmtKind::ArrayStore { index, elem_size, .. } if !matches!(index, MirOperand::Constant(_)) => Some(*elem_size),
+                    _ => None,
+                };
                 // `o.a.n = 5` with `o.a` moved out: a write into the hole
                 // that doesn't fill all of it.
+                let partly = |w: &Region, t: Region| w.overlaps(t) && (!w.covers(t) || one_of.is_some_and(|e| t.len > e));
                 let into: Vec<Region> = refills
                     .iter()
-                    .filter(|w| live.may.iter().any(|t| w.overlaps(takes[*t].region) && !w.covers(takes[*t].region)))
+                    .filter(|w| live.may.iter().any(|t| partly(w, takes[*t].region)))
                     .copied()
                     .collect();
                 check(into, site(stmt), &[], live, true);
