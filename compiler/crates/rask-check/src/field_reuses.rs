@@ -292,16 +292,25 @@ fn refill_pairs(f: &Finder<'_, '_>, stmts: &[Stmt]) -> Vec<(NodeId, NodeId)> {
         // binding needs no pairing: one given away from a slot the frame
         // doesn't own is taken (`TypedProgram::moving_reads`), and the
         // release pass tracks the frame's own.
-        let moved_by_assign = match &stmt.kind {
-            StmtKind::Assign { target, value, .. }
-                if matches!(value.kind, ExprKind::Field { .. })
-                    && place_path(value).is_some()
-                    && moves(value)
-                    && place_path(value) != place_path(target) =>
-            {
-                place_path(value).zip(index_keys(value)).map(|(p, k)| (p, value.id, k))
-            }
-            _ => None,
+        // A field the value moves into a literal (`a = Pair(s.f, 0)`) is moved
+        // out the same way. One the target overlaps is full again after the
+        // write: `s = Wrap(inner: s.inner)`.
+        let reads: Vec<&Expr> = match &stmt.kind {
+            StmtKind::Assign { target, value, .. } => moved_field_reads(f, value)
+                .into_iter()
+                .filter(|r| !place_path(target).is_some_and(|t| overlaps(r, &t)))
+                .collect(),
+            StmtKind::Let { init, .. } | StmtKind::Mut { init, .. } => moved_field_reads(f, init),
+            _ => Vec::new(),
+        };
+        let written = places_written(f.writes, stmt);
+        // Does the statement write the place `p`, the value around it, or
+        // an index on the way (`v[i].a` with `i` written)?
+        let writes = |p: &[String], keys: &[String]| {
+            written.iter().any(|w| {
+                let n = w.len().min(p.len());
+                w[..n] == p[..n]
+            }) || written.iter().any(|w| w.len() == 1 && keys.contains(&w[0]))
         };
         match &stmt.kind {
             StmtKind::Assign { target, .. }
@@ -330,19 +339,6 @@ fn refill_pairs(f: &Finder<'_, '_>, stmts: &[Stmt]) -> Vec<(NodeId, NodeId)> {
                     }
                 }
             }
-            StmtKind::Let { init, .. } | StmtKind::Mut { init, .. }
-                if matches!(init.kind, ExprKind::Field { .. })
-                    && place_path(init).is_some()
-                    && moves(init) =>
-            {
-                // A second read of the same field reads the emptied slot; the
-                // latest read is the one the refill pairs with.
-                let place = place_path(init).unwrap_or_default();
-                emptied.retain(|(p, _, _)| *p != place);
-                if let Some(keys) = index_keys(init) {
-                    emptied.push((place, init.id, keys));
-                }
-            }
             _ => {
                 // A closure called here may read the field while it's empty,
                 // and which fields it reads isn't known here.
@@ -352,21 +348,44 @@ fn refill_pairs(f: &Finder<'_, '_>, stmts: &[Stmt]) -> Vec<(NodeId, NodeId)> {
                 }
                 // Anything else that writes the field, or the value around it,
                 // breaks the pair: what the refill would put back went first.
-                let written = places_written(f.writes, stmt);
-                emptied.retain(|(p, _, keys)| {
-                    !written.iter().any(|w| {
-                        let n = w.len().min(p.len());
-                        w[..n] == p[..n]
-                    }) && !written.iter().any(|w| w.len() == 1 && keys.contains(&w[0]))
-                });
+                emptied.retain(|(p, _, keys)| !writes(p, keys));
             }
         }
-        if let Some((place, read, keys)) = moved_by_assign {
+        // A read of a field already emptied reads the empty slot; the latest
+        // read is the one the refill pairs with. A field read twice in one
+        // statement (`(p.a, p.a)`), or one the statement also writes
+        // (`(p.a, { p.a = v; 1 })`, `(v[i].a, bump(mutate i))`), pairs with
+        // nothing: which value the refill would release can't be told.
+        for (i, read) in reads.iter().enumerate() {
+            let place = place_path(read).unwrap_or_default();
             emptied.retain(|(p, _, _)| *p != place);
-            emptied.push((place, read, keys));
+            let twice = reads.iter().enumerate().any(|(j, r)| j != i && place_path(r).as_ref() == Some(&place));
+            match index_keys(read) {
+                Some(keys) if !twice && !writes(&place, &keys) && !calls_a_closure(f.typed, stmt) => emptied.push((place, read.id, keys)),
+                _ => {}
+            }
         }
     }
     pairs
+}
+
+/// The field reads that `e` moves out of their place on every path: `e`
+/// itself, or a field put into a struct, tuple or array literal, a variant's
+/// payload or `Heap(…)`, however deeply nested. `let q = Pool(racks:
+/// p.racks, …)` empties `p.racks` as surely as `let r = p.racks` does (#3176).
+/// Nothing under a branch or a call: a branch moves on one path only, and a
+/// field handed to a `take` parameter is released at the refill.
+fn moved_field_reads<'e>(f: &Finder<'_, '_>, e: &'e Expr) -> Vec<&'e Expr> {
+    match &e.kind {
+        ExprKind::Field { .. } if place_path(e).is_some() && f.moves_value(e) => vec![e],
+        ExprKind::StructLit { fields, .. } => fields.iter().flat_map(|x| moved_field_reads(f, &x.value)).collect(),
+        ExprKind::Tuple(elems) | ExprKind::Array(elems) => elems.iter().flat_map(|x| moved_field_reads(f, x)).collect(),
+        ExprKind::Unary { op: UnaryOp::Heap, operand } => moved_field_reads(f, operand),
+        ExprKind::MethodCall { object, method, args, .. } if f.names_a_variant(object, method) => {
+            args.iter().flat_map(|a| moved_field_reads(f, &a.expr)).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The place `o!` unwraps, and its path, when it names one.

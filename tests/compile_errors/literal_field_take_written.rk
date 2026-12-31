@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a field read inside a literal stays a view, not a move, when the
+// same statement also writes that field, or when an earlier plain read of it
+// is still alive.
+//
+// Spec: mem.borrowing
+//
+// A literal that reads `p.a` counts as moving it out only when a refill
+// follows and nothing in between touches `p.a` (#3176). In the first case
+// the literal itself writes `p.a` before the refill; treating the read as a
+// move then skipped the release of what that write stored, and leaked it.
+// In the second, `old` already views `p.a`, so the literal's write frees
+// what `old` reads.
+//
+// One marker per rejection, on the line the compiler points at.
+
+struct Pr { a: Vec<string>, b: Vec<string> }
+
+func written_in_same_literal() {
+    mut p = Pr(a: Vec.new(), b: Vec.new())
+    p.a.push("x".to_uppercase())
+    // ERROR: `p.a` written over while `p.a` views it [E0958]
+    let q = (p.a, if p.b.len() == 0 { p.a = Vec.new(); p.a.push("mid".to_uppercase()); 1 } else { 2 })
+    p.a = Vec.new()
+    println("{q.0.len()} {q.1} {p.a.len()}")
+}
+
+func viewed_before_literal() {
+    mut p = Pr(a: Vec.new(), b: Vec.new())
+    p.a.push("x".to_uppercase())
+    p.b.push("y".to_uppercase())
+    let old = p.a
+    // ERROR: `p.a` written over while `old` views it [E0958]
+    let q = (p.b, if old.len() > 0 { p.a = Vec.new(); p.a.push("mid".to_uppercase()); 1 } else { 2 })
+    p.a = Vec.new()
+    p.b = Vec.new()
+    println("{old.len()} {q.0.len()} {p.a.len()}")
+}
+
+func main() {
+    written_in_same_literal()
+    viewed_before_literal()
+}
