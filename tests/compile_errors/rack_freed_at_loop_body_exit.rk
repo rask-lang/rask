@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `break` and `continue` leave the loop body's scope, so a vector moved into a
+// name declared in the body is freed there, with the racks it holds (#3056).
+// A link into one of those racks is dead after the loop.
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+enum Tick { Go(n: i64), Done }
+
+func tick(i: i64) -> Tick {
+    if i < 5 {
+        return Tick.Go(n: i)
+    }
+    return Tick.Done
+}
+
+func cond() -> bool {
+    return true
+}
+
+func freed_on_break() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut i = 0
+    while i < 3 {
+        if cond() {
+            let z = v
+            println("{z.len()}")
+            break
+        }
+        i = i + 1
+    }
+    // ERROR: `z` went out of scope at the `break`, freeing `r` [E0328]
+    println("{a.fd}")
+}
+
+func freed_on_labelled_break_from_inner_loop() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 2))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    outer: loop {
+        let z = v
+        loop {
+            println("{z.len()}")
+            break outer
+        }
+    }
+    // ERROR: `break outer` leaves the outer body too, freeing `r` [E0328]
+    println("{a.fd}")
+}
+
+func freed_on_continue() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut i = 0
+    while i < 2 {
+        i = i + 1
+        let z = v
+        v = Vec.new()
+        println("{z.len()}")
+        continue
+    }
+    // ERROR: `z` went out of scope at the `continue`, freeing `r` [E0328]
+    println("{a.fd} {v.len()}")
+}
+
+func freed_on_break_from_while_let() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut i = 0
+    while tick(i) is Tick.Go(n) {
+        i = n + 1
+        let z = v
+        println("{z.len()}")
+        break
+    }
+    // ERROR: a `while … is` body is a scope too, freeing `r` at the `break` [E0328]
+    println("{a.fd}")
+}
+
+func freed_on_break_from_loop_expression() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 5))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    let n = loop {
+        let z = v
+        println("{z.len()}")
+        break 5
+    }
+    // ERROR: so is the body of a `loop` that gives a value [E0328]
+    println("{a.fd} {n}")
+}
+
+func main() {
+    freed_on_break()
+    freed_on_break_from_while_let()
+    freed_on_break_from_loop_expression()
+    freed_on_labelled_break_from_inner_loop()
+    freed_on_continue()
+}

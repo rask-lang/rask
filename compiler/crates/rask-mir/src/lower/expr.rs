@@ -3151,16 +3151,15 @@ impl<'a> MirLowerer<'a> {
                 exit_block,
                 result_local: Some(result_local),
                 ensure_depth,
+                scope_depth: self.builder.scope_depth(),
             });
 
-            for stmt in body {
-                self.lower_stmt(stmt)?;
-            }
-            // EN7: run loop-scoped ensures at iteration end
-            self.emit_scope_cleanup(ensure_depth);
-            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
-                target: loop_block,
-            }));
+            // The body is a scope of its own, as a statement loop's is: its
+            // variables end each turn and at `break`. Lowered bare, they lived
+            // until the function returned, so a channel sender cloned inside
+            // `let r = loop { … break v }` stayed open and the receiver
+            // waiting on it after the loop hung.
+            self.lower_loop_body(body, ensure_depth, loop_block)?;
 
             self.loop_stack.pop();
             self.ensure_stack.truncate(ensure_depth);
@@ -15292,7 +15291,7 @@ impl<'a> MirLowerer<'a> {
         let saved_comptime_strings = self.comptime_strings.clone();
         // ctrl.ensure/EN1: an `ensure` runs when its *enclosing block* exits,
         // not when the function does. Loop bodies did this already (they lower
-        // their statements directly and call `close_loop_body`), so a bare
+        // their statements through `lower_loop_body`), so a bare
         // block, an `if`/`else` body and a match arm — everything that reaches
         // MIR as a block expression — left their ensures on the stack for the
         // function's exit to drain: `{ ensure push(1); push(0) } push(2)` gave

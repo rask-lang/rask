@@ -321,11 +321,13 @@ impl<'a> MirLowerer<'a> {
         bindings: Vec<(crate::LocalId, String)>,
         part: Option<(u32, u32)>,
         body: &[Stmt],
+        ensure_depth: usize,
+        next: crate::BlockId,
     ) -> Result<(), LoweringError> {
-        let Some(source) = source else { return self.lower_body_scoped(body) };
+        let Some(source) = source else { return self.lower_loop_body(body, ensure_depth, next) };
         let form = if mutate { crate::HoldForm::ForMutate } else { crate::HoldForm::For };
         let h = self.builder.open_hold(source, part, Self::held_name(walked), form, walked.span, bindings);
-        let lowered = self.lower_body_scoped(body);
+        let lowered = self.lower_loop_body(body, ensure_depth, next);
         self.builder.close_hold(h);
         lowered
     }
@@ -1879,6 +1881,14 @@ impl<'a> MirLowerer<'a> {
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: body_block }));
 
                 self.builder.switch_to_block(body_block);
+                // The pattern's names are one turn's, like the body's own
+                // variables: they end at the end of each turn and at `break`
+                // and `continue`. Bound outside any scope, they lived as long
+                // as the function, so what each turn's binding held was only
+                // let go of once, at the function's end.
+                let scope_depth = self.builder.scope_depth();
+                let saved_locals = self.locals.clone();
+                self.builder.open_scope();
                 // Bind payload variables from the pattern
                 // Optional: a Constructor pattern on a user enum takes each
                 // field's type from the enum layout and never looks at this.
@@ -1891,11 +1901,12 @@ impl<'a> MirLowerer<'a> {
                     exit_block,
                     result_local: None,
                     ensure_depth,
+                    scope_depth,
                 });
-                for s in body {
-                    self.lower_stmt(s)?;
-                }
-                self.close_loop_body(ensure_depth, check_block);
+                let lowered = self.lower_loop_body(body, ensure_depth, check_block);
+                self.builder.close_scope();
+                self.locals = saved_locals;
+                lowered?;
                 self.loop_stack.pop();
                 self.ensure_stack.truncate(ensure_depth);
 
@@ -2080,8 +2091,22 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
-    /// Lower a nested body's statements with the bindings it introduces scoped
-    /// to it.
+    /// A loop body: its statements in their own scope, then, if control
+    /// reaches the end, one turn's close: the loop-scoped ensures (EN7), the
+    /// end of the body's variables, and a jump to `next`.
+    ///
+    /// The ensures run before the variables end, as they do at `break` and
+    /// `continue`. The other way round, `let t = Rack.new(); ensure
+    /// println(t[l].name)` read the rack after the end of the turn had freed
+    /// it.
+    ///
+    /// A body that already terminated has nothing to hand on. `return` is the
+    /// case that matters: it terminates the block and leaves it that way, so
+    /// terminating again overwrote the `return` with this goto and the value
+    /// was silently thrown away — `for x in xs { return x }` ran the loop out
+    /// and fell through to whatever followed (#635). `break` and `continue`
+    /// leave a fresh dead block behind instead, so they still land here and
+    /// still get their unreachable goto, same as before.
     ///
     /// `lower_block` snapshots `locals` for a braced block, but a loop body is
     /// lowered statement-by-statement and never goes through it. That's
@@ -2091,9 +2116,9 @@ impl<'a> MirLowerer<'a> {
     /// later `value.(w)` read. Restores on the error path too, so a body that
     /// fails to lower doesn't leave its names behind.
     ///
-    /// Every loop body goes through here rather than each writing the restore
-    /// out, so the next one added gets it without anyone remembering to.
-    fn lower_body_scoped(&mut self, body: &[Stmt]) -> Result<(), LoweringError> {
+    /// Every loop body goes through here rather than each writing the close
+    /// out, so the next loop added gets it without anyone remembering to.
+    pub(super) fn lower_loop_body(&mut self, body: &[Stmt], ensure_depth: usize, next: crate::BlockId) -> Result<(), LoweringError> {
         let saved = self.comptime_strings.clone();
         let saved_locals = self.locals.clone();
         self.builder.open_scope();
@@ -2104,9 +2129,16 @@ impl<'a> MirLowerer<'a> {
                 break;
             }
         }
+        let falls_through = self.builder.current_block_unterminated();
+        if falls_through {
+            self.emit_scope_cleanup(ensure_depth);
+        }
         self.comptime_strings = saved;
         self.builder.close_scope();
         self.locals = saved_locals;
+        if falls_through {
+            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: next }));
+        }
         result
     }
 
@@ -3608,10 +3640,10 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
 
-        self.lower_body_scoped(body)?;
-        self.close_loop_body(ensure_depth, check_block);
+        self.lower_loop_body(body, ensure_depth, check_block)?;
 
         self.loop_stack.pop();
         self.ensure_stack.truncate(ensure_depth);
@@ -3956,6 +3988,7 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
 
         // A fixed array can't be resized, so a plain walk over a copy of one
@@ -3977,8 +4010,7 @@ impl<'a> MirLowerer<'a> {
         // An array walked where it sits is held by its address: its own
         // bytes, not everything past them (`g.name = …` beside `g.cells`).
         let part = in_place.then(|| (0, rask_layout::size_of(&iter_ty, self.ctx.target())));
-        self.lower_held_body(held, iter_expr, mutate, in_place_binding, part, body)?;
-        self.close_loop_body(ensure_depth, inc_block);
+        self.lower_held_body(held, iter_expr, mutate, in_place_binding, part, body, ensure_depth, inc_block)?;
 
         // inc: _i = _i + 1
         self.builder.switch_to_block(inc_block);
@@ -4094,6 +4126,7 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
         if mutate {
             // Held like a vector walked with `for mutate`: the binding is lent
@@ -4103,12 +4136,11 @@ impl<'a> MirLowerer<'a> {
                 ForBinding::Single(name) => vec![(elem_slot, name.clone())],
                 ForBinding::Tuple(_) => placed_names,
             };
-            self.lower_held_body(Some(view), iter_expr, true, in_place, None, body)?;
+            self.lower_held_body(Some(view), iter_expr, true, in_place, None, body, ensure_depth, inc_block)?;
         } else {
             self.note_loop_items(binding, elem_slot, view, iter_expr);
-            self.lower_held_body(None, iter_expr, false, Vec::new(), None, body)?;
+            self.lower_held_body(None, iter_expr, false, Vec::new(), None, body, ensure_depth, inc_block)?;
         }
-        self.close_loop_body(ensure_depth, inc_block);
 
         self.builder.switch_to_block(inc_block);
         let incremented = self.builder.alloc_temp(MirType::I64);
@@ -4343,10 +4375,10 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
 
-        self.lower_body_scoped(body)?;
-        self.close_loop_body(ensure_depth, inc_block);
+        self.lower_loop_body(body, ensure_depth, inc_block)?;
 
         // counter = counter + 1, at the counter's own width: an `i64` sum
         // cut a `u128` counter above `u64::MAX` to its low half (#2273).
@@ -4605,9 +4637,9 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
-        self.lower_body_scoped(body)?;
-        self.close_loop_body(ensure_depth, inc_block);
+        self.lower_loop_body(body, ensure_depth, inc_block)?;
 
         self.builder.switch_to_block(inc_block);
         let next = self.builder.alloc_temp(start_ty);
@@ -4690,9 +4722,9 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
-        self.lower_body_scoped(body)?;
-        self.close_loop_body(ensure_depth, inc_block);
+        self.lower_loop_body(body, ensure_depth, inc_block)?;
 
         self.builder.switch_to_block(inc_block);
         let next = define(self, &ty, bin(
@@ -4828,9 +4860,9 @@ impl<'a> MirLowerer<'a> {
             exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
-        self.lower_body_scoped(body)?;
-        self.close_loop_body(ensure_depth, inc_block);
+        self.lower_loop_body(body, ensure_depth, inc_block)?;
 
         self.builder.switch_to_block(inc_block);
         let next = define(self, &wide, bin(BinOp::Add, MirOperand::Local(k), MirOperand::Constant(MirConst::Float(1.0))));
@@ -4867,10 +4899,10 @@ impl<'a> MirLowerer<'a> {
             // treats it as a dropped statement value.
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
 
-        self.lower_body_scoped(body)?;
-        self.close_loop_body(ensure_depth, loop_block);
+        self.lower_loop_body(body, ensure_depth, loop_block)?;
 
         self.loop_stack.pop();
         self.ensure_stack.truncate(ensure_depth);
@@ -4897,6 +4929,7 @@ impl<'a> MirLowerer<'a> {
         let exit_block = ctx.exit_block;
         let result_local = ctx.result_local;
         let ensure_depth = ctx.ensure_depth;
+        let scope_depth = ctx.scope_depth;
 
         if let Some(val_expr) = value {
             let (val_op, _) = self.lower_expr(val_expr)?;
@@ -4917,6 +4950,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.emit_scope_cleanup(ensure_depth);
+        self.builder.leave_scopes_above(scope_depth);
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
             target: exit_block,
         }));
@@ -4936,8 +4970,10 @@ impl<'a> MirLowerer<'a> {
         let ctx = self.find_loop(label)?;
         let continue_block = ctx.continue_block;
         let ensure_depth = ctx.ensure_depth;
+        let scope_depth = ctx.scope_depth;
 
         self.emit_scope_cleanup(ensure_depth);
+        self.builder.leave_scopes_above(scope_depth);
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
             target: continue_block,
         }));
@@ -5047,6 +5083,7 @@ impl<'a> MirLowerer<'a> {
             exit_block: setup.exit_block,
             result_local: None,
             ensure_depth,
+            scope_depth: self.builder.scope_depth(),
         });
 
         // A fixed array is held too: its items are read where they sit, so
@@ -5067,9 +5104,7 @@ impl<'a> MirLowerer<'a> {
         if lends {
             self.note_loop_items(for_binding, elem_slot, setup.collection, chain.source);
         }
-        self.lower_held_body(held, chain.source, false, Vec::new(), None, body)?;
-
-        self.close_loop_body(ensure_depth, setup.inc_block);
+        self.lower_held_body(held, chain.source, false, Vec::new(), None, body, ensure_depth, setup.inc_block)?;
         self.loop_stack.pop();
         self.ensure_stack.truncate(ensure_depth);
 
