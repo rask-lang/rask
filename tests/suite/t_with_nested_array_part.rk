@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `with` on an element of an array inside an element an outer `with`
+// holds is a part of that element, not a second name for it (#3202).
+
+struct Big { a: i64 }
+struct Outer { bs: [Big; 2] }
+
+test "a nested with on an inner array element writes through" {
+    mut arr = [Outer(bs: [Big(a: 1), Big(a: 2)]), Outer(bs: [Big(a: 3), Big(a: 4)])]
+    with arr[1] as o {
+        with o.bs[0] as e {
+            e.a = 9
+        }
+    }
+    assert arr[1].bs[0].a == 9
+    assert arr[1].bs[1].a == 4
+    assert arr[0].bs[0].a == 1
+}
+
+test "the same inner element twice still panics" {
+    mut note = ""
+    using Multitasking {
+        let h = spawn {
+            mut arr = [Outer(bs: [Big(a: 1), Big(a: 2)]), Outer(bs: [Big(a: 3), Big(a: 4)])]
+            with arr[1].bs[0] as p {
+                with arr[1].bs[0] as q { q.a = 7 }
+                p.a += 0
+            }
+            return arr[1].bs[0].a
+        }
+        match h.join() {
+            i64 as _ => {},
+            JoinError.Panicked(msg) => { note = msg },
+        }
+    }
+    assert note.contains("duplicate key in same collection")
+}

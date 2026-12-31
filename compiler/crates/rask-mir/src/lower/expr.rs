@@ -27,6 +27,10 @@ pub(super) struct PlacedElement {
     /// index (a Vec element).
     by_slot: bool,
     slot: LocalId,
+    /// The element's type. Two slots at one address are one element only
+    /// when this matches too: `arr[1]` and `arr[1].bs[0]` start at the same
+    /// byte, and the second is a part of the first, not a second name for it.
+    elem: MirType,
 }
 use rask_types::Type;
 use rask_ast::{
@@ -7045,7 +7049,7 @@ impl<'a> MirLowerer<'a> {
                         if let MirOperand::Local(c) = &collection {
                             holds.push((*c, Self::held_name(&binding.source), binding.source.span, (local, binding.name.clone())));
                         }
-                        self.locals.insert(binding.name.clone(), (local, elem_ty));
+                        self.locals.insert(binding.name.clone(), (local, elem_ty.clone()));
                         if read_only {
                             self.read_only_withs.insert(local);
                         }
@@ -7053,14 +7057,14 @@ impl<'a> MirLowerer<'a> {
                         if !map {
                             elements.push((&binding.source, slot));
                         }
-                        placed.push(PlacedElement { collection, at, by_slot: map, slot });
+                        placed.push(PlacedElement { collection, at, by_slot: map, slot, elem: elem_ty.clone() });
                     }
                     (None, Some((addr, elem_ty))) => {
                         let local = self.builder.alloc_local(binding.name.clone(), elem_ty.clone());
                         if let Some((at, size)) = array_holds.pop() {
                             part_holds.push((at, size, Self::held_name(&binding.source), binding.source.span, (local, binding.name.clone())));
                         }
-                        self.locals.insert(binding.name.clone(), (local, elem_ty));
+                        self.locals.insert(binding.name.clone(), (local, elem_ty.clone()));
                         if read_only {
                             self.read_only_withs.insert(local);
                         }
@@ -7068,7 +7072,7 @@ impl<'a> MirLowerer<'a> {
                         self.bind_place(local, slot);
                         elements.push((&binding.source, slot));
                         let none = MirOperand::Constant(MirConst::Int(0));
-                        placed.push(PlacedElement { collection: none.clone(), at: none, by_slot: true, slot });
+                        placed.push(PlacedElement { collection: none.clone(), at: none, by_slot: true, slot, elem: elem_ty.clone() });
                     }
                     (None, None) => {
                         let (val, val_ty) = self.lower_expr(&binding.source)?;
@@ -7207,12 +7211,14 @@ impl<'a> MirLowerer<'a> {
     /// the slots the lookups returned are compared instead.
     ///
     /// An element an enclosing `with` holds open counts the same way, so
-    /// `with v[i] as a { with v[j] as b { … } }` panics when `i == j`.
+    /// `with v[i] as a { with v[j] as b { … } }` panics when `i == j`. A
+    /// slot inside an open one is a part of it, not the same element
+    /// (#3202): `with arr[1] as o { with o.bs[0] as e { … } }`.
     fn emit_with_alias_check(&mut self, placed: &[PlacedElement]) {
         let open = self.open_with_elements.clone();
         for (j, later) in placed.iter().enumerate() {
             for earlier in open.iter().chain(&placed[..j]) {
-                if earlier.by_slot != later.by_slot {
+                if earlier.by_slot != later.by_slot || (later.by_slot && earlier.elem != later.elem) {
                     continue;
                 }
                 let same = if later.by_slot {
