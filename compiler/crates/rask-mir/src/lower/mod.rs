@@ -3407,23 +3407,17 @@ impl<'a> MirLowerer<'a> {
             name: const_slot_name(name),
         }));
 
+        // An aggregate's slot holds its heap address; reading through it
+        // copies the value out of the block (codegen copies an aggregate
+        // destination from the address the rvalue gives). Read as `local =
+        // heap_ptr`, an optional const looked like a plain pointer being
+        // wrapped, and `const OPT: i64? = pick()` read back `Some(<address>)`
+        // (#3077).
         let local_id = self.builder.alloc_local(name.to_string(), ty.clone());
-        if ty.passed_by_address() {
-            let heap = self.builder.alloc_temp(MirType::Ptr);
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: heap,
-                rvalue: MirRValue::Deref(MirOperand::Local(addr)),
-            }));
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: local_id,
-                rvalue: MirRValue::Use(MirOperand::Local(heap)),
-            }));
-        } else {
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: local_id,
-                rvalue: MirRValue::Deref(MirOperand::Local(addr)),
-            }));
-        }
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: local_id,
+            rvalue: MirRValue::Deref(MirOperand::Local(addr)),
+        }));
         self.locals.insert(name.to_string(), (local_id, ty.clone()));
         self.builder.note_const(local_id);
         (local_id, ty)

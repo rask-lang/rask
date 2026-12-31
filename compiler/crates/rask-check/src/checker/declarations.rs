@@ -6,7 +6,6 @@ use rask_ast::decl::{Decl, DeclKind, EnumDecl, FnDecl, ImplDecl, StructDecl, Int
 use rask_types::{TypeDef, MethodSig, SelfParam};
 use rask_ast::ty::ParamMode;
 use super::errors::{HoldsItself, TypeError};
-use super::inference::TypeConstraint;
 use super::parse_type::resolve_type_expr;
 use rask_ast::ty::TypeExpr;
 use super::TypeChecker;
@@ -4746,11 +4745,16 @@ impl TypeChecker {
                     (self.infer_expr(&c.init), None)
                 };
                 if let Some(declared) = declared_ty {
-                    self.ctx.add_constraint(TypeConstraint::Equal(
-                        declared.clone(),
+                    // The written type is the initializer's target, as a
+                    // `let` annotation is: `const OPT: i64? = 45` wraps the
+                    // 45 (#3078).
+                    self.coerce_into(
+                        rask_ast::coercion::CoercionSite::AnnotatedBinding,
                         init_ty,
+                        declared.clone(),
+                        Some(c.init.id),
                         decl.span,
-                    ));
+                    );
                     self.const_types.insert(decl.id, declared.clone());
                     self.define_local_module_const(c.name.clone(), declared);
                 } else {
