@@ -466,10 +466,19 @@ impl Program {
             }
             capture_writes = next;
         }
-        let link_kills = frames
-            .iter()
-            .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges, &capture_writes)?)))
-            .collect();
+        // A closure deletes what a closure it makes and calls deletes: grow
+        // to a fixpoint. A closure can't call itself, so nesting depth bounds it.
+        let mut link_kills: HashMap<FuncId, dead_links::Kill> = HashMap::new();
+        loop {
+            let next: HashMap<FuncId, dead_links::Kill> = frames
+                .iter()
+                .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges, &capture_writes, &link_kills)?)))
+                .collect();
+            if next == link_kills {
+                break;
+            }
+            link_kills = next;
+        }
         let call_flows = dead_links::call_flows_of(&frames);
         let (fresh_closures, opaque_fn_use) = tasks::fresh_and_opaque(fns);
         let mut program = Program {
@@ -880,6 +889,15 @@ impl<'a> Frame<'a> {
                                 if !frame.places.contains_key(dst) {
                                     frame.places.insert(*dst, Place { len: 8, loaded: true, ..p });
                                 }
+                            }
+                            // `_v = *hv` of a `Heap<Vec<T>>` is the box's
+                            // payload, read once per use: `hv[0]` and
+                            // `(*hv).clear()` each load their own copy. Both
+                            // are the same bytes of the block, so the clear
+                            // reaches the view the first one gave.
+                            else if matches!(frame.ty_of(*s), Some(MirType::Heap(_))) && !frame.places.contains_key(dst) {
+                                let p = frame.past(*s, frame.place(*s));
+                                frame.places.insert(*dst, Place { loaded: true, ..p });
                             }
                         }
                         if matches!(rvalue, MirRValue::Field { .. }) {
@@ -1399,6 +1417,25 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// `r` as bytes of what its root is bound to, when the root is a name
+    /// bound to a place: `with arr[1] as e` and `for mutate e in arr` on a
+    /// fixed array bind `e` to the element where it sits, so `e.v = …`
+    /// writes `arr`'s bytes and a view of `arr[1].v` taken before the block
+    /// sees it (#3049). The place can be inside another binding (`with
+    /// arr[1] as o { with o.bs[0] as e { … } }`), so this follows each
+    /// binding out to a root that isn't one. Anything else is `r` itself.
+    fn unbound(&self, r: Region) -> Region {
+        let mut r = r;
+        let mut seen = HashSet::new();
+        while let Some(&a) = self.place_bound.get(&r.root).filter(|a| self.places.contains_key(a)) {
+            if !seen.insert(r.root) {
+                break;
+            }
+            r = self.handed(a, r.block, r.off, r.len);
+        }
+        r
+    }
+
     /// `pointee`, when `reach` allows it, as `written_if`.
     fn pointee_if(&self, reach: Reach, addr: LocalId, off: u32, len: u32) -> Option<Region> {
         let p = self.past(addr, self.place(addr));
@@ -1429,7 +1466,7 @@ impl<'a> Frame<'a> {
                     out.extend(self.pointee_if(reach, *a, 0, len));
                 }
             }
-            MirStmtKind::Call { args, .. } | MirStmtKind::ClosureCall { args, .. } => {
+            MirStmtKind::Call { args, .. } | MirStmtKind::ClosureCall { args, .. } | MirStmtKind::InterfaceCall { args, .. } => {
                 let wrote = match reach {
                     Reach::May => Wrote::Bytes,
                     Reach::Sure => Wrote::Fills,
@@ -1694,9 +1731,11 @@ impl<'a> Frame<'a> {
                     MirOperand::Constant(MirConst::Int(i)) => u32::try_from(*i).ok().and_then(|i| i.checked_mul(*elem_size)),
                     _ => None,
                 };
+                // Through a `Heap` the elements are in its block, where a
+                // read of `hb[i]` placed them (#3143).
                 out.push(match at {
-                    Some(at) => self.written(*base, at, *elem_size),
-                    None => self.written(*base, 0, u32::MAX),
+                    Some(at) => self.pointee(*base, at, *elem_size),
+                    None => self.pointee(*base, 0, u32::MAX),
                 });
             }
             _ => {}
@@ -1735,17 +1774,37 @@ impl<'a> Frame<'a> {
     /// What `replaces` says the function a call runs writes over, what it
     /// changes there, and the function's name. A closure's first parameter
     /// is its environment; a write through one of its by-reference captures
-    /// lands in the variable captured.
+    /// lands in the variable captured. A closure handed to the call as an
+    /// argument may be run by the callee (`run(|| s.a = …)` with `run`
+    /// calling its `f: func()`), so its writes count too, except that
+    /// nothing says it surely runs: it fills nothing.
     fn through_call<'s>(&'s self, replaces: &'s Replaces, stmt: &'s MirStmt) -> impl Iterator<Item = (Region, Wrote, FuncId)> + 's {
         let (body, args, first, captures): (Option<FuncId>, &[MirOperand], usize, &[ClosureCapture]) = match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => (func.func_id(), args, 0, &[]),
             MirStmtKind::ClosureCall { closure, args, .. } => match self.closure_fn.get(closure) {
                 Some((f, caps)) => (Some(*f), args, 1, caps),
-                None => (None, &[], 0, &[]),
+                None => (None, args, 0, &[]),
             },
+            // `r.run(|| …)` on an `any Runner`: which body runs isn't known,
+            // but the closure handed to it may run there.
+            MirStmtKind::InterfaceCall { args, .. } => (None, args, 0, &[]),
             _ => (None, &[], 0, &[]),
         };
-        body.and_then(|b| Some((b, replaces.get(&b)?))).into_iter().flat_map(|(b, w)| w.iter().map(move |e| (b, e))).filter_map(move |(name, &(via, block, off, len, w))| {
+        let handed = self.handed_closures(args).flat_map(move |(f, caps)| {
+            self.through_body(replaces, f, &[], 1, caps).filter(|(_, w, _)| *w != Wrote::Fills)
+        });
+        body.into_iter().flat_map(move |b| self.through_body(replaces, b, args, first, captures)).chain(handed)
+    }
+
+    /// The closures with a body this frame knows among `args`.
+    fn handed_closures<'s>(&'s self, args: &'s [MirOperand]) -> impl Iterator<Item = (FuncId, &'a [ClosureCapture])> + 's {
+        args.iter().filter_map(uses::operand_local).filter_map(|a| self.closure_fn.get(&a).copied())
+    }
+
+    /// `through_call` for one body `b` run with `args`, the first
+    /// `first` of its parameters not among them.
+    fn through_body<'s>(&'s self, replaces: &'s Replaces, b: FuncId, args: &'s [MirOperand], first: usize, captures: &'s [ClosureCapture]) -> impl Iterator<Item = (Region, Wrote, FuncId)> + 's {
+        replaces.get(&b).into_iter().flatten().filter_map(move |&(via, block, off, len, w)| {
             let a = match via {
                 Through::Param(i) => match i.checked_sub(first).and_then(|j| args.get(j)) {
                     Some(MirOperand::Local(a)) => *a,
@@ -1761,7 +1820,7 @@ impl<'a> Frame<'a> {
             }
             // Bytes the callee writes through a `[T]` are the source's
             // elements, wherever in the view they fall.
-            Some((self.view_target(a).unwrap_or_else(|| self.handed(a, block, off, len)), w, name))
+            Some((self.view_target(a).unwrap_or_else(|| self.handed(a, block, off, len)), w, b))
         })
     }
 
@@ -3820,7 +3879,7 @@ fn run_block(
         for l in used {
             read(l, stmt.span, state, report);
         }
-        for w in frame.refills(stmt, replaces, Reach::May) {
+        for w in frame.refills(stmt, replaces, Reach::May).into_iter().map(|w| frame.unbound(w)) {
             for &v in frame.func.views.keys() {
                 if frame.region(v).is_some_and(|r| r.overlaps(w))
                     || frame.slot_region(v).is_some_and(|r| r.overlaps(w))

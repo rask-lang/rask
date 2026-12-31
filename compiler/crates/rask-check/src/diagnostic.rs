@@ -767,7 +767,7 @@ impl ToDiagnostic for crate::TypeError {
                 // `Heap` has no methods at all, so "check available methods on
                 // `Heap`" is a dead end. Allocation is an operator and reading
                 // is a dereference — say that instead (mem.heap/HP3).
-                if matches!(ty, crate::Type::UnresolvedGeneric { name, .. } | crate::Type::UnresolvedNamed(name) if name == "Heap") {
+                if matches!(ty, crate::Type::Heap(_)) {
                     return diag
                         .with_help("`Heap` has no methods — `Heap(expr)` allocates and `*ptr` reads")
                         .with_fix("let ptr = Heap(expr)")

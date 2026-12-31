@@ -876,6 +876,7 @@ void     rask_vec_debug(RaskStr *out, const RaskVec *src, int64_t kind);
 // a constructor below.
 
 typedef struct RaskMap RaskMap;
+typedef struct RaskMapWalk RaskMapWalk;
 
 typedef uint64_t (*RaskHashFn)(const void *key, int64_t key_size);
 typedef int      (*RaskEqFn)(const void *a, const void *b, int64_t key_size);
@@ -1095,6 +1096,12 @@ int64_t   rask_map_holds_struct_links(RaskMap *m);
 // values that hold links, bare or inside a struct.
 int64_t   rask_map_keys_hold_links(const RaskMap *m);
 void      rask_map_key_links(const RaskMap *m, char *key, RaskLinkSlotFn fn, void *ctx);
+void      rask_map_quiet_key_vecs(RaskMap *m);
+RaskMapWalk *rask_map_walk_open(RaskMap *m);
+int64_t   rask_map_walk_gone(RaskMapWalk *w, int64_t i);
+void      rask_map_walk_close(RaskMapWalk *w);
+void      rask_vec_set_in_key(RaskVec *v, int32_t on);
+int32_t   rask_vec_in_key(const RaskVec *v);
 void      rask_map_each_key_link(RaskMap *m, RaskLinkSlotFn fn, void *ctx);
 int64_t   rask_map_values_are_links(RaskMap *m);
 const RaskElemStrs *rask_map_val_strs(const RaskMap *m);

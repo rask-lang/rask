@@ -58,10 +58,6 @@ pub struct ScopeTree {
     /// (`csv_shape<Row>`). While set, a name the chain doesn't have is looked
     /// up in the root scope last, so the stdlib's own names still win.
     see_root: bool,
-    /// Top-level symbols the code resolving now can't see: the stdlib's
-    /// private declarations, while program code resolves. By symbol, not
-    /// name, so a program's own `hex_digit` still answers.
-    hidden_symbols: std::collections::HashSet<SymbolId>,
 }
 
 impl ScopeTree {
@@ -83,7 +79,6 @@ impl ScopeTree {
             scopes: vec![global, root],
             current: ScopeId::GLOBAL,
             see_root: false,
-            hidden_symbols: std::collections::HashSet::new(),
         }
     }
 
@@ -171,9 +166,6 @@ impl ScopeTree {
     pub fn lookup(&self, name: &str) -> Option<SymbolId> {
         for scope in self.chain() {
             if let Some(&symbol) = scope.bindings.get(name) {
-                if scope.parent.is_none() && self.hidden_symbols.contains(&symbol) {
-                    return None;
-                }
                 return Some(symbol);
             }
         }
@@ -186,25 +178,10 @@ impl ScopeTree {
         std::mem::replace(&mut self.see_root, on)
     }
 
-    /// Hide these top-level symbols until the next call.
-    pub fn set_hidden_symbols(
-        &mut self,
-        symbols: std::collections::HashSet<SymbolId>,
-    ) -> std::collections::HashSet<SymbolId> {
-        std::mem::replace(&mut self.hidden_symbols, symbols)
-    }
-
     /// Every name visible from the current scope, innermost first.
     pub fn visible_names(&self) -> impl Iterator<Item = &str> {
         self.chain()
-            .flat_map(move |scope| {
-                let global = scope.parent.is_none();
-                scope
-                    .bindings
-                    .iter()
-                    .filter(move |(_, sym)| !(global && self.hidden_symbols.contains(*sym)))
-                    .map(|(n, _)| n.as_str())
-            })
+            .flat_map(|scope| scope.bindings.keys().map(String::as_str))
     }
 
     /// Define a name in the current scope.

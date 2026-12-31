@@ -501,21 +501,6 @@ impl<'a> Monomorphizer<'a> {
             }
         }
 
-        // TR1–TR3: object-compatible methods per interface — a method drops out if
-        // it declares its own type params (TR3) or returns Self (TR2), matching
-        // the vtable layout in codegen.
-        let mut interface_methods: HashMap<String, Vec<String>> = HashMap::new();
-        for decl in decls {
-            if let DeclKind::Interface(t) = &decl.kind {
-                let compatible = t.methods.iter()
-                    .filter(|m| m.type_params.is_empty()
-                        && !m.ret_ty.as_ref().is_some_and(|t| t.is_name("Self")))
-                    .map(|m| m.name.clone())
-                    .collect();
-                interface_methods.insert(t.name.clone(), compatible);
-            }
-        }
-
         let mut mono = Self {
             fn_table,
             method_table,
@@ -552,7 +537,7 @@ impl<'a> Monomorphizer<'a> {
             instance_args: Vec::new(),
             instance_projections: HashMap::new(),
             in_instance: false,
-            interface_methods,
+            interface_methods: HashMap::new(),
             interface_coercions: HashMap::new(),
             decls,
             symbols: crate::Symbols { by_decl: HashMap::new(), owners: method_owners, instantiable: HashSet::new(), instances: HashMap::new() },
@@ -574,8 +559,8 @@ impl<'a> Monomorphizer<'a> {
         let mut mono = Self::new(decls, &typed.call_type_args, &typed.conformance_interfaces, &typed.link_symbols);
         mono.typed = Some(typed);
         // One method list per interface declaration, keyed the way MIR and the
-        // vtables name it. Read off the declarations by name, a program's
-        // `interface Writer` and the stdlib's shared one entry (#1426).
+        // vtables name it, so a program's `interface Writer` and the stdlib's
+        // get one each (#1426).
         mono.interface_methods = rask_check::interface_vtable_methods(&typed.types);
         mono.bind_methods_by_type(typed);
         // Again: methods are filed by type now.
@@ -1258,6 +1243,7 @@ impl<'a> Monomorphizer<'a> {
             // `Two<*c_int, string>` is its own instance (#2444): a method
             // on it has to be too, or its body expects the shared layout.
             Type::RawPtr(inner) => Some(Type::RawPtr(Box::new(Self::nameable_type(inner, types)?))),
+            Type::Heap(inner) => Some(Type::Heap(Box::new(Self::nameable_type(inner, types)?))),
             Type::ArrayView(elem) => Some(Type::ArrayView(Box::new(Self::nameable_type(elem, types)?))),
             Type::Union(members) => Some(Type::Union(
                 members.iter().map(|m| Self::nameable_type(m, types)).collect::<Option<_>>()?,
@@ -1532,6 +1518,7 @@ impl<'a> Monomorphizer<'a> {
                     self.queue_decode_defaults(t, seen);
                 }
             }
+            Type::Heap(inner) => self.queue_decode_defaults(inner, seen),
             // A claim builds either side of a `T or E`.
             Type::Result { ok, err } => {
                 self.queue_decode_defaults(ok, seen);
@@ -1698,11 +1685,6 @@ impl<'a> Monomorphizer<'a> {
                     _ => {}
                 }
             }
-            Type::UnresolvedNamed(name) => {
-                if let Some(id) = typed.types.get_type_id(name) {
-                    self.queue_custom_encodes(&Type::Named(id), seen);
-                }
-            }
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
                 // `type Tree<T> = Vec<Tree<T>>` holds itself.
                 if !seen.insert(ty.clone()) || !self.codec_enter(ty) {
@@ -1719,7 +1701,7 @@ impl<'a> Monomorphizer<'a> {
                 self.codec_path.pop();
             }
             Type::Result { ok, .. } => self.queue_custom_encodes(ok, seen),
-            Type::Array { elem, .. } => self.queue_custom_encodes(elem, seen),
+            Type::Array { elem, .. } | Type::Heap(elem) => self.queue_custom_encodes(elem, seen),
             Type::Tuple(elems) => {
                 for e in elems {
                     self.queue_custom_encodes(e, seen);
@@ -1914,17 +1896,12 @@ impl<'a> Monomorphizer<'a> {
                     self.note_debug_parts(&t, seen);
                 }
             }
-            // A field's own spelling of a declared type.
-            Type::UnresolvedNamed(name) => {
-                if let Some(id) = typed.types.get_type_id(name) {
-                    self.note_debug_parts(&Type::Named(id), seen);
-                }
-            }
             Type::UnresolvedGeneric { args, .. } => {
                 for rask_types::GenericArg::Type(t) in args {
                     self.note_debug_parts(t, seen);
                 }
             }
+            Type::Heap(inner) => self.note_debug_parts(inner, seen),
             Type::Result { ok, err } => {
                 self.note_debug_parts(ok, seen);
                 self.note_debug_parts(err, seen);

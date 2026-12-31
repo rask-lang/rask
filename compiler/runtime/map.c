@@ -51,8 +51,31 @@ struct RaskMap {
     // Whether values hold links inside them; see `RaskVec.links`.
     int32_t links;
     // Whether keys hold links: 0 not at all, 1 the key is one, 2 inside it (a
-    // tuple or struct key). Fixed by `key_strs`, so set at construction.
+    // tuple or struct key, or a vector the key holds). Fixed by `key_strs`, so
+    // set at construction.
     int32_t key_links;
+    // Loops walking a snapshot of the entries right now, newest first. A
+    // delete in the body drops entries the snapshot still points into, so
+    // while one is open a dropped entry's key and value go to `grave`, released
+    // when the last loop ends, and each walk marks the entry gone so the loop
+    // skips it.
+    RaskMapWalk *walks;
+    char   *grave;
+    int64_t grave_len;
+    int64_t grave_cap;
+    // Freed while a loop still walks it: the entries are in the grave and the
+    // last walk to close frees the rest.
+    int     freed_in_walk;
+};
+
+struct RaskMapWalk {
+    RaskMapWalk *prev;
+    RaskMap     *map;
+    // The snapshot's entries by table slot, in snapshot order (ascending),
+    // and which of them were dropped since.
+    int64_t     *slots;
+    uint8_t     *gone;
+    int64_t      len;
 };
 
 // ─── Hash seed ───────────────────────────────────────────────
@@ -363,14 +386,99 @@ int64_t rask_map_keys_hold_links(const RaskMap *m) {
     return m && m->key_links != 0;
 }
 
+// Whether an element described by `s` can hold a link, itself or through a
+// vector it holds.
+static int strs_reach_links(const RaskElemStrs *s) {
+    for (int64_t i = 0; s->offsets && i < s->count; i++) {
+        uint32_t kind = (uint32_t)s->offsets[i] >> RASK_OWNED_KIND_SHIFT;
+        if (kind == RASK_OWNED_LINK || kind == RASK_OWNED_REQUIRED_LINK
+            || kind == RASK_OWNED_ELEM_LINK || kind == RASK_OWNED_VEC) return 1;
+    }
+    return 0;
+}
+
+typedef struct {
+    RaskLinkSlotFn fn;
+    void *ctx;
+} KeyLinkWalk;
+
+// Each link slot inside a vector a key holds, at any depth. A `Map` isn't
+// Hashable, so no key holds one.
+static void key_vec_links(void **slot, uint32_t kind, void *ctx) {
+    if (kind != RASK_OWNED_VEC) return;
+    RaskVec *v = (RaskVec *)*slot;
+    if (!v) return;
+    const RaskElemStrs *s = rask_vec_elem_strs(v);
+    if (!strs_reach_links(s)) return;
+    KeyLinkWalk *w = (KeyLinkWalk *)ctx;
+    int bare = rask_elem_strs_are_links(s) != 0;
+    for (int64_t i = 0; i < rask_vec_len(v); i++) {
+        char *e = rask_vec_get_unchecked(v, i);
+        if (bare) {
+            w->fn((void **)e, w->ctx);
+            continue;
+        }
+        rask_elem_links(e, s, w->fn, w->ctx);
+        rask_elem_containers(e, s, key_vec_links, ctx);
+    }
+}
+
 // Every link slot in one key: the key itself when it is a link, or each slot
-// its description lists when it holds links inside (a tuple or struct key).
+// its description lists when it holds links inside (a tuple or struct key),
+// and each link in a vector the key holds. All of them are the map's: a
+// delete drops the entry rather than changing the key (mem.racks/RK15).
 void rask_map_key_links(const RaskMap *m, char *key, RaskLinkSlotFn fn, void *ctx) {
     if (!m || !key) return;
     if (m->key_links == 1) {
         fn((void **)key, ctx);
     } else if (m->key_links == 2) {
         rask_elem_links(key, &m->key_strs, fn, ctx);
+        KeyLinkWalk w = { fn, ctx };
+        rask_elem_containers(key, &m->key_strs, key_vec_links, &w);
+    }
+}
+
+// Each vector holding links inside a key, at any depth, outer ones first.
+static void key_vecs(void **slot, uint32_t kind, void *ctx) {
+    if (kind != RASK_OWNED_VEC) return;
+    RaskVec *v = (RaskVec *)*slot;
+    if (!v) return;
+    const RaskElemStrs *s = rask_vec_elem_strs(v);
+    if (!strs_reach_links(s)) return;
+    ((void (*)(RaskVec *))ctx)(v);
+    if (rask_elem_strs_are_links(s)) return;
+    for (int64_t i = 0; i < rask_vec_len(v); i++) {
+        rask_elem_containers(rask_vec_get_unchecked(v, i), s, key_vecs, ctx);
+    }
+}
+
+static void each_key_vec(const RaskMap *m, char *key, void (*fn)(RaskVec *)) {
+    if (m->key_links == 2) rask_elem_containers(key, &m->key_strs, key_vecs, (void *)fn);
+}
+
+// A vector inside a key stops keeping records of its own: the map's records
+// cover its links, so a delete drops the entry instead of removing an element
+// and changing the key in place (#3066). Run when the key goes in, before the
+// map records the links.
+static void key_vec_quiet(RaskVec *v) {
+    rask_link_forget_vec(v);
+    rask_vec_set_in_key(v, 1);
+}
+
+static void key_vecs_quiet(const RaskMap *m, char *key) {
+    each_key_vec(m, key, key_vec_quiet);
+}
+
+// The key is the caller's again, so its vectors keep their own links in step.
+static void key_vec_handed_back(RaskVec *v) {
+    rask_vec_set_in_key(v, 0);
+    rask_link_register_vec(v);
+}
+
+void rask_map_quiet_key_vecs(RaskMap *m) {
+    if (!m || m->key_links != 2) return;
+    for (int64_t i = 0; i < m->cap; i++) {
+        if (m->states[i] == MAP_OCCUPIED) key_vecs_quiet(m, m->keys + i * m->key_size);
     }
 }
 
@@ -395,6 +503,7 @@ static void register_key_slot_cb(void **slot, void *ctx) {
 // the caller: only the map knows whether the key was new or already counted.
 static void map_register_key(RaskMap *m, const void *key) {
     if (m->key_links == 0) return;
+    key_vecs_quiet(m, (char *)key);
     rask_map_key_links(m, (char *)key, register_key_slot_cb, m);
 }
 
@@ -402,7 +511,8 @@ static int32_t key_links_of(const RaskElemStrs *s) {
     if (rask_elem_strs_are_links(s)) return 1;
     for (int64_t i = 0; s->offsets && i < s->count; i++) {
         uint32_t kind = (uint32_t)s->offsets[i] >> RASK_OWNED_KIND_SHIFT;
-        if (kind == RASK_OWNED_LINK || kind == RASK_OWNED_REQUIRED_LINK) return 2;
+        if (kind == RASK_OWNED_LINK || kind == RASK_OWNED_REQUIRED_LINK
+            || kind == RASK_OWNED_VEC) return 2;
     }
     return 0;
 }
@@ -495,10 +605,27 @@ RaskMap *rask_map_new_link_keys_cap(int64_t key_size, int64_t val_size, int64_t 
 
 // Releases every string the keys and values hold, then the map itself. The two
 // maps came from the constructor — see `RaskElemStrs`.
+static void map_bury(RaskMap *m, int64_t slot, char *key, char *value);
+
 void rask_map_free(RaskMap *m) {
     if (!m) return;
     map_check_no_borrows(m, "free");
     if (m->link_edges) rask_link_holder_died(&m->link_edges);
+    // A delete inside a loop over this map can free it (the map sits in the
+    // deleted node, or in an entry the delete drops). Every entry goes to the
+    // grave, so the loop skips the rest and its current entry stays readable,
+    // and the walk that closes last frees the map.
+    if (m->walks) {
+        for (int64_t i = 0; m->states && i < m->cap; i++) {
+            if (m->states[i] != MAP_OCCUPIED) continue;
+            m->states[i] = MAP_TOMBSTONE;
+            m->len--;
+            m->tombstones++;
+            map_bury(m, i, m->keys + i * m->key_size, m->vals + i * m->val_size);
+        }
+        m->freed_in_walk = 1;
+        return;
+    }
     int has_key = m->key_strs.offsets && m->key_strs.count > 0;
     int has_val = m->val_strs.offsets && m->val_strs.count > 0;
     if ((has_key || has_val) && m->states) {
@@ -518,6 +645,7 @@ void rask_map_free(RaskMap *m) {
     if (m->keys) rask_realloc(m->keys, rask_safe_mul(m->cap, m->key_size), 0);
     if (m->vals) rask_realloc(m->vals, rask_safe_mul(m->cap, m->val_size), 0);
     if (m->displaced) rask_realloc(m->displaced, m->val_size, 0);
+    if (m->grave) rask_realloc(m->grave, rask_safe_mul(m->grave_cap, m->key_size + m->val_size), 0);
     rask_realloc(m, (int64_t)sizeof(RaskMap), 0);
 }
 
@@ -707,17 +835,18 @@ void *rask_map_take(RaskMap *m, const void *key) {
             m->states[slot] = MAP_TOMBSTONE;
             m->len--;
             m->tombstones++;
+            // The value leaves with its links; the map's records on their
+            // nodes count one entry fewer (#1818). Counted while the key is
+            // still whole: a vector inside it is read for its links.
+            if (m->link_edges) {
+                rask_link_entry_gone(m, m->keys + slot * m->key_size,
+                                     m->vals + slot * m->val_size);
+            }
             // The value goes to the caller. The key the map stored is nobody's
             // once the entry is gone, and the caller's own `key` is a separate
             // buffer that stays theirs (#1873).
             rask_owned_release_all(m->keys + slot * m->key_size,
                                    m->key_strs.offsets, m->key_strs.count);
-            // The value leaves with its links; the map's records on their
-            // nodes count one entry fewer (#1818).
-            if (m->link_edges) {
-                rask_link_entry_gone(m, m->keys + slot * m->key_size,
-                                     m->vals + slot * m->val_size);
-            }
             return m->vals + slot * m->val_size;
         }
     }
@@ -874,6 +1003,9 @@ RaskVec *rask_map_take_all(RaskMap *m, int64_t voff, int64_t stride,
     char *pair = (char *)rask_alloc(stride);
     for (int64_t i = 0; i < m->cap; i++) {
         if (m->states[i] == MAP_OCCUPIED) {
+            // A vector inside the key is the caller's again, so it keeps its
+            // own links in step from here on.
+            each_key_vec(m, m->keys + i * m->key_size, key_vec_handed_back);
             memset(pair, 0, (size_t)stride);
             memcpy(pair, m->keys + i * m->key_size, (size_t)m->key_size);
             memcpy(pair + voff, m->vals + i * m->val_size, (size_t)m->val_size);
@@ -884,6 +1016,8 @@ RaskVec *rask_map_take_all(RaskMap *m, int64_t voff, int64_t stride,
     rask_free(pair);
     m->len = 0;
     m->tombstones = 0;
+    // Empty now, so it names nothing.
+    if (m->link_edges) rask_link_holder_died(&m->link_edges);
     return v;
 }
 
@@ -904,11 +1038,6 @@ RaskMap *rask_map_clone(const RaskMap *m) {
     // one references of its own. Nothing reads `dst` before that: the drain
     // finishes inside the outermost clone.
     rask_clone_contents(RASK_CLONE_MAP, dst);
-    // The copy holds the source's links, and the rack has to hear about it or
-    // a delete leaves the copy naming a freed node (#1972).
-    if (rask_map_values_are_links(dst) || rask_map_keys_hold_links(dst)) {
-        rask_link_register_map(dst);
-    }
     return dst;
 }
 
@@ -916,6 +1045,79 @@ RaskMap *rask_map_clone(const RaskMap *m) {
 // (mem.racks/RK3), or one naming another rack when a rack moves to another
 // task (RK24).
 //
+// An entry dropped while a loop walks a snapshot of the map: each walk marks
+// it gone, and its key and value wait in the grave for the last walk to end.
+static void map_bury(RaskMap *m, int64_t slot, char *key, char *value) {
+    for (RaskMapWalk *w = m->walks; w; w = w->prev) {
+        int64_t lo = 0, hi = w->len;
+        while (lo < hi) {
+            int64_t mid = lo + (hi - lo) / 2;
+            if (w->slots[mid] < slot) lo = mid + 1; else hi = mid;
+        }
+        if (lo < w->len && w->slots[lo] == slot) w->gone[lo] = 1;
+    }
+    // The key is no map's now but the loop still reads it, so its vectors
+    // keep their own links again: the delete under way removes the node from
+    // them as it would from any vector.
+    each_key_vec(m, key, key_vec_handed_back);
+    int64_t entry = m->key_size + m->val_size;
+    if (m->grave_len == m->grave_cap) {
+        int64_t cap = m->grave_cap ? m->grave_cap * 2 : 4;
+        m->grave = (char *)rask_realloc(m->grave, rask_safe_mul(m->grave_cap, entry),
+                                        rask_safe_mul(cap, entry));
+        m->grave_cap = cap;
+    }
+    char *at = m->grave + m->grave_len * entry;
+    memcpy(at, key, (size_t)m->key_size);
+    memcpy(at + m->key_size, value, (size_t)m->val_size);
+    m->grave_len++;
+}
+
+// `for entry in m` over a map whose entries a delete can drop: opened once the
+// snapshot is taken, so slot order here is snapshot order.
+RaskMapWalk *rask_map_walk_open(RaskMap *m) {
+    RaskMapWalk *w = (RaskMapWalk *)rask_alloc(sizeof(RaskMapWalk));
+    *w = (RaskMapWalk){ .prev = NULL, .map = m };
+    if (!m) return w;
+    int64_t n = m->len > 0 ? m->len : 1;
+    w->slots = (int64_t *)rask_alloc(rask_safe_mul(n, (int64_t)sizeof(int64_t)));
+    w->gone = (uint8_t *)rask_alloc(n);
+    memset(w->gone, 0, (size_t)n);
+    for (int64_t i = 0; m->states && i < m->cap; i++) {
+        if (m->states[i] == MAP_OCCUPIED) w->slots[w->len++] = i;
+    }
+    w->prev = m->walks;
+    m->walks = w;
+    return w;
+}
+
+// Whether the snapshot's entry `i` was dropped since the walk began.
+int64_t rask_map_walk_gone(RaskMapWalk *w, int64_t i) {
+    return w->map && i >= 0 && i < w->len && w->gone[i];
+}
+
+void rask_map_walk_close(RaskMapWalk *w) {
+    RaskMap *m = w->map;
+    if (m) {
+        for (RaskMapWalk **p = &m->walks; *p; p = &(*p)->prev) {
+            if (*p == w) { *p = w->prev; break; }
+        }
+        if (!m->walks && m->grave_len > 0) {
+            int64_t entry = m->key_size + m->val_size;
+            for (int64_t i = 0; i < m->grave_len; i++) {
+                char *at = m->grave + i * entry;
+                rask_owned_release_all(at, m->key_strs.offsets, m->key_strs.count);
+                rask_owned_release_all(at + m->key_size, m->val_strs.offsets, m->val_strs.count);
+            }
+            m->grave_len = 0;
+        }
+        rask_free(w->slots);
+        rask_free(w->gone);
+        if (!m->walks && m->freed_in_walk) rask_map_free(m);
+    }
+    rask_free(w);
+}
+
 // The index-maintenance move a database makes when a row goes away — the entry
 // leaves, it does not become a `none` under a live key. The key goes with it,
 // so what it owns is released.
@@ -933,8 +1135,12 @@ int64_t rask_map_drop_where(RaskMap *m, int (*drop)(char *key, char *value, void
         m->len--;
         m->tombstones++;
         if (m->link_edges) rask_link_entry_gone(m, key, value);
-        rask_owned_release_all(key, m->key_strs.offsets, m->key_strs.count);
-        rask_owned_release_all(value, m->val_strs.offsets, m->val_strs.count);
+        if (m->walks) {
+            map_bury(m, i, key, value);
+        } else {
+            rask_owned_release_all(key, m->key_strs.offsets, m->key_strs.count);
+            rask_owned_release_all(value, m->val_strs.offsets, m->val_strs.count);
+        }
         dropped++;
     }
     return dropped;

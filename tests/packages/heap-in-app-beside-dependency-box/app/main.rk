@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import libpkg
+
+// A binary heap of the program's own: a very ordinary name to pick.
+struct Heap<T> {
+    items: Vec<T>
+}
+
+func main() {
+    let b = libpkg.boxed(3)
+    ensure drop(b)
+    println("{*b}")
+    println("{libpkg.sum_list(4)}")
+    let h = Heap(items: Vec.from([1, 2]))
+    println("{h.items.len()}")
+}
