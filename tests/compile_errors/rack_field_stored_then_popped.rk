@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Popping a field frees a rack that reached the field by a whole-vector
 // store: `p.spare = p.racks` or `p.spare = v` moves the vector the rack
-// was pushed into (#3174). A rack pushed after the store sits on top, so
-// popping it leaves the older one alone.
+// was pushed into (#3174), and so does a store into a struct later copied
+// whole into the one popped (`q.spare = v`, `p = q`). A rack pushed after
+// the store sits on top, so popping it leaves the older one alone, and a
+// local given a fresh vector before the store hands over that one.
 import memory.Rack
 
 struct Conn { fd: i64 }
@@ -44,8 +46,36 @@ func newer_on_top() {
     println("{a.fd}")
 }
 
+func through_whole_struct() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    mut q = Pool(racks: Vec.new(), spare: Vec.new())
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    q.spare = v
+    p = q
+    if tru() { p.spare.pop() }
+    println("{a.fd}")           // ERROR: E0328 — the pop freed `a`'s rack
+}
+
+func local_refilled_first() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    p.racks = v
+    v = Vec.new()
+    p.spare = v
+    if tru() { p.spare.pop() }
+    println("{a.fd} {p.racks.len()}")
+}
+
 func main() {
     from_field()
     from_local()
     newer_on_top()
+    through_whole_struct()
+    local_refilled_first()
 }

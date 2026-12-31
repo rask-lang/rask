@@ -1591,14 +1591,34 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         };
         // A receiver in a field (`p.spare.pop()`) is also whatever vector
         // was stored in those bytes: `p.spare = p.racks` moves the vector
-        // a rack was pushed into there (#3174).
+        // a rack was pushed into there (#3174). `stored_from` keeps the
+        // variable each such store read, with where: a rack pushed into it
+        // reaches the field only if the variable kept that vector until the
+        // store (`v.push(r)`, `p.racks = v`, `v = Vec.new()`, `p.spare = v`
+        // stores a fresh one).
+        let mut stored_from: Vec<((usize, usize), LocalId)> = Vec::new();
         if let Some((_, p)) = recv_place.filter(|&(r, p)| p.root != r) {
-            let here = Region { root: known.root(p.root), ..p.region() };
-            copied.extend(held_from(Origin::Bytes(here), taken).into_iter().map(|(from, read)| match from {
-                Origin::Var(u) => (Region::new(known.root(u), 0, recv.at.len), read),
+            // The struct may itself have come whole from another variable
+            // (`q.spare = v`, `p = q`): the field's bytes there count too.
+            let wholes = held_from(Origin::Var(p.root), taken).into_iter().filter_map(|(from, read)| match from {
+                Origin::Var(u) => Some((Region { root: known.root(u), ..p.region() }, read)),
+                Origin::Bytes(_) => None,
+            });
+            let fields: Vec<_> = std::iter::once((Region { root: known.root(p.root), ..p.region() }, taken)).chain(wholes).collect();
+            let held = fields.into_iter().flat_map(|(here, at)| held_from(Origin::Bytes(here), at)).collect::<Vec<_>>();
+            copied.extend(held.into_iter().map(|(from, read)| match from {
+                Origin::Var(u) => {
+                    stored_from.push((read, u));
+                    (Region::new(known.root(u), 0, recv.at.len), read)
+                }
                 Origin::Bytes(r) => (r, read),
             }));
         }
+        let renewed_before = |put: (usize, usize), read: (usize, usize)| {
+            stored_from.iter().filter(|&&(r, _)| r == read).any(|&(_, u)| {
+                defs_of.get(&u).is_some_and(|defs| defs.iter().any(|&d| d != read && comes_before(put, d) && surely_before(d, read)))
+            })
+        };
         // Where the receiver's own variable got the vector it holds, when
         // one write surely did: what ran on the variable before that ran
         // on another vector (`cur = spare`, then `spare = tmp`).
@@ -1620,7 +1640,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
             copied
                 .iter()
-                .find(|&&(at, read)| c.same(Spot { at, ..recv }) && reaches(put, read))
+                .find(|&&(at, read)| c.same(Spot { at, ..recv }) && reaches(put, read) && !renewed_before(put, read))
                 .map(|&(_, read)| read)
         };
         let through_copy = |c: Spot, put: (usize, usize)| copy_read(c, put).is_some();
