@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// A field moved into a literal leaves its slot empty, so refilling the slot
+// frees nothing: the old value is the literal's now. The view check once read
+// the refill as freeing the moved vector and refused a link into a rack it
+// held (#3176).
+
+import memory.Rack
+
+struct Conn { fd: i64 }
+struct Pool { racks: Vec<Rack<Conn>>, spare: Vec<Rack<Conn>> }
+struct Names { list: Vec<string>, tag: string }
+enum Held { Some(Vec<string>), Gone }
+
+test "a struct literal takes a field of racks before the refill" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    let q = Pool(racks: p.racks, spare: Vec.new())
+    p.racks = Vec.new()
+    assert a.fd == 1
+    assert p.racks.len() == 0
+    assert q.racks.len() == 1
+}
+
+test "an assignment's literal takes the field" {
+    mut n = Names(list: Vec.new(), tag: "a")
+    n.list.push("x")
+    n.list.push("y")
+    mut held = (Vec.new(), 0)
+    held = (n.list, 2)
+    n.list = Vec.new()
+    n.list.push("z")
+    assert held.0.len() == 2
+    assert held.0[1] == "y"
+    assert n.list.len() == 1
+}
+
+test "a field nested in a tuple and a variant moves out" {
+    mut n = Names(list: Vec.new(), tag: "a")
+    n.list.push("x")
+    let got = (Held.Some(n.list), n.tag)
+    n.list = Vec.new()
+    n.tag = "b"
+    let kept = match got.0 {
+        Held.Some(l) => l.len(),
+        Held.Gone => 0,
+    }
+    assert kept == 1
+    assert got.1 == "a"
+    assert n.tag == "b"
+}
