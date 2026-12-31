@@ -1848,15 +1848,14 @@ impl<'a> Frame<'a> {
 
     /// The containers one statement writes inside an element of without
     /// freeing anything: a store through an element's address, an
-    /// assignment to a name bound to one, or a store through a `[T]`.
+    /// assignment to a name bound to one, an indexed store into an array
+    /// inside one, or a store through a `[T]`.
     fn element_stores(&self, stmt: &MirStmt) -> Vec<Region> {
         // Only through an element address: a store into a view's own words
         // builds the view.
-        if let MirStmtKind::ArrayStore { base, .. } = &stmt.kind {
-            return self.view_ptr.contains_key(base).then(|| self.view_target(*base)).flatten().into_iter().collect();
-        }
         let through = match &stmt.kind {
             MirStmtKind::Store { addr, .. } => Some(*addr),
+            MirStmtKind::ArrayStore { base, .. } => Some(*base),
             // `e += 1` on a `for mutate e in xs` item bound in place.
             MirStmtKind::Assign { dst, .. } => self.place_bound.get(dst).copied(),
             _ => None,
@@ -1866,6 +1865,9 @@ impl<'a> Frame<'a> {
         }
         let at = match &stmt.kind {
             MirStmtKind::Store { addr, .. } => *addr,
+            // `v[0][1] = 5`: an indexed store into a fixed array that is
+            // part of an element, through the element's address (#3140).
+            MirStmtKind::ArrayStore { base, .. } => *base,
             MirStmtKind::Assign { dst, .. } if self.place_bound.contains_key(dst) => *dst,
             _ => return Vec::new(),
         };
