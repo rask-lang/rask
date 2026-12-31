@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a variant through an alias that fixes some arguments needs the rest written
+//
+// `PS<B>` fixes `Pair`'s first argument to `string`. Bare `PS.Neither` was
+// taken as plain `Pair.Neither`, so the `string` was dropped and the value
+// fit a `Pair<i64, i64>`. It now needs its argument, as a static method
+// called on `PS` already did.
+
+enum Pair<A, B> {
+    Both(A, B)
+    Neither
+}
+
+type alias PS<B> = Pair<string, B>
+
+func main() {
+    // ERROR: `PS` takes 1 type argument, found 0 [E0885]
+    let n: Pair<i64, i64> = PS.Neither
+    println("{n is Pair.Neither}")
+}

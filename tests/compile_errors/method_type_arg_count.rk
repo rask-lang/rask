@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a method call is written with no more type arguments than the
+// method declares.
+//
+// The extras were dropped without a word: `b.put<i64, string>(1)` on a
+// one-parameter `put` type-checked and ran (#3117).
+
+struct Bag {
+    n: i64,
+}
+
+extend Bag {
+    func put<T>(self, v: T) -> i64 {
+        return self.n
+    }
+}
+
+func main() {
+    let b = Bag(n: 1)
+    // ERROR: `put` takes 1 type argument, found 2 [E0885]
+    let x = b.put<i64, string>(1)
+}

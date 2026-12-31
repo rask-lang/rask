@@ -110,13 +110,19 @@ impl TypeChecker {
     }
 
     /// The type declares `method` and the method has no type parameters of
-    /// its own.
+    /// its own. A method's signature lists the type's parameters too: `new`
+    /// in `extend Bag<T>` carries `T`, and counting it as the method's let
+    /// `Sack.new<string>()` drop the `<string>` it spells for the alias.
     pub(super) fn method_takes_no_type_params(&self, id: rask_types::TypeId, method: &str) -> bool {
         let methods = match self.types.get(id) {
             Some(TypeDef::Struct { methods, .. }) | Some(TypeDef::Enum { methods, .. }) => methods,
             _ => return false,
         };
-        methods.iter().find(|m| m.name == method).is_some_and(|m| m.type_params.is_empty())
+        let receiver = self.declared_type_params(id);
+        methods
+            .iter()
+            .find(|m| m.name == method)
+            .is_some_and(|m| m.type_params.iter().all(|(n, _)| receiver.contains(n)))
     }
 
     pub(super) fn resolve_named(&self, ty: &Type) -> Type {

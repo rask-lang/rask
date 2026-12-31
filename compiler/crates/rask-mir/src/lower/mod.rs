@@ -3402,23 +3402,17 @@ impl<'a> MirLowerer<'a> {
             name: const_slot_name(name),
         }));
 
+        // An aggregate's slot holds its heap address; reading through it
+        // copies the value out of the block (codegen copies an aggregate
+        // destination from the address the rvalue gives). Read as `local =
+        // heap_ptr`, an optional const looked like a plain pointer being
+        // wrapped, and `const OPT: i64? = pick()` read back `Some(<address>)`
+        // (#3077).
         let local_id = self.builder.alloc_local(name.to_string(), ty.clone());
-        if ty.passed_by_address() {
-            let heap = self.builder.alloc_temp(MirType::Ptr);
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: heap,
-                rvalue: MirRValue::Deref(MirOperand::Local(addr)),
-            }));
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: local_id,
-                rvalue: MirRValue::Use(MirOperand::Local(heap)),
-            }));
-        } else {
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: local_id,
-                rvalue: MirRValue::Deref(MirOperand::Local(addr)),
-            }));
-        }
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: local_id,
+            rvalue: MirRValue::Deref(MirOperand::Local(addr)),
+        }));
         self.locals.insert(name.to_string(), (local_id, ty.clone()));
         self.builder.note_const(local_id);
         (local_id, ty)
@@ -5636,6 +5630,7 @@ impl<'a> MirLowerer<'a> {
     fn lower_const_init(
         key: &str,
         c: &ConstDecl,
+        decl_id: NodeId,
         all_decls: &[Decl],
         ctx: &MirContext,
     ) -> Result<Vec<MirFunction>, LoweringError> {
@@ -5662,7 +5657,11 @@ impl<'a> MirLowerer<'a> {
                 decl_start: 0, header: None,
             }),
         };
-        Self::lower_function_inner(&decl, all_decls, ctx, (id, name, None), Some((key, &c.init)))
+        // The written type is what the slot holds: `const S: string? = "s"`
+        // keeps a `string?`, which the initializer's own `string` is wrapped
+        // into, as an annotated `let` would wrap it.
+        let declared = Self::const_declared_type(c, decl_id, ctx);
+        Self::lower_function_inner(&decl, all_decls, ctx, (id, name, None), Some((key, &c.init, declared)))
     }
 
     /// Measure what each module-level const's global slot has to hold, by
@@ -5679,7 +5678,9 @@ impl<'a> MirLowerer<'a> {
         for d in all_decls {
             let DeclKind::Const(c) = &d.kind else { continue };
             let key = ctx.const_key(d, c);
-            if const_init_is_literal(&c.init, ctx) || measured.contains_key(&key) {
+            let wrapped = Self::const_declared_type(c, d.id, ctx)
+                .is_some_and(|t| !Self::wrapper_layers(&t).0.is_empty());
+            if (const_init_is_literal(&c.init, ctx) && !wrapped) || measured.contains_key(&key) {
                 continue;
             }
             // `const N = comptime …` is already evaluated and folded into a
@@ -5689,7 +5690,7 @@ impl<'a> MirLowerer<'a> {
             if ctx.folded.consts.contains_key(&key) {
                 continue;
             }
-            if let Ok(Some(ty)) = Self::measure_const_init_ty(&key, c, all_decls, ctx) {
+            if let Ok(Some(ty)) = Self::measure_const_init_ty(&key, c, d.id, all_decls, ctx) {
                 measured.insert(key, ty);
             }
         }
@@ -5716,7 +5717,7 @@ impl<'a> MirLowerer<'a> {
             if !ctx.const_slot_types.borrow().contains_key(&key) || !seen.insert(key.clone()) {
                 continue;
             }
-            out.extend(Self::lower_const_init(&key, c, all_decls, ctx)?);
+            out.extend(Self::lower_const_init(&key, c, d.id, all_decls, ctx)?);
         }
         Ok(out)
     }
@@ -5913,10 +5914,11 @@ impl<'a> MirLowerer<'a> {
     fn measure_const_init_ty(
         key: &str,
         c: &ConstDecl,
+        decl_id: NodeId,
         all_decls: &[Decl],
         ctx: &MirContext,
     ) -> Result<Option<MirType>, LoweringError> {
-        let fns = Self::lower_const_init(key, c, all_decls, ctx)?;
+        let fns = Self::lower_const_init(key, c, decl_id, all_decls, ctx)?;
         Ok(fns
             .first()
             .and_then(|f| {
@@ -5925,6 +5927,11 @@ impl<'a> MirLowerer<'a> {
                     .find(|l| l.name.as_deref() == Some(CONST_SLOT_VALUE_LOCAL))
             })
             .map(|l| l.ty.clone()))
+    }
+
+    /// The type a const's declaration writes, when it writes one.
+    fn const_declared_type(c: &ConstDecl, decl_id: NodeId, ctx: &MirContext) -> Option<MirType> {
+        c.ty.as_ref().and_then(|_| ctx.const_type(decl_id))
     }
 
     /// Lower one function, and refuse to hand back MIR that was built on a
@@ -5940,7 +5947,7 @@ impl<'a> MirLowerer<'a> {
         all_decls: &[Decl],
         ctx: &MirContext,
         own: (crate::FuncId, String, Option<&rask_mono::MonoFunction>),
-        const_init: Option<(&str, &Expr)>,
+        const_init: Option<(&str, &Expr, Option<MirType>)>,
     ) -> Result<Vec<MirFunction>, LoweringError> {
         crate::fallback::reset();
         let result = Self::lower_function_typed(decl, all_decls, ctx, own, const_init);
@@ -5963,7 +5970,7 @@ impl<'a> MirLowerer<'a> {
         all_decls: &[Decl],
         ctx: &MirContext,
         (own_id, func_name, instance): (crate::FuncId, String, Option<&rask_mono::MonoFunction>),
-        const_init: Option<(&str, &Expr)>,
+        const_init: Option<(&str, &Expr, Option<MirType>)>,
     ) -> Result<Vec<MirFunction>, LoweringError> {
         let fn_decl = match &decl.kind {
             DeclKind::Fn(f) => f,
@@ -5990,7 +5997,7 @@ impl<'a> MirLowerer<'a> {
         // Const slots are filled from the entry point, so only it emits the
         // thunk calls.
         let is_entry_point = const_init.is_none() && ctx.entry.is_some_and(|e| e == own_id);
-        let mut const_init_thunks: Vec<(String, ConstDecl)> = Vec::new();
+        let mut const_init_thunks: Vec<(String, ConstDecl, NodeId)> = Vec::new();
 
         // An entry point that can return an error is lowered as an ordinary
         // function under another name, and the entry becomes a wrapper that
@@ -6008,7 +6015,7 @@ impl<'a> MirLowerer<'a> {
 
         let mut lowerer = MirLowerer::blank(ctx, body_id, func_name.clone(), ret_ty.clone());
         lowerer.pointer_checks = PointerChecks::of(&fn_decl.attrs);
-        lowerer.const_init_target = const_init.map(|(n, _)| n.to_string());
+        lowerer.const_init_target = const_init.as_ref().map(|(n, _, _)| n.to_string());
         lowerer.in_test_body = fn_decl.attrs.iter().any(|a| a.is("test_body"));
         lowerer.comptime_body = fn_decl.is_comptime;
         lowerer.keeps_own_items = ["keeps_items", "picks_item"].iter().any(|a| rask_ast::attr::has(&fn_decl.attrs, a));
@@ -6240,7 +6247,7 @@ impl<'a> MirLowerer<'a> {
                 {
                     continue;
                 }
-                const_init_thunks.push((key.clone(), (*c).clone()));
+                const_init_thunks.push((key.clone(), (*c).clone(), *decl));
             }
             if !const_init_thunks.is_empty() {
                 lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
@@ -6252,8 +6259,15 @@ impl<'a> MirLowerer<'a> {
         }
 
         // The init thunk's whole body is the const's initializer.
-        if let Some((const_name, init)) = const_init {
+        if let Some((const_name, init, declared)) = const_init {
             let (op, actual_ty) = lowerer.lower_expr(init)?;
+            let (op, actual_ty) = match declared {
+                Some(dst) if Self::wrapper_layers(&dst).0.len() > Self::wrapper_layers(&actual_ty).0.len() => {
+                    let site = rask_ast::coercion::CoercionSite::AnnotatedBinding;
+                    (lowerer.coerce_into_wrapper(site, op, &actual_ty, &dst), dst)
+                }
+                _ => (op, actual_ty),
+            };
             // Park the value in a named local so the measuring pass can read
             // the const's real MIR type back off this function.
             let value = lowerer
@@ -6342,8 +6356,8 @@ impl<'a> MirLowerer<'a> {
             f.made_for = Some(made_for);
             f
         }));
-        for (key, c) in &const_init_thunks {
-            result.extend(Self::lower_const_init(key, c, all_decls, ctx)?);
+        for (key, c, decl_id) in &const_init_thunks {
+            result.extend(Self::lower_const_init(key, c, *decl_id, all_decls, ctx)?);
         }
         Ok(result)
     }
@@ -6398,6 +6412,12 @@ impl<'a> MirLowerer<'a> {
     /// Only handles simple literals; complex expressions fall through.
     fn try_eval_const_init(&self, expr: &Expr, checked: Option<MirType>) -> Option<(MirOperand, MirType)> {
         if !const_init_is_literal(expr, self.ctx) {
+            return None;
+        }
+        // A literal written into an optional is wrapped, so it is no longer a
+        // literal: it gets a slot and its init thunk builds the wrap. Must
+        // agree with `compute_const_slot_types`.
+        if checked.as_ref().is_some_and(|t| !Self::wrapper_layers(t).0.is_empty()) {
             return None;
         }
         match &expr.kind {

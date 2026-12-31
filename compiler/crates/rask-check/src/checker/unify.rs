@@ -580,7 +580,11 @@ impl TypeChecker {
         }
         // A coercion whose value nothing settled gets the one answer left: into
         // `T?` the value is the payload (#1026), into `any I` it is the
-        // interface. Any other has nothing to check.
+        // interface, and a number literal into `T or E` is the success: a
+        // number is never an error. Left out, `return 5` under a `try` gave
+        // the success side no type unless a caller's handler supplied one,
+        // and `g(s) catch e => { return }` was E0361 (#3107). Any other has
+        // nothing to check.
         //
         // A `*x` whose operand nothing ever described is a raw read: not
         // knowing isn't the same as knowing it's safe.
@@ -608,16 +612,32 @@ impl TypeChecker {
                     if !matches!(self.ctx.apply(&value), Type::Var(_)) {
                         continue;
                     }
-                    let target = self.ctx.apply(&target);
+                    let is_literal = matches!(self.ctx.apply(&value),
+                        Type::Var(id) if self.ctx.literal_vars.contains_key(&id));
+                    // `T?` is a `Result` whose error side is `none`: that
+                    // one is the option branch's below.
+                    let target = match self.ctx.apply(&target) {
+                        t if t.as_option().is_some() => t,
+                        Type::Result { ok, .. } if is_literal => match self.ctx.apply(&ok) {
+                            // The success side open too: the literal is it.
+                            open @ Type::Var(_) => {
+                                if let Err(e) = self.unify(&value, &open, span) {
+                                    self.errors.push(e);
+                                }
+                                continue;
+                            }
+                            ok => ok,
+                        },
+                        Type::Result { .. } => continue,
+                        t => t,
+                    };
                     if let Some(mut inner) = target.as_option().cloned() {
                         // A number literal is never itself optional, so into
                         // `i64??` it is the innermost payload: `deep(7)` with
                         // `deep(x: i64??)` (t_static_method_args).
-                        if let Type::Var(id) = self.ctx.apply(&value) {
-                            if self.ctx.literal_vars.contains_key(&id) {
-                                while let Some(next) = self.ctx.apply(&inner).as_option().cloned() {
-                                    inner = next;
-                                }
+                        if is_literal {
+                            while let Some(next) = self.ctx.apply(&inner).as_option().cloned() {
+                                inner = next;
                             }
                         }
                         // The last answer, so a refusal is the mismatch:

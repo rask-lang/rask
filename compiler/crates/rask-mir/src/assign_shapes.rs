@@ -150,6 +150,9 @@ fn wraps(rvalue: &MirRValue, dst: &MirType, types: &HashMap<LocalId, MirType>) -
         MirRValue::Use(MirOperand::Constant(_)) => true,
         // A field read of an optional field hands back the field's address.
         MirRValue::Field { .. } => false,
+        // Reading through a pointer into an optional reads the optional that
+        // sits there: a const's slot points at its whole value (#3077).
+        MirRValue::Deref(_) => false,
         // An element stored inline is its whole wrapper, at an address (#783).
         MirRValue::ArrayIndex { inline, .. } => !inline,
         // `try convert` builds the optional itself.

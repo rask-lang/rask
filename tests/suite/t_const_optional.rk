@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A module-level const of an optional type.
+//
+// The written type is the initializer's target, as a `let` annotation is, so
+// `const OPT: i64? = 45` wraps the 45. Checked as an exact match instead, it
+// was a mismatch (#3078).
+//
+// A const filled by a call that returns `i64?` read back the address of its
+// heap slot as the payload: the read was taken for a pointer being wrapped
+// into the optional (#3077).
+//
+// A const whose initializer is a plain value of the inner type, such as a
+// struct, a string from a call or an `i64` into `i64??`, kept the
+// initializer's type for its slot. Readers then took the bare value for the
+// optional's tag.
+
+struct Pt {
+    a: i64,
+    b: i64,
+}
+
+func pick() -> i64? {
+    return 45
+}
+
+const OPT: i64? = 45
+const PICKED: i64? = pick()
+const NOTHING: i64? = none
+const S: string? = "s"
+const W: Pt? = Pt(a: 5, b: 6)
+const Q: Pt = Pt(a: 3, b: 4)
+const NAMES: Vec<string>? = none
+const NEST: i64?? = 5
+const LF: f64? = 3
+const MADE: string? = mk()
+const V: Vec<i64>? = Vec.from([1, 2, 3])
+
+func mk() -> string {
+    return "made"
+}
+
+test "a literal const wraps into its optional type" {
+    assert (OPT ?? -1) == 45
+    assert (S ?? "-") == "s"
+}
+
+test "a const filled by a call reads back the call's value" {
+    assert (PICKED ?? -1) == 45
+}
+
+test "a none const reads as none" {
+    assert (NOTHING ?? -1) == -1
+    assert (NAMES?.len() ?? 9) == 9
+}
+
+test "an optional struct const reads back its fields" {
+    assert (W?.b ?? -1) == 6
+    assert Q.b == 4
+}
+
+test "an optional struct const is present" {
+    assert W?
+    if W? as w {
+        assert w.a == 5
+    } else {
+        assert false
+    }
+}
+
+test "a plain value wraps into a nested or float optional const" {
+    assert ((NEST ?? none) ?? -1) == 5
+    assert (LF ?? 0.0) == 3.0
+}
+
+test "a call or constructor result wraps into an optional const" {
+    assert (MADE ?? "-") == "made"
+    assert (V?.len() ?? 0) == 3
+}
