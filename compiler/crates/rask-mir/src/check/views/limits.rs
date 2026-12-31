@@ -149,7 +149,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
     let holds_fn = |l: LocalId| ty_of(l).is_some_and(|t| program.edges.holds_fn(t));
     // A parameter whose declared type can hold one, which its MIR type may
     // not say: `fs: Vec<func() -> i64>` is a `Vec` like any other (#3071).
-    let declared_fn = |l: LocalId| func.declared_params.iter().any(|d| d.local == l && d.holds_frame_pointer);
+    let declared_fn = |l: LocalId| func.declared_params.iter().any(|d| d.local == l && d.holds_closure);
     let named = |l: LocalId| func.locals.iter().chain(&func.params).any(|x| x.id == l && x.name.is_some());
     // The variable a local reads or points into, when it has a name.
     let root = |l: LocalId| {

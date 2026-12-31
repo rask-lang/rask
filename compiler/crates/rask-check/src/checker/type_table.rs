@@ -46,6 +46,9 @@ enum BoundMode {
     /// Can it hold something that points into a frame: a closure, a
     /// sequence, a link, an `any` box, or a type not known here.
     Frames,
+    /// Can it hold a closure: one itself or an `any` box. A type parameter
+    /// is answered at each instance, where it is known.
+    Closures,
 }
 
 /// MN3/XC3: an `T implements Interface` block, as the conformance table remembers
@@ -4023,6 +4026,13 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Frames).is_some()
     }
 
+    /// Can a value of this type hold a closure, however deep: `Vec<func()>`,
+    /// a struct with one in a field, an `any I` box. Not a type parameter:
+    /// an instance asks with its own type arguments.
+    pub fn holds_closure(&self, ty: &Type) -> bool {
+        self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Closures).is_some()
+    }
+
     /// Whether a value of this type has to be walked as it leaves for another
     /// task: for racks to cut (mem.racks/RK24), or for a closure that captured
     /// a link, a `Local` box or a `@local` value (conc.sync/SH7). It holds a
@@ -4222,7 +4232,7 @@ impl TypeTable {
             }
         }
         let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>| match base {
-            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::Cut | BoundMode::LocalBoxes | BoundMode::Views))
+            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::Cut | BoundMode::LocalBoxes | BoundMode::Views | BoundMode::Closures))
                 .then_some(TaskBound::Link),
             "Rack" => match mode {
                 BoundMode::Side | BoundMode::Racks | BoundMode::Cut => Some(TaskBound::Rack),
@@ -4232,7 +4242,7 @@ impl TypeTable {
                 BoundMode::Task => args.iter().find_map(|a| match a {
                     GenericArg::Type(t) => self.task_bound_inner(t, &mut Vec::new(), BoundMode::LocalBoxes),
                 }),
-                BoundMode::LocalBoxes | BoundMode::Views | BoundMode::Frames => args.iter().find_map(|a| match a {
+                BoundMode::LocalBoxes | BoundMode::Views | BoundMode::Frames | BoundMode::Closures => args.iter().find_map(|a| match a {
                     GenericArg::Type(t) => self.task_bound_inner(t, seen, mode),
                 }),
             },
@@ -4276,7 +4286,9 @@ impl TypeTable {
             Type::Result { ok, err } => self
                 .task_bound_inner(ok, seen, mode)
                 .or_else(|| self.task_bound_inner(err, seen, mode)),
-            Type::InterfaceObject { .. } | Type::Fn { .. } if matches!(mode, BoundMode::Cut | BoundMode::Frames) => {
+            Type::InterfaceObject { .. } | Type::Fn { .. }
+                if matches!(mode, BoundMode::Cut | BoundMode::Frames | BoundMode::Closures) =>
+            {
                 Some(TaskBound::Rack)
             }
             // A plain `any I` only ever holds what may cross (TR17); one of a
