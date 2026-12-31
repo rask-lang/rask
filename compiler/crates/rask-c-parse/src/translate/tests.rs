@@ -314,3 +314,36 @@ fn a_128_bit_integer_is_i128_or_u128() {
     assert!(!out.contains("Int128"), "{out}");
     assert!(!out.contains("const BIG"), "{out}");
 }
+
+/// C takes a type's keywords in any order, `__int128` included.
+#[test]
+fn type_keywords_come_in_any_order() {
+    let out = bind(
+        "struct a { __int128 unsigned u; int unsigned i; long int unsigned l; };\n\
+         typedef __int128 signed S;\n\
+         __int128 unsigned f(void);",
+    );
+    has(&out, "public struct A {\n    public u: u128\n    public i: c_uint\n    public l: c_ulong\n}");
+    has(&out, "public type alias S = i128");
+    has(&out, "func f() -> u128");
+}
+
+/// `@bits` packs at most 64 bits, so a record with a bitfield of
+/// `__int128` is opaque, and a function passing it by value is skipped.
+#[test]
+fn a_128_bit_bitfield_leaves_its_record_opaque() {
+    let out = bind("struct f { unsigned __int128 lo : 64; unsigned __int128 hi : 64; };\nlong sum(struct f x);");
+    has(&out, "extern \"C\" struct F\n");
+    has(&out, "// skipped `sum`: it passes `F` by value");
+    assert!(!out.contains("@bits("), "{out}");
+}
+
+/// A record the header declares and never defines has no layout: a
+/// function passing one by value is skipped, not bound to an opaque type
+/// Rask would then refuse.
+#[test]
+fn a_function_passing_an_undefined_record_is_skipped() {
+    let out = bind("struct later;\nstruct later make_later(void);\nvoid use_later(struct later *p);");
+    has(&out, "// skipped `make_later`: it passes `Later` by value");
+    has(&out, "func use_later(p: *Later?)");
+}

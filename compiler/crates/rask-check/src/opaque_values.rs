@@ -14,6 +14,12 @@ use crate::{TypeError, TypedProgram};
 pub fn check(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
     let mut found = Vec::new();
     for body in crate::bodies::bodies(decls, typed) {
+        // A function the compiler wrote (a derived `eq` or `clone`) has no
+        // source span. It only touches the fields it was written for, which
+        // are reported where they're declared.
+        if body.func.is_some_and(|f| f.span.start == f.span.end) {
+            continue;
+        }
         let mut walk = Values { typed, found: None };
         visit::visit_body(body.stmts, &mut walk);
         // One per body: every use of the value would repeat it.

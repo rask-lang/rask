@@ -488,6 +488,14 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
         if let Some(why) = &s.layout.unsupported {
             return Some(format!("its layout: {}", why));
         }
+        // `@bits` packs an integer of at most 64 bits; C also takes a bitfield
+        // of `__int128`.
+        let wide_bits = s.fields.iter().find(|f| {
+            f.bit_width.is_some() && matches!(self.resolve(&f.ty), CType::FixedInt { bits: 128, .. })
+        });
+        if let Some(f) = wide_bits {
+            return Some(format!("its field `{}` is a bitfield of a 128-bit integer, which `@bits` can't pack", f.name));
+        }
         if depth > 16 {
             return None;
         }
@@ -517,6 +525,10 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
         };
         let &i = self.records.get(tag.as_str())?;
         let (CDecl::Struct(r) | CDecl::Union(r)) = &self.items[i].decl else { return None };
+        // Declared and never defined: opaque, with no layout at all.
+        if r.is_forward {
+            return Some(tag);
+        }
         self.unlaid_record(r, depth).map(|_| tag)
     }
 

@@ -134,7 +134,9 @@ impl TypeChecker {
         // a name that resolves to nothing is reported below.
         let signature = f.params.iter().filter_map(|p| Some((p.ty.as_ref()?, p.name_span))).chain(f.ret_ty.as_ref().map(|t| (t, f.span)));
         let signature: Vec<_> = signature.filter_map(|(t, sp)| Some((resolve_type_expr(t, &self.types).ok()?, sp))).collect();
-        for (ty, span) in signature {
+        // A function the compiler wrote (`derived#eq#0` for a tuple field)
+        // has no source span; the field it was written for is reported.
+        for (ty, span) in signature.into_iter().filter(|_| f.span.start != f.span.end) {
             self.refuse_opaque_by_value(&ty, span);
         }
         // GC5: public functions must have full type annotations

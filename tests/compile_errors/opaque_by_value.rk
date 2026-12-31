@@ -18,6 +18,16 @@ struct ByPointer {
     cb: *func(*Hidden) -> i64
 }
 
+struct Pair {
+    // ERROR: inside a tuple, reported once and not again for the methods derived for it [E1041]
+    t: (i64, Hidden)
+}
+
+interface Measured {
+    // ERROR: an interface method's parameter [E1041]
+    func area(self, h: Hidden) -> i64
+}
+
 enum Slot {
     // ERROR: an enum payload [E1041]
     Full(Hidden)

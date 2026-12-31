@@ -4853,6 +4853,18 @@ impl TypeChecker {
                     );
                 }
             }
+            // An interface's methods have no body of their own to be checked
+            // through, default or not; their written types are checked here.
+            DeclKind::Interface(t) => {
+                for m in &t.methods {
+                    let written = m.params.iter().filter_map(|p| Some((p.ty.as_ref()?, p.name_span)));
+                    for (te, span) in written.chain(m.ret_ty.as_ref().map(|r| (r, m.span))) {
+                        if let Ok(ty) = resolve_type_expr(te, &self.types) {
+                            self.refuse_opaque_by_value(&ty, span);
+                        }
+                    }
+                }
+            }
             // Registration resolved these quietly, before every type they
             // may name was in the table. What's wrong with them is reported
             // here, once.

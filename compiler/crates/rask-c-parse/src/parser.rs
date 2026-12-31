@@ -664,6 +664,7 @@ impl CParser {
         let mut base: Option<CType> = None;
         let mut long_count = 0u8;
         let mut is_short = false;
+        let mut int128 = false;
 
         loop {
             match self.peek() {
@@ -671,19 +672,21 @@ impl CParser {
                 CTokenKind::Volatile | CTokenKind::Restrict => { self.advance(); }
                 CTokenKind::Signed => { is_signed = Some(true); self.advance(); }
                 CTokenKind::Unsigned => { is_signed = Some(false); self.advance(); }
-                CTokenKind::Void => { base = Some(CType::Void); self.advance(); break; }
-                CTokenKind::Char => { base = Some(CType::Char); self.advance(); break; }
+                // C takes a type's keywords in any order (`int unsigned`,
+                // `__int128 unsigned`), so a keyword base doesn't end the loop.
+                CTokenKind::Void => { base = Some(CType::Void); self.advance(); }
+                CTokenKind::Char => { base = Some(CType::Char); self.advance(); }
                 CTokenKind::Short => { is_short = true; self.advance(); }
-                CTokenKind::Int => { base = Some(CType::Int); self.advance(); break; }
+                CTokenKind::Int => { base = Some(CType::Int); self.advance(); }
                 CTokenKind::Long => {
                     long_count += 1;
                     self.advance();
                     // `long int`, `long long`, `long double`
                     continue;
                 }
-                CTokenKind::Float => { base = Some(CType::Float); self.advance(); break; }
-                CTokenKind::Double => { base = Some(CType::Double); self.advance(); break; }
-                CTokenKind::Bool => { base = Some(CType::Bool); self.advance(); break; }
+                CTokenKind::Float => { base = Some(CType::Float); self.advance(); }
+                CTokenKind::Double => { base = Some(CType::Double); self.advance(); }
+                CTokenKind::Bool => { base = Some(CType::Bool); self.advance(); }
                 CTokenKind::Struct | CTokenKind::Union => {
                     let is_struct = self.advance() == CTokenKind::Struct;
                     base = Some(self.struct_specifier(is_struct)?);
@@ -694,16 +697,17 @@ impl CParser {
                     base = Some(self.enum_specifier()?);
                     break;
                 }
-                // `__int128` takes `signed`/`unsigned` like a keyword does.
-                CTokenKind::Ident(ref name) if name == "__int128" && long_count == 0 && !is_short => {
-                    base = Some(CType::FixedInt { bits: 128, signed: is_signed != Some(false) });
+                // `__int128` takes `signed`/`unsigned`, before or after, like a
+                // keyword does. Its signedness is settled below.
+                CTokenKind::Ident(ref name) if name == "__int128" && base.is_none() && long_count == 0 && !is_short => {
+                    base = Some(CType::FixedInt { bits: 128, signed: true });
+                    int128 = true;
                     self.advance();
-                    break;
                 }
                 CTokenKind::Ident(ref name) => {
-                    // If we already have type modifiers (unsigned, long, short),
-                    // this ident is a declarator name, not a type name.
-                    if long_count > 0 || is_short || is_signed.is_some() {
+                    // After a keyword base or modifier (`int`, `unsigned`,
+                    // `long`), this ident is a declarator name, not a type name.
+                    if base.is_some() || long_count > 0 || is_short || is_signed.is_some() {
                         break;
                     }
                     let name = name.clone();
@@ -723,6 +727,7 @@ impl CParser {
                 CType::Char if is_signed == Some(true) => CType::SignedChar,
                 CType::Char if unsigned => CType::UnsignedChar,
                 CType::Double if long_count > 0 => CType::Double, // long double → f64 (approximate)
+                CType::FixedInt { bits: 128, .. } if int128 => CType::FixedInt { bits: 128, signed: !unsigned },
                 _ => base,
             }
         } else if is_short {
