@@ -42,13 +42,21 @@ func from_bound_join(h: Hold, take o: Bag?) {
     eat_items(x.items)
 }
 
-// A name bound to a join of the frame's own values owns what came in, so
-// its field moves out of it once.
+// A field taken through a name bound to a join is gone from the name.
 func taken_twice(take h: Hold, k: bool) {
     let x = if k { h.b } else { h.c }
     eat_items(x.items)
     // ERROR: `x.items` was moved out, so there's nothing to read [E0959]
     eat_items(x.items)
+}
+
+// The join leaves the field where it was, so taking it through `x` takes
+// it out of `h`.
+func taken_then_side(take h: Hold, k: bool) {
+    let x = if k { h.b } else { h.c }
+    eat_items(x.items)
+    // ERROR: part of `h` was moved out, so there's nothing to read [E0959]
+    eat_items(h.b.items)
 }
 
 // Fine: every value that can come in is the frame's own.
