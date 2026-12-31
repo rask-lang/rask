@@ -1332,6 +1332,23 @@ impl<'a> MirLowerer<'a> {
         self.builder.switch_to_block(continue_block);
     }
 
+    /// The map walk's end as a scope cleanup, the same shape as a cursor's.
+    pub(super) fn push_map_walk_cleanup(&mut self, walk: LocalId) {
+        let cleanup_block = self.builder.create_block();
+        let continue_block = self.builder.create_block();
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::EnsurePush { cleanup_block }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: continue_block }));
+        self.builder.switch_to_block(cleanup_block);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::runtime("rask_map_walk_close".to_string()),
+            args: vec![MirOperand::Local(walk)],
+        }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Unreachable));
+        self.ensure_stack.push(cleanup_block);
+        self.builder.switch_to_block(continue_block);
+    }
+
     /// Apply filter/map/enumerate adapters inside a loop body.
     /// Returns the final (operand, type) after all adapters.
     /// For filter adapters, emits a branch that skips to inc_block on false.

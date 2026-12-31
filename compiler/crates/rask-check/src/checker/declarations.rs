@@ -4062,6 +4062,13 @@ impl TypeChecker {
             }
             // Tuples: all elements must have the method
             Type::Tuple(elems) => elems.iter().all(|e| self.type_has_method_in(e, method, params)),
+            // A link compares, hashes and copies as the word naming its node,
+            // whatever the node holds (mem.racks/RK2). Its declaration has no
+            // methods to find, so asked like any other generic it had none,
+            // and a tuple or struct holding one derived no `eq` or `hash`: a
+            // map keyed by `(string, Link<T>)` hashed the string's pointer
+            // and missed equal keys (#3068).
+            t if self.types.is_lang(t, rask_types::LangItem::Link) => self.has_by_shape(t, method, params),
             // `Vec<T>` is Equal and Hashable when `T` is (EQ1/HA1), compared
             // and hashed element by element. Not Comparable: no order is
             // defined on it. A fixed array borrows `Vec`'s methods, so it
@@ -4138,11 +4145,16 @@ impl TypeChecker {
             // error union derived no `clone` though the field met `T:
             // Cloneable`, and its `.clone()` copied the struct's other fields
             // in place, sharing their heap blocks (#2563, #2616).
-            _ => crate::interfaces::shape_of(&self.types, ty).is_some_and(|shape| {
-                shape.conformances.iter().any(|i| crate::interfaces::interface_requires(i, method))
-                    && shape.parts.iter().all(|p| self.type_has_method_in(p, method, params))
-            }),
+            _ => self.has_by_shape(ty, method, params),
         }
+    }
+
+    /// Whether `ty` has `method` from its shape alone (`interfaces::shape_of`).
+    fn has_by_shape(&self, ty: &Type, method: &str, params: &[String]) -> bool {
+        crate::interfaces::shape_of(&self.types, ty).is_some_and(|shape| {
+            shape.conformances.iter().any(|i| crate::interfaces::interface_requires(i, method))
+                && shape.parts.iter().all(|p| self.type_has_method_in(p, method, params))
+        })
     }
 
     /// Whether `base<args>` has `method`. A written one is there when the
