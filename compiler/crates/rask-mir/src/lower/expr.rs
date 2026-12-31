@@ -27,10 +27,26 @@ pub(super) struct PlacedElement {
     /// index (a Vec element).
     by_slot: bool,
     slot: LocalId,
-    /// The element's type. Two slots at one address are one element only
-    /// when this matches too: `arr[1]` and `arr[1].bs[0]` start at the same
-    /// byte, and the second is a part of the first, not a second name for it.
+    /// The element's type. Two slots of one type are one element when they
+    /// sit at one address; slots of different types overlap when one's bytes
+    /// lie inside the other's (`arr[1]` and `arr[1].bs[0]`).
     elem: MirType,
+    /// The name the block binds it to.
+    name: String,
+    /// The variable the source starts from: `o` for `o.bs[0]`. A slot
+    /// reached through an open binding is a part of that binding's element,
+    /// not a second name for it.
+    via: Option<String>,
+}
+
+impl PlacedElement {
+    /// The variable `source` starts from: `arr` for `arr[1].bs[0]`.
+    fn root_name(source: &Expr) -> Option<String> {
+        match &source.kind {
+            ExprKind::Index { object, .. } | ExprKind::Field { object, .. } => Self::root_name(object),
+            _ => source.name().map(str::to_string),
+        }
+    }
 }
 use rask_types::Type;
 use rask_ast::{
@@ -7071,7 +7087,15 @@ impl<'a> MirLowerer<'a> {
                         if !map {
                             elements.push((&binding.source, slot));
                         }
-                        placed.push(PlacedElement { collection, at, by_slot: map, slot, elem: elem_ty.clone() });
+                        placed.push(PlacedElement {
+                            collection,
+                            at,
+                            by_slot: map,
+                            slot,
+                            elem: elem_ty.clone(),
+                            name: binding.name.clone(),
+                            via: PlacedElement::root_name(&binding.source),
+                        });
                     }
                     (None, Some((addr, elem_ty))) => {
                         let local = self.builder.alloc_local(binding.name.clone(), elem_ty.clone());
@@ -7086,7 +7110,15 @@ impl<'a> MirLowerer<'a> {
                         self.bind_place(local, slot);
                         elements.push((&binding.source, slot));
                         let none = MirOperand::Constant(MirConst::Int(0));
-                        placed.push(PlacedElement { collection: none.clone(), at: none, by_slot: true, slot, elem: elem_ty.clone() });
+                        placed.push(PlacedElement {
+                            collection: none.clone(),
+                            at: none,
+                            by_slot: true,
+                            slot,
+                            elem: elem_ty.clone(),
+                            name: binding.name.clone(),
+                            via: PlacedElement::root_name(&binding.source),
+                        });
                     }
                     (None, None) => {
                         let (val, val_ty) = self.lower_expr(&binding.source)?;
@@ -7225,17 +7257,24 @@ impl<'a> MirLowerer<'a> {
     /// the slots the lookups returned are compared instead.
     ///
     /// An element an enclosing `with` holds open counts the same way, so
-    /// `with v[i] as a { with v[j] as b { … } }` panics when `i == j`. A
-    /// slot inside an open one is a part of it, not the same element
-    /// (#3202): `with arr[1] as o { with o.bs[0] as e { … } }`.
+    /// `with v[i] as a { with v[j] as b { … } }` panics when `i == j`.
+    ///
+    /// Slots of different types, or one a Vec element and one not, are
+    /// compared by their bytes: `with arr[1] as o, arr[1].bs[0] as e` names
+    /// the bytes of `e` twice. A slot reached through the binding itself
+    /// (`with arr[1] as o { with o.bs[0] as e { … } }`) is a part of `o`
+    /// taken through `o`, which is allowed (#3202).
     fn emit_with_alias_check(&mut self, placed: &[PlacedElement]) {
         let open = self.open_with_elements.clone();
         for (j, later) in placed.iter().enumerate() {
             for earlier in open.iter().chain(&placed[..j]) {
-                if earlier.by_slot != later.by_slot || (later.by_slot && earlier.elem != later.elem) {
+                let alike = earlier.by_slot == later.by_slot && earlier.elem == later.elem;
+                if !alike && later.via.as_deref() == Some(earlier.name.as_str()) {
                     continue;
                 }
-                let same = if later.by_slot {
+                let same = if !alike {
+                    self.emit_slots_overlap(earlier, later)
+                } else if later.by_slot {
                     self.emit_eq(MirOperand::Local(earlier.slot), MirOperand::Local(later.slot))
                 } else {
                     let same_vec = self.emit_eq(earlier.collection.clone(), later.collection.clone());
@@ -7268,6 +7307,37 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(ok_block);
             }
         }
+    }
+
+    /// Do the bytes of two held slots overlap? `a` starts before `b` ends
+    /// and `b` starts before `a` ends. A slot that takes no space overlaps
+    /// nothing.
+    fn emit_slots_overlap(&mut self, a: &PlacedElement, b: &PlacedElement) -> LocalId {
+        let target = self.ctx.target();
+        let ends = |this: &mut Self, p: &PlacedElement| {
+            let size = rask_layout::size_of(&p.elem, target) as i64;
+            let end = this.offset_address(MirOperand::Local(p.slot), MirOperand::Constant(MirConst::Int(size)));
+            let start = this.cast_u64(MirOperand::Local(p.slot));
+            (start, this.cast_u64(MirOperand::Local(end)))
+        };
+        let (a_start, a_end) = ends(self, a);
+        let (b_start, b_end) = ends(self, b);
+        let mut lt = |this: &mut Self, left: MirOperand, right: MirOperand| {
+            let dst = this.builder.alloc_temp(MirType::Bool);
+            this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst,
+                rvalue: MirRValue::BinaryOp { op: crate::operand::BinOp::Lt, left, right },
+            }));
+            MirOperand::Local(dst)
+        };
+        let a_first = lt(self, a_start, b_end);
+        let b_first = lt(self, b_start, a_end);
+        let both = self.builder.alloc_temp(MirType::Bool);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: both,
+            rvalue: MirRValue::BinaryOp { op: crate::operand::BinOp::And, left: a_first, right: b_first },
+        }));
+        both
     }
 
     fn emit_eq(&mut self, left: MirOperand, right: MirOperand) -> LocalId {

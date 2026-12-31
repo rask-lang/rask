@@ -35,3 +35,51 @@ test "the same inner element twice still panics" {
     }
     assert note.contains("duplicate key in same collection")
 }
+
+test "an element and a part of it reached through the array again panics" {
+    mut note = ""
+    using Multitasking {
+        let h = spawn {
+            mut arr = [Outer(bs: [Big(a: 1), Big(a: 2)]), Outer(bs: [Big(a: 3), Big(a: 4)])]
+            with arr[1] as o, arr[1].bs[0] as e {
+                e.a = 9
+                o.bs[0].a = 7
+            }
+            return arr[1].bs[0].a
+        }
+        match h.join() {
+            i64 as _ => {},
+            JoinError.Panicked(msg) => { note = msg },
+        }
+    }
+    assert note.contains("duplicate key in same collection")
+}
+
+test "an element and a part of it held by nested withs through the array panics" {
+    mut note = ""
+    using Multitasking {
+        let h = spawn {
+            mut arr = [Outer(bs: [Big(a: 1), Big(a: 2)]), Outer(bs: [Big(a: 3), Big(a: 4)])]
+            with arr[1] as o {
+                with arr[1].bs[0] as e { e.a = 9 }
+                o.bs[1].a = 0
+            }
+            return arr[1].bs[0].a
+        }
+        match h.join() {
+            i64 as _ => {},
+            JoinError.Panicked(msg) => { note = msg },
+        }
+    }
+    assert note.contains("duplicate key in same collection")
+}
+
+test "a different element's part is not the same bytes" {
+    mut arr = [Outer(bs: [Big(a: 1), Big(a: 2)]), Outer(bs: [Big(a: 3), Big(a: 4)])]
+    with arr[0] as o, arr[1].bs[1] as e {
+        o.bs[0].a = 5
+        e.a = 6
+    }
+    assert arr[0].bs[0].a == 5
+    assert arr[1].bs[1].a == 6
+}

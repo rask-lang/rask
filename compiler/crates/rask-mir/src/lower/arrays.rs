@@ -137,7 +137,7 @@ impl<'a> MirLowerer<'a> {
         self.binop(BinOp::Le, a, b, MirType::Bool)
     }
 
-    fn cast_u64(&mut self, op: MirOperand) -> MirOperand {
+    pub(super) fn cast_u64(&mut self, op: MirOperand) -> MirOperand {
         let dst = self.builder.alloc_temp(MirType::U64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst,
