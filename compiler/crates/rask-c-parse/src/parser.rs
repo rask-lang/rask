@@ -47,7 +47,9 @@ pub(crate) fn natural_align(ty: &CType) -> Option<u64> {
     Some(match ty {
         CType::Char | CType::SignedChar | CType::UnsignedChar | CType::Bool => 1,
         CType::Short | CType::UnsignedShort => 2,
-        CType::Int | CType::UnsignedInt | CType::Float | CType::EnumTag(_) => 4,
+        // Not an enum: a packed or wide one isn't 4 bytes, and only the
+        // translation knows which it is.
+        CType::Int | CType::UnsignedInt | CType::Float => 4,
         // `long` is 8 bytes on the LP64 targets Rask builds for, as `c_long` is.
         CType::Long | CType::UnsignedLong | CType::LongLong | CType::UnsignedLongLong | CType::Double => 8,
         CType::SizeT | CType::SSizeT | CType::IntPtr { .. } | CType::Pointer(_) | CType::FuncPtr { .. } => 8,
@@ -90,7 +92,10 @@ fn record_layout(attr: LayoutAttr, attrs: &[FieldAttr], fields: &mut [CField], i
             if let Some(n) = f.attr.align {
                 // Asking for no more than the type already has changes
                 // nothing, unless the record is packed.
-                let covered = !attr.packed && declared.iter().all(|d| natural_align(&d.ty).is_some_and(|a| a >= n));
+                // A bitfield is never covered: C starts it at a fresh multiple
+                // of N, where it would otherwise share its neighbour's unit.
+                let covered = !attr.packed
+                    && declared.iter().all(|d| d.bit_width.is_none() && natural_align(&d.ty).is_some_and(|a| a >= n));
                 if !covered {
                     if !is_struct {
                         return Some(format!("a union field aligned to {} bytes, which Rask can't ask of one", n));
