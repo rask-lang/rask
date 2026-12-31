@@ -638,6 +638,21 @@ impl Escapes<'_, '_, '_> {
                 }
                 true
             }
+            // An element of an array or tuple literal lands in it, as a
+            // field does in a struct literal: `Vec.from([bump])` keeps
+            // `bump` in the vector, so it carries what it captures. Left
+            // pointing, it was copied after lowering instead, and the
+            // variable it captured was never moved (#3141).
+            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+                for item in items {
+                    self.mark(item, named);
+                }
+                true
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                self.mark(value, named);
+                true
+            }
             // Statement order decides what a name stands for, and the
             // expression walk has none, so the statement walker takes these.
             ExprKind::Block(body)

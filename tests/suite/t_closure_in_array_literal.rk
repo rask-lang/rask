@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure put in an array or tuple literal carries what it captured.
+
+struct Named {
+    s: string
+    n: i64
+}
+
+test "a closure in an array literal keeps its own copy" {
+    mut h = Named(s: "abc", n: 0)
+    let bump = || {
+        h.n += 1
+        return "{h.s} {h.n}"
+    }
+    let fs = Vec.from([bump])
+    assert fs[0]() == "abc 1"
+    assert fs[0]() == "abc 2"
+}
+
+test "a closure in a tuple literal keeps its own copy" {
+    let s = "hi"
+    let t = (|| s, 1)
+    let f = t.0
+    assert f() == "hi"
+}

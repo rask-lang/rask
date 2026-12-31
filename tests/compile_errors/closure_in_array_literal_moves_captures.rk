@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: reading a variable after a closure that captured it went into an array literal
+//
+// Spec: mem.closures (closures that leave their frame carry their captures)
+//
+// `Vec.from([bump])` keeps `bump` in the vector, so `bump` carries a copy of
+// `h` and `h` moves into it, as `fs.push(bump)` does. The array literal used
+// to go unnoticed: `h` stayed usable, and every call wrote to the closure's
+// copy, so `h.w` printed 0.
+
+struct Leaf {
+    v: [i64; 2]
+    w: i64
+}
+
+func main() {
+    mut h = Leaf(v: [0, 0], w: 0)
+    let bump = || { h.w += 1 }
+    let fs = Vec.from([bump])
+    fs[0]()
+    // ERROR: use of moved value: `h` [E0800]
+    println("{h.w}")
+}

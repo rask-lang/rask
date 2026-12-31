@@ -110,13 +110,15 @@ func mutate_parameter(mutate v: Vec<string>) {
     v = names()
 }
 
-// Fine: each turn builds a new array of closures, done before `v` goes.
+// Fine: each turn builds a new closure, done before `v` goes. (Put in an
+// array literal, the closure would carry `v` and `eat(v)` would be a use
+// after move: a stored closure carries its captures, mem.closures/CM1.)
 func rebuilt_each_turn() {
     mut i = 0
     while i < 2 {
         let v = names()
-        let fs = [|| v.len()]
-        println("{fs[0]()}")
+        let f = || v.len()
+        println("{f()}")
         eat(v)
         i += 1
     }
