@@ -2193,6 +2193,14 @@ pub enum TypeError {
     /// PS2: package-level mutable state goes behind a sync box. A bare `const`
     /// collection is one instance every task can reach, so writing to it from
     /// two of them is a data race out of safe code.
+    /// mem.heap/HP5 reads a box as its payload where a value is given; a
+    /// `mutate` argument lends a place instead, and the place is `*h`.
+    #[error("`mutate {name}` lends the box, not the value in it")]
+    MutateThroughBox {
+        name: String,
+        span: Span,
+    },
+
     #[error("`{name}` is package-level state — writing to it needs a lock")]
     MutatePackageState {
         name: String,
@@ -3057,6 +3065,7 @@ impl TypeError {
             | UnimportedAnnotation { .. }
             | UnknownAllowName { .. }
             | MutatePackageState { .. }
+            | MutateThroughBox { .. }
             | MixedDiscriminants { .. }
             | DiscriminantWithPayload { .. }
             | DuplicateDiscriminant { .. }

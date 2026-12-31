@@ -4512,6 +4512,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why(*why)
             }
 
+            MutateThroughBox { name, span } => {
+                Diagnostic::error(format!("`mutate {}` lends the box, not the value in it", name))
+                    .with_code("E1040")
+                    .with_primary(*span, "this is a `Heap`, and the parameter wants what it holds")
+                    .with_fix(format!("mutate *{}", name))
+                    .with_why("a `mutate` argument is a place the callee writes into. A box goes where its value goes only when the value is handed over; the place holding the value is `*h`, the block itself [mem.heap/HP5]")
+            }
+
             MutatePackageState { name, ty, span } => {
                 Diagnostic::error(format!(
                     "`{}` is package-level state — writing to it needs a lock",

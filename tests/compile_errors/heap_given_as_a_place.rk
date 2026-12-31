@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A box is read as its payload where a value is handed over (mem.heap/HP5).
+// `mutate h` lends a place, not a value: lowering lent the word holding the
+// box, so `inc` wrote the number over the pointer and dropping the box freed
+// the number.
+import memory.Heap
+
+func inc(mutate x: i64) {
+    x = x + 1
+}
+
+func main() {
+    mut h = Heap(5)
+    ensure drop(h)
+    // ERROR: write `mutate *h` [E1040]
+    inc(mutate h)
+    inc(mutate *h)
+    println("{h}")
+}

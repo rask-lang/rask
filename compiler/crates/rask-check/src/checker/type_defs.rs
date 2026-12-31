@@ -721,6 +721,12 @@ pub struct TypedProgram {
     /// CB1/CB2: a function value handed where C wants a function pointer. MIR
     /// passes its code address instead of a closure (struct.c-interop).
     pub c_fn_pointers: std::collections::HashSet<NodeId>,
+    /// mem.heap/HP5: a `Heap<T>` value that went where a `T` goes. MIR reads
+    /// the payload out of the box at exactly these nodes.
+    pub heap_payload_reads: std::collections::HashSet<NodeId>,
+    /// mem.heap/HP5: a plain `T` value that went where a `Heap<T>` goes. MIR
+    /// allocates the box at exactly these nodes, whatever the site.
+    pub heap_slot_boxes: std::collections::HashSet<NodeId>,
     /// The `comptime if` statements this check emptied, to run their
     /// conditions (`CallConditions::blank_rest`). Empty on a real check.
     pub blanked_comptime_ifs: std::collections::HashSet<NodeId>,

@@ -116,9 +116,31 @@ mut d = *hb                       // moves the payload out
 
 | Rule | Description |
 |------|-------------|
-| **HP5: Transparent** | `Heap<T>` unifies with `T` in type checking; code accepting `T` also accepts `Heap<T>` |
+| **HP5: Transparent** | A `Heap<T>` value goes wherever a `T` value is expected, and what arrives is the payload. Inside another type the two stay apart: `Vec<Heap<T>>` is not `Vec<T>` |
 
-HP5 is a deliberate simplification — auto-deref without ceremony. It is a rule in unification, not an erasure: `Heap<T>` is still a type that says there is a block, it just fits wherever a `T` does.
+HP5 is a deliberate simplification — auto-deref without ceremony. It is a coercion at each place a whole value is given a declared type: an argument, `return`, an annotated `let`, an assignment, a struct field, an enum payload, a tuple or array element, an optional being made present. At those places the value arrives as `*b` would: the payload is read out of the block. `Heap<T>` is still a type that says there is a block. A field read, a pattern and `{b}` in a string see through the box the same way. (Moving a named box's payload out at one of these places leaks the block today, #3212.)
+
+A field, payload or element whose declared type is `Heap<T>` takes the box itself, which consumes it (below). One declared `T` gets the payload.
+
+It is not a rule of type equality. A `Vec<Heap<i64>>` holds block addresses, so passing one as a `Vec<i64>` would add up addresses and free each block twice (#3088). Where `T` sits inside another type, write the type you mean. The same holds wherever nothing declares `T` yet:
+
+- A type parameter takes the box: `first(v)` with `v: Heap<i64>` infers `T = Heap<i64>`.
+- A function value is not wrapped: with `eval(e: Expr)`, `args.map(eval)` over `Heap<Expr>` items is refused. Write `args.map(|a| eval(a))`, which gives `eval` a declared argument.
+- An operand is not a site: `1 + h` is refused, as `h + 1` is. Write `1 + *h`.
+- A `mutate` argument lends a place rather than handing over a value: `inc(mutate h)` with `inc(mutate x: i64)` is refused. The place is the block: write `inc(mutate *h)`.
+- The other way, a plain `T` given to a `Heap<T>` slot is boxed by the slot: `Holder(inner: plain)`, `let b: Heap<i64> = 5` and `f(n)` for `f(x: Heap<i64>)` each allocate one block, as `Heap(…)` would there. A value that is a box already moves its pointer (HP5a).
+
+<!-- test: skip -->
+```rask
+func plus_one(x: i64) -> i64 { return x + 1 }
+func sum(v: Vec<i64>) -> i64 { … }
+
+let p = Heap(9)
+ensure drop(p)
+plus_one(p)                       // 10: the payload is passed
+let v: Vec<Heap<i64>> = Vec.new()
+sum(v)                            // ERROR [E0308]: a Vec of boxes is not a Vec<i64>
+```
 
 That distinction is worth stating because the implementation got it wrong for a while. Unwrapping `Heap<T>` to `T` at parse gives you the same transparency and throws the block away with it — `func() -> Heap<i64>` was checked as `func() -> i64`, and nothing downstream could tell a block from the value in it. `*b` on one read a stack address (#1256).
 

@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `Heap<i64>` stands in for an `i64` as a whole value (mem.heap/HP5), but
+// inside another type it is a different layout: a `Vec<Heap<i64>>` holds
+// block addresses, so it is not a `Vec<i64>`. Taken as one, `sum` added up
+// addresses and the vector's boxes were freed twice (#3088).
+import memory.Heap
+
+func sum(v: Vec<i64>) -> i64 {
+    mut t = 0
+    for x in v {
+        t = t + x
+    }
+    return t
+}
+
+func boxes() -> i64 {
+    let v: Vec<Heap<i64>> = Vec.new()
+    // ERROR: a `Vec<Heap<i64>>` is not a `Vec<i64>` [E0308]
+    return sum(v)
+}

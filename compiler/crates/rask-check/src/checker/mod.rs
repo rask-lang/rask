@@ -573,6 +573,13 @@ pub struct TypeChecker {
     pub(super) arm_widenings: HashMap<NodeId, Type>,
     /// CB1/CB2: function values coerced to a C function pointer, and where.
     pub(super) c_fn_pointers: HashMap<NodeId, rask_ast::Span>,
+    /// See `TypedProgram::heap_payload_reads`.
+    pub(super) heap_payload_reads: std::collections::HashSet<NodeId>,
+    /// See `TypedProgram::heap_slot_boxes`.
+    pub(super) heap_slot_boxes: std::collections::HashSet<NodeId>,
+    /// Every `mutate` argument, checked once coercions settle: one read as a
+    /// box's payload has to be written `mutate *h`.
+    pub(super) mutate_args: Vec<(NodeId, rask_ast::Span, String)>,
     /// CB3: externs whose callback takes a closure through a context pointer.
     pub(super) c_contexts: HashMap<String, type_defs::CContext>,
     /// PP4: each extern that stands for a C function-like macro, by symbol.
@@ -1069,6 +1076,9 @@ impl TypeChecker {
             catch_block_errors: HashMap::new(),
             arm_widenings: HashMap::new(),
             c_fn_pointers: HashMap::new(),
+            heap_payload_reads: std::collections::HashSet::new(),
+            heap_slot_boxes: std::collections::HashSet::new(),
+            mutate_args: Vec::new(),
             extern_c_fns: std::collections::HashSet::new(),
             c_contexts: HashMap::new(),
             c_macros: HashMap::new(),
@@ -1477,6 +1487,7 @@ impl TypeChecker {
         // with a vtable, and the container reached through a field wasn't known
         // when the push was walked (#955).
         self.validate_pending_interface_elem_coercions();
+        self.reject_mutate_through_box();
 
 
         // Wrapper `==` and wrapper map keys, which need the settled types.
@@ -1794,6 +1805,8 @@ impl TypeChecker {
                 .collect(),
             arm_widenings,
             c_fn_pointers: std::mem::take(&mut self.c_fn_pointers).into_keys().collect(),
+            heap_payload_reads: std::mem::take(&mut self.heap_payload_reads),
+            heap_slot_boxes: std::mem::take(&mut self.heap_slot_boxes),
             blanked_comptime_ifs: std::mem::take(&mut self.blanked_branches),
             c_contexts: std::mem::take(&mut self.c_contexts),
             c_macro_calls: std::mem::take(&mut self.c_macro_calls),

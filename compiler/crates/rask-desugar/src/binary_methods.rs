@@ -52,7 +52,7 @@ pub(crate) fn sizes(decls: &[Decl], scope: &crate::scope::Scope) -> HashMap<crat
         .filter_map(|d| match &d.kind {
             DeclKind::Struct(s) if is_binary(s) => {
                 let bits = s.fields.iter().map(|f| field_spec(&f.ty).map_or(0, |spec| spec.bits)).sum();
-                Some((scope.key(d, false, &s.name), bits))
+                Some((scope.key(d, &s.name), bits))
             }
             _ => None,
         })

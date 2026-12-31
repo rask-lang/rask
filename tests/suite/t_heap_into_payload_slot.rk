@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// HP5: a `Heap<T>` fits where a `T` goes, and what arrives is the payload,
+// not the block's address (#3088).
+import memory.Heap
+
+func plus_one(x: i64) -> i64 {
+    return x + 1
+}
+
+func or_zero(x: i64?) -> i64 {
+    return x ?? 0
+}
+
+func back(b: Heap<i64>) -> i64 {
+    return b
+}
+
+struct Pair {
+    a: i64
+    b: i64
+}
+
+func sum(p: Pair) -> i64 {
+    return p.a + p.b
+}
+
+test "a boxed number passed as a number is its value" {
+    let p = Heap(9)
+    ensure drop(p)
+    assert plus_one(p) == 10
+    assert or_zero(p) == 9
+    assert back(p) == 9
+    let y: i64 = p
+    assert y == 9
+    assert *p == 9
+}
+
+test "a boxed struct passed as the struct" {
+    let q = Heap(Pair(a: 3, b: 4))
+    ensure drop(q)
+    assert sum(q) == 7
+}
+
+struct Pt {
+    x: i64
+}
+
+extend Pt {
+    public func to_string(self) -> string {
+        return "Pt({self.x})"
+    }
+}
+
+test "a box assigned to a number variable stores the number" {
+    let p = Heap(5)
+    ensure drop(p)
+    mut x = 0
+    x = p
+    assert x == 5
+    assert *p == 5
+}
+
+test "a box renders as what it holds" {
+    let n = Heap(1)
+    ensure drop(n)
+    let s = Heap("str")
+    ensure drop(s)
+    let q = Heap(Pt(x: 7))
+    ensure drop(q)
+    assert "{n} {n:x} {s} {q}" == "1 1 str Pt(7)"
+    assert n.to_string() == "1"
+}
+
+func pick(c: bool, h: Heap<i64>) -> i64 {
+    let y: i64 = if c { h } else { 3 }
+    return y
+}
+
+test "a box yielded by a branch keeps its block" {
+    let h = Heap(5)
+    ensure drop(h)
+    assert pick(true, h) == 5
+    assert pick(false, h) == 3
+    let z: i64 = match pick(true, h) {
+        5 => h,
+        _ => 0,
+    }
+    assert z == 5
+    assert *h == 5
+}
+
+test "a pattern sees through the box" {
+    let h = Heap(3)
+    ensure drop(h)
+    let word = match h {
+        3 => "three",
+        1..=2 => "small",
+        _ => "other",
+    }
+    assert word == "three"
+    let t = Heap((1, "t"))
+    ensure drop(t)
+    let (a, b) = t
+    assert a == 1
+    assert b == "t"
+    let ints = Heap((4, 6))
+    ensure drop(ints)
+    let pair: (i64, i64) = ints
+    let (c, d) = pair
+    assert c + d == 10
+}
+
+func boxed_plus_one(x: Heap<i64>) -> i64 {
+    return *x + 1
+}
+
+func boxed(n: i64) -> Heap<i64> {
+    return n
+}
+
+// The slot boxes a plain value at every site, as `Heap(…)` would there. Only
+// struct fields and enum payloads used to, and elsewhere the number was used
+// as the block's address.
+test "a plain value given to a box slot is boxed there" {
+    let b: Heap<i64> = 5
+    ensure drop(b)
+    assert *b == 5
+    let n = 7
+    assert boxed_plus_one(n) == 8
+    let r = boxed(41)
+    ensure drop(r)
+    assert *r + 1 == 42
+}

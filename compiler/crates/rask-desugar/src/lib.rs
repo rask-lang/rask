@@ -20,6 +20,8 @@ mod defaults;
 mod interface_defaults;
 mod ordering_operators;
 mod scope;
+#[cfg(test)]
+mod stdlib_copy_tests;
 pub use defaults::is_valid_default_expr;
 
 use rask_ast::ty::TypeExpr;
@@ -147,21 +149,24 @@ fn desugar_inner_from(
     // they build into a struct literal. Pushes an import onto the end.
     let mut injected = interface_defaults::Injected::new();
     binary_methods::inject(decls, &mut injected);
-    let construct_errors = construct::resolve_constructions(decls, stdlib, packages);
+    let scope = scope::Scope::new(decls, stdlib, packages, decls_are_stdlib);
+    let constructions = construct::Constructions::collect(decls, stdlib, &scope);
+    let mut construct_errors = constructions.resolve(decls);
 
     // TD2: an interface method with a body becomes a real method on every conformer
     // that doesn't write its own. Before anything else walks the tree, so the
     // copies get desugared with everything else — and so `scan_error_message_types`
     // sees a `message()` an interface supplied by default.
-    for (index, positions) in interface_defaults::inject(decls, stdlib, packages) {
+    for (index, positions) in interface_defaults::inject(decls, stdlib, &scope) {
+        construct_errors.extend(constructions.resolve_stdlib_copies(&mut decls[index], &positions));
         injected.entry(index).or_default().extend(positions);
     }
     ordering_operators::inject(decls, &mut injected);
     decode_adapters::inject(decls, &mut injected);
 
-    let mut desugarer = Desugarer::new(id_base, scope::Scope::new(decls, packages));
+    let mut desugarer = Desugarer::new(id_base, scope.clone());
     desugarer.binary_sizes = binary_methods::sizes(decls, &desugarer.scope);
-    desugarer.scan_error_message_types(decls, stdlib, decls_are_stdlib);
+    desugarer.scan_error_message_types(decls, stdlib);
     for (index, decl) in decls.iter_mut().enumerate() {
         desugarer.package = packages.at(decl.span);
         desugarer.injected_methods = injected.get(&index).cloned().unwrap_or_default();
@@ -177,11 +182,11 @@ fn desugar_inner_from(
 
     // Defaults need the full declaration list to build their lookup table,
     // so they run as a second sweep rather than inline with the operators.
-    defaults::desugar_struct_defaults(decls, default_args_id_base, stdlib, packages);
+    defaults::desugar_struct_defaults(decls, default_args_id_base, stdlib, &scope);
 
     // AN3: an annotation attachment gets its declared defaults filled the same
     // way a struct literal does, so every later reader sees a complete one.
-    annotation_defaults::fill_annotation_defaults(decls, packages);
+    annotation_defaults::fill_annotation_defaults(decls, &scope);
 
     output
 }
@@ -257,14 +262,7 @@ impl<'a> Desugarer<'a> {
     /// stands aside rather than shadowing it; and an enum with no variants has
     /// no values to describe (the stdlib's `Option` and `Result` declarations
     /// only carry docs). A struct has one only if it writes it.
-    ///
-    /// `decls_are_stdlib` is true when `decls` is the stdlib itself.
-    fn scan_error_message_types(
-        &mut self,
-        decls: &[Decl],
-        stdlib: &[Decl],
-        decls_are_stdlib: bool,
-    ) {
+    fn scan_error_message_types(&mut self, decls: &[Decl], stdlib: &[Decl]) {
         use std::collections::HashSet;
         let scope = &self.scope;
         let wrote_message = |methods: &[FnDecl]| methods.iter().any(|m| m.name == "message");
@@ -273,11 +271,11 @@ impl<'a> Desugarer<'a> {
         // Every enum, and whether it is one of `decls` (the ones this run
         // desugars).
         let mut enums: Vec<(scope::Key, &Decl, bool)> = Vec::new();
-        for (list, is_stdlib, own) in [(stdlib, true, false), (decls, decls_are_stdlib, true)] {
+        for (list, own) in [(stdlib, false), (decls, true)] {
             for decl in list {
                 match &decl.kind {
                     DeclKind::Enum(e) => {
-                        let key = scope.key(decl, is_stdlib, &e.name);
+                        let key = scope.key(decl, &e.name);
                         declared.insert(key.clone());
                         if wrote_message(&e.methods) {
                             hand_written.insert(key.clone());
@@ -285,7 +283,7 @@ impl<'a> Desugarer<'a> {
                         enums.push((key, decl, own));
                     }
                     DeclKind::Struct(s) => {
-                        let key = scope.key(decl, is_stdlib, &s.name);
+                        let key = scope.key(decl, &s.name);
                         declared.insert(key.clone());
                         if wrote_message(&s.methods) {
                             hand_written.insert(key);
@@ -293,7 +291,7 @@ impl<'a> Desugarer<'a> {
                     }
                     DeclKind::Impl(i) if wrote_message(&i.methods) => {
                         if let Some(name) = i.target_ty.name() {
-                            hand_written.insert(scope.key(decl, is_stdlib, &name));
+                            hand_written.insert(scope.key(decl, &name));
                         }
                     }
                     _ => {}

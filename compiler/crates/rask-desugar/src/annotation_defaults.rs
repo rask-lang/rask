@@ -21,7 +21,6 @@
 use rask_ast::attr::{Attr, AttrArg, AttrValue};
 use rask_ast::decl::{AnnotationDecl, Decl, DeclKind};
 use rask_ast::expr::Expr;
-use rask_ast::package::{PackageId, Packages};
 use rask_ast::rewrite::{self, Rewrite};
 use rask_ast::NodeId;
 use std::collections::HashMap;
@@ -39,13 +38,12 @@ struct Declared {
 /// and make it name all the annotation's fields. Attachments of
 /// compiler-known attributes (`@rename`, `@test`, …) are left alone: nothing
 /// declares them.
-pub fn fill_annotation_defaults(decls: &mut [Decl], packages: &Packages) {
-    let scope = Scope::new(decls, packages);
+pub(crate) fn fill_annotation_defaults(decls: &mut [Decl], scope: &Scope) {
     let declared: HashMap<Key, Declared> = decls
         .iter()
         .filter_map(|d| match &d.kind {
             DeclKind::Annotation(ann) => Some((
-                scope.key(d, false, &ann.name),
+                scope.key(d, &ann.name),
                 Declared { decl: d.id, is_pub: ann.is_pub, defaults: defaults_of(ann) },
             )),
             _ => None,
@@ -55,16 +53,16 @@ pub fn fill_annotation_defaults(decls: &mut [Decl], packages: &Packages) {
         return;
     }
     for decl in decls.iter_mut() {
-        let at = packages.at(decl.span);
-        rewrite::rewrite_decl(decl, &mut Attachments { scope: &scope, declared: &declared, at });
+        let from = scope.owner_of(decl.span, None);
+        rewrite::rewrite_decl(decl, &mut Attachments { scope, declared: &declared, from });
     }
 }
 
 struct Attachments<'a> {
     scope: &'a Scope<'a>,
     declared: &'a HashMap<Key, Declared>,
-    /// The package the declaration being walked is in.
-    at: Option<PackageId>,
+    /// Whose names the declaration being walked means.
+    from: Owner,
 }
 
 impl Rewrite for Attachments<'_> {
@@ -73,9 +71,9 @@ impl Rewrite for Attachments<'_> {
             return;
         }
         let visible = |k: &Key| {
-            self.declared.get(k).is_some_and(|d| d.is_pub || k.0 == Owner::Program(self.at))
+            self.declared.get(k).is_some_and(|d| d.is_pub || k.0 == self.from)
         };
-        let Some(key) = self.scope.type_at(self.at, &attr.path, attr.path.len() - 1, visible) else { return };
+        let Some(key) = self.scope.type_from(self.from, &attr.path, attr.path.len() - 1, visible) else { return };
         let ann = &self.declared[&key];
         attr.declared = Some(ann.decl);
         fill(attr, &ann.defaults);
@@ -133,7 +131,9 @@ mod tests {
             "annotation @indexed { weight: i64 = 1, label: string = \"none\" }\n\
              struct Doc {\n@indexed(weight: 3)\ntitle: string\n@indexed()\nbody: string }",
         );
-        fill_annotation_defaults(&mut d, &Packages::default());
+        let packages = rask_ast::package::Packages::default();
+        let scope = crate::scope::Scope::new(&d, &[], &packages, false);
+        fill_annotation_defaults(&mut d, &scope);
         assert_eq!(
             field_attrs(&d),
             vec![
@@ -149,7 +149,9 @@ mod tests {
             "annotation @validate { max: i64 = 10 }\n\
              struct Form {\n@validate()\ncode: i64\n@rename(\"c\")\nother: i64 }",
         );
-        fill_annotation_defaults(&mut d, &Packages::default());
+        let packages = rask_ast::package::Packages::default();
+        let scope = crate::scope::Scope::new(&d, &[], &packages, false);
+        fill_annotation_defaults(&mut d, &scope);
         let DeclKind::Struct(s) = &d[1].kind else { panic!() };
         assert_eq!(s.fields[0].attrs[0].declared, Some(d[0].id));
         assert_eq!(s.fields[1].attrs[0].declared, None);
@@ -161,7 +163,9 @@ mod tests {
             "annotation @indexed { weight: i64 = 1 }\n\
              struct Doc {\n@rename(\"t\")\ntitle: string }",
         );
-        fill_annotation_defaults(&mut d, &Packages::default());
+        let packages = rask_ast::package::Packages::default();
+        let scope = crate::scope::Scope::new(&d, &[], &packages, false);
+        fill_annotation_defaults(&mut d, &scope);
         assert_eq!(field_attrs(&d), vec!["rename(\"t\")".to_string()]);
     }
 }

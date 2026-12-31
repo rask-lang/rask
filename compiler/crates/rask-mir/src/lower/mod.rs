@@ -567,6 +567,8 @@ impl<'a> MirContext<'a> {
             catch_block_errors: &typed.catch_block_errors,
             arm_widenings: &typed.arm_widenings,
             c_fn_pointers: &typed.c_fn_pointers,
+            heap_payload_reads: &typed.heap_payload_reads,
+            heap_slot_boxes: &typed.heap_slot_boxes,
             c_contexts: &typed.c_contexts,
             copied_reads: &typed.copied_reads,
             c_macro_calls: &typed.c_macro_calls,
@@ -876,6 +878,10 @@ pub struct MirContext<'a> {
     pub arm_widenings: &'a HashMap<NodeId, rask_types::Type>,
     /// CB1/CB2: function values passed where C wants a function pointer.
     pub c_fn_pointers: &'a std::collections::HashSet<NodeId>,
+    /// See `TypedProgram::heap_payload_reads`.
+    pub heap_payload_reads: &'a std::collections::HashSet<NodeId>,
+    /// See `TypedProgram::heap_slot_boxes`.
+    pub heap_slot_boxes: &'a std::collections::HashSet<NodeId>,
     /// CB3: externs whose callback takes a closure through its context.
     pub c_contexts: &'a HashMap<String, rask_check::CContext>,
     /// Field reads standing in for a `.clone()` that is a byte copy.
@@ -1435,6 +1441,8 @@ impl<'a> MirContext<'a> {
             catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &EMPTY_ESCAPING,
+            heap_payload_reads: &EMPTY_ESCAPING,
+            heap_slot_boxes: &EMPTY_ESCAPING,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
             copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
@@ -4009,19 +4017,6 @@ impl<'a> MirLowerer<'a> {
             return Ok(Some((loaded, ret, modes)));
         }
         Ok(Some((local, ret, modes)))
-    }
-
-    /// Box a value on its way into a declared `Heap<T>` slot, unless it is a
-    /// block already.
-    pub(crate) fn box_into_owned_slot(
-        &mut self,
-        val: MirOperand,
-        val_ty: &MirType,
-    ) -> MirOperand {
-        if matches!(val_ty, MirType::Heap(_)) {
-            return val;
-        }
-        self.box_into_owned(val, val_ty)
     }
 
     /// Heap-allocate a copy of `val` and hand back the block's address — what
@@ -9328,6 +9323,8 @@ mod tests {
             catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
+            heap_payload_reads: &crate::lower::EMPTY_C_FN_POINTERS,
+            heap_slot_boxes: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
             copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
@@ -9445,6 +9442,8 @@ mod tests {
             catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
+            heap_payload_reads: &crate::lower::EMPTY_C_FN_POINTERS,
+            heap_slot_boxes: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
             copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
@@ -9569,6 +9568,8 @@ mod tests {
             catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
+            heap_payload_reads: &crate::lower::EMPTY_C_FN_POINTERS,
+            heap_slot_boxes: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
             copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,

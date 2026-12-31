@@ -12,7 +12,6 @@
 //! than one shared function.
 
 use rask_ast::decl::{Decl, DeclKind, FnDecl};
-use rask_ast::package::Packages;
 use rask_ast::rewrite::{self, Rewrite};
 use rask_ast::ty::TypeExpr;
 use std::collections::{HashMap, HashSet};
@@ -35,10 +34,10 @@ pub(crate) type Injected = HashMap<usize, HashSet<usize>>;
 /// Interfaces and conformers are looked up through `packages`: two packages
 /// may each declare a `Shape` with its own defaults, and a conformance takes
 /// the one its package's code means.
-pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl], packages: &Packages) -> Injected {
-    let scope = Scope::new(decls, packages);
+pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl], scope: &Scope) -> Injected {
+    let packages = scope.packages;
     let mut interfaces: HashMap<Key, Interface> = HashMap::new();
-    for (decl, from_stdlib) in decls.iter().map(|d| (d, false)).chain(stdlib.iter().map(|d| (d, true))) {
+    for decl in decls.iter().chain(stdlib) {
         let DeclKind::Interface(t) = &decl.kind else { continue };
         // A `duck interface` is satisfied by shape, so there's no `extend` block
         // to put a copy in.
@@ -46,7 +45,7 @@ pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl], packages: &Packages) -
             continue;
         }
         interfaces.insert(
-            scope.key(decl, from_stdlib, &t.name),
+            scope.key(decl, &t.name),
             Interface {
                 supers: t.super_interfaces.clone(),
                 defaults: t.methods.iter().filter(|m| !m.body.is_empty()).cloned().collect(),
@@ -76,8 +75,8 @@ pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl], packages: &Packages) -
     let types: HashSet<Key> = decls
         .iter()
         .filter_map(|d| match &d.kind {
-            DeclKind::Struct(s) => Some(scope.key(d, false, &s.name)),
-            DeclKind::Enum(e) => Some(scope.key(d, false, &e.name)),
+            DeclKind::Struct(s) => Some(scope.key(d, &s.name)),
+            DeclKind::Enum(e) => Some(scope.key(d, &e.name)),
             _ => None,
         })
         .collect();
@@ -86,7 +85,7 @@ pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl], packages: &Packages) -
         let path: Vec<String> = written.split('.').map(str::to_string).collect();
         scope
             .type_at(at, &path, path.len() - 1, |k| types.contains(k))
-            .unwrap_or_else(|| scope.key(decl, false, written))
+            .unwrap_or_else(|| scope.key(decl, written))
     };
 
     // Every method each type already has, and where: its own declaration or
@@ -99,8 +98,8 @@ pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl], packages: &Packages) -
     let mut owned: HashMap<(Key, String), Vec<Option<TypeExpr>>> = HashMap::new();
     for decl in decls.iter() {
         let (ty, methods, header) = match &decl.kind {
-            DeclKind::Struct(s) => (scope.key(decl, false, &s.name), &s.methods, None),
-            DeclKind::Enum(e) => (scope.key(decl, false, &e.name), &e.methods, None),
+            DeclKind::Struct(s) => (scope.key(decl, &s.name), &s.methods, None),
+            DeclKind::Enum(e) => (scope.key(decl, &e.name), &e.methods, None),
             DeclKind::Impl(i) => (type_of(decl, &i.target_ty.name().unwrap_or_default()), &i.methods, i.interface.clone()),
             _ => continue,
         };
