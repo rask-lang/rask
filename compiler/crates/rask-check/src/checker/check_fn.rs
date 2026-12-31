@@ -2,7 +2,7 @@
 //! Function-level checking, return analysis, and @no_alloc enforcement.
 
 use rask_ast::decl::FnDecl;
-use rask_ast::expr::{Expr, ExprKind};
+use rask_ast::expr::{Expr, ExprKind, Pattern, PatternKind};
 use rask_ast::stmt::{Stmt, StmtKind};
 use rask_ast::Span;
 
@@ -1082,8 +1082,9 @@ impl TypeChecker {
             collecting: bool,
             found: bool,
             /// Tuples matched on: `match (self, other)` looks at both in
-            /// place, like `match self` does, and a payload bound out of
-            /// either is a view. Nothing is given away.
+            /// place, like `match self` does, so the tuple gives nothing
+            /// away. A name an arm binds out of a self element is a view,
+            /// and gives self away if it escapes.
             scrutinees: std::collections::HashSet<rask_ast::NodeId>,
         }
         impl Scan<'_> {
@@ -1130,6 +1131,112 @@ impl TypeChecker {
                 }
             }
 
+            /// The declared type of self storage `e`: `None` for a view,
+            /// whose type the declarations don't give.
+            fn storage_type(&self, e: &Expr) -> Option<Type> {
+                if self.moves_self_place(e) { self.checker.self_place_type(e, self.self_ty) } else { None }
+            }
+
+            /// Make views of the names an arm binds out of the self storage
+            /// it matches: all of `match self`, or the self elements of
+            /// `match (self, other)`.
+            fn arm_views(&mut self, scrutinee: &Expr, pat: &Pattern, bound: &std::ops::Range<u32>) {
+                match (&scrutinee.kind, &pat.kind) {
+                    (_, PatternKind::Or(alts)) => {
+                        for a in alts {
+                            self.arm_views(scrutinee, a, bound);
+                        }
+                    }
+                    (ExprKind::Tuple(parts), PatternKind::Tuple(pats)) if parts.len() == pats.len() => {
+                        for (part, p) in parts.iter().zip(pats) {
+                            if self.self_storage(part) {
+                                let ty = self.storage_type(part);
+                                self.bind_views(p, ty, bound);
+                            }
+                        }
+                    }
+                    // `pair => return pair` holds the whole tuple.
+                    (ExprKind::Tuple(parts), PatternKind::Ident(_)) => {
+                        if parts.iter().any(|p| self.self_storage(p)) {
+                            self.bind_views(pat, None, bound);
+                        }
+                    }
+                    (ExprKind::Tuple(_), _) => {}
+                    _ if self.self_storage(scrutinee) => {
+                        let ty = self.storage_type(scrutinee);
+                        self.bind_views(pat, ty, bound);
+                    }
+                    _ => {}
+                }
+            }
+
+            /// The names `pat` binds out of a value of type `ty` that aren't
+            /// Copy. A name whose type the declarations don't say counts,
+            /// as a `let` of a self place would.
+            fn bind_views(&mut self, pat: &Pattern, ty: Option<Type>, bound: &std::ops::Range<u32>) {
+                let def = |ty: &Option<Type>| match ty.as_ref().map(|t| self.checker.resolve_named(t)) {
+                    Some(Type::Named(id) | Type::Generic { base: id, .. }) => self.checker.types.get(id).cloned(),
+                    _ => None,
+                };
+                match &pat.kind {
+                    PatternKind::Ident(name) if rask_ast::expr::pattern_name_binds(name) => {
+                        if !ty.is_some_and(|t| self.copies(&t)) {
+                            self.view_named(name, bound);
+                        }
+                    }
+                    PatternKind::TypePat { binding: Some(name), .. } => self.view_named(name, bound),
+                    PatternKind::Constructor { name, fields, .. } => {
+                        let variant = name.rsplit('.').next().unwrap_or(name);
+                        let payload = match def(&ty) {
+                            Some(rask_types::TypeDef::Enum { variants, .. }) => {
+                                variants.into_iter().find(|v| v.0 == variant).map(|v| v.1)
+                            }
+                            _ => None,
+                        };
+                        for (i, f) in fields.iter().enumerate() {
+                            self.bind_views(f, payload.as_ref().and_then(|p| p.get(i).cloned()), bound);
+                        }
+                    }
+                    PatternKind::Struct { fields, .. } => {
+                        let declared = match def(&ty) {
+                            Some(rask_types::TypeDef::Struct { fields, .. }) => Some(fields),
+                            _ => None,
+                        };
+                        for (fname, _, p) in fields {
+                            let ft = declared.as_ref().and_then(|d| d.iter().find(|f| &f.0 == fname)).map(|f| f.1.clone());
+                            self.bind_views(p, ft, bound);
+                        }
+                    }
+                    PatternKind::Tuple(pats) => {
+                        let elems = match ty.as_ref().map(|t| self.checker.resolve_named(t)) {
+                            Some(Type::Tuple(elems)) if elems.len() == pats.len() => Some(elems),
+                            _ => None,
+                        };
+                        for (i, p) in pats.iter().enumerate() {
+                            self.bind_views(p, elems.as_ref().map(|e| e[i].clone()), bound);
+                        }
+                    }
+                    PatternKind::Or(alts) => {
+                        for a in alts {
+                            self.bind_views(a, ty.clone(), bound);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            /// The symbol among an arm's bindings named `name` becomes a view.
+            fn view_named(&mut self, name: &str, bound: &std::ops::Range<u32>) {
+                let symbols = &self.checker.resolved.symbols;
+                if let Some(sym) = bound
+                    .clone()
+                    .map(rask_resolve::SymbolId)
+                    .find(|&s| symbols.get(s).is_some_and(|x| x.name == name))
+                {
+                    self.views.insert(sym);
+                }
+            }
+
             /// `Name.Variant(…)`, which parses as a method call on `Name`,
             /// where `Name` is an enum with that variant.
             fn is_variant_ctor(&self, object: &Expr, field: &str) -> bool {
@@ -1155,6 +1262,13 @@ impl TypeChecker {
         impl<'a> rask_ast::visit::Visit<'a> for Scan<'_> {
             fn expr(&mut self, e: &'a Expr) -> bool {
                 if self.collecting {
+                    if let ExprKind::Match { scrutinee, arms, .. } = &e.kind {
+                        for arm in arms {
+                            if let Some(bound) = self.checker.resolved.pattern_bindings.get(&arm.pattern.id).cloned() {
+                                self.arm_views(scrutinee, &arm.pattern, &bound);
+                            }
+                        }
+                    }
                     return true;
                 }
                 match &e.kind {
