@@ -130,6 +130,13 @@ pub fn is_stdlib_span(span: rask_ast::Span) -> bool {
     span.file_id >= STDLIB_FILE_ID_BASE
 }
 
+/// The stdlib file a span is in, without `.rk`: `http` for `stdlib/http.rk`.
+pub fn stdlib_file_stem(span: rask_ast::Span) -> Option<&'static str> {
+    let index = span.file_id.checked_sub(STDLIB_FILE_ID_BASE)? as usize;
+    let (name, _) = all_sources().get(index)?;
+    Some(name.strip_suffix(".rk").unwrap_or(name))
+}
+
 /// `(name, source, file_id)` for every stub, so a caller can register them with
 /// a `SourceMap` and have stdlib spans resolve against stdlib text.
 pub fn stub_sources() -> impl Iterator<Item = (&'static str, &'static str, u16)> {
@@ -901,6 +908,9 @@ pub struct FunctionStub {
     pub decl_id: rask_ast::NodeId,
     /// The function's own id (`FnDecl::id`), the one its body is compiled under.
     pub fn_id: rask_ast::NodeId,
+    /// Declared `public`: program code may call it. A private one is a helper
+    /// of its own file, and another file may keep one of the same name.
+    pub is_pub: bool,
     /// Parameters with no written type are left out of a stub's signature:
     /// every stdlib parameter is annotated.
     pub params: Vec<(String, TypeExpr)>,
@@ -1228,6 +1238,7 @@ impl StubRegistry {
                     name: f.name.clone(),
                     decl_id: decl.id,
                     fn_id: f.id,
+                    is_pub: f.is_pub,
                     params: f.params.iter()
                         .filter(|p| p.name != "self")
                         .filter_map(|p| Some((p.name.clone(), p.ty.clone()?)))

@@ -64,6 +64,16 @@ pub struct CStructDecl {
     /// True if this is a forward declaration (no body).
     pub is_forward: bool,
     pub naming: CNaming,
+    pub layout: CLayout,
+}
+
+/// What a record's attributes asked of its layout (TM9).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CLayout {
+    pub align: Option<u64>,
+    pub packed: bool,
+    /// Why Rask can't lay the record out as C does, when it can't.
+    pub unsupported: Option<String>,
 }
 
 /// What C calls a record, which a macro's C has to write.
@@ -91,6 +101,9 @@ pub struct CField {
     /// C wrote no name; `name` is made up (`anon2`, `pad3`), and C reaches
     /// the member's own fields directly.
     pub unnamed: bool,
+    /// `aligned(N)` on the member, when it moves it: past its type's own
+    /// alignment, or any in a packed record. Rask's field `@align(N)`.
+    pub align: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -98,6 +111,9 @@ pub struct CEnumDecl {
     pub tag: Option<String>,
     pub variants: Vec<CEnumVariant>,
     pub is_forward: bool,
+    /// `__attribute__((packed))`: C picks the smallest integer that holds
+    /// every value, not `int`.
+    pub packed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -112,6 +128,9 @@ pub struct CEnumVariant {
 pub struct CTypedef {
     pub name: String,
     pub target: CType,
+    /// Why Rask can't write the alias as C has it, when a layout attribute
+    /// gives it an alignment its target doesn't have (TM9).
+    pub unsupported: Option<String>,
 }
 
 /// `#define NAME body` or `#define NAME(params) body`.

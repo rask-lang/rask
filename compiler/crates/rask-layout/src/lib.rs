@@ -95,6 +95,7 @@ pub fn settle(ty: &Type, unsolved: Unsolved, is_param: IsParam) -> Option<Type> 
         Type::UnresolvedNamed(name) if is_param(name) => return word(),
         Type::Generic { base, args } => Type::Generic { base: *base, args: args_of(args)? },
         Type::UnresolvedGeneric { name, args } => Type::UnresolvedGeneric { name: name.clone(), args: args_of(args)? },
+        Type::Heap(inner) => Type::Heap(Box::new(go(inner)?)),
         Type::Tuple(elems) => Type::Tuple(each(elems)?),
         Type::Union(members) => Type::Union(each(members)?),
         Type::Array { elem, len } => Type::Array { elem: Box::new(go(elem)?), len: len.map_opt(|t| go(t))? },
@@ -177,7 +178,7 @@ impl LayoutCache {
     /// (`@runtime_scalar(i64)`). Returns whether `def` was one, in which case
     /// there is nothing to lay out.
     pub fn note_declared_size(&mut self, id: TypeId, def: &TypeDef) -> bool {
-        let TypeDef::Struct { attrs, .. } = def else { return false };
+        let TypeDef::Struct { .. } = def else { return false };
         if let Some(handle) = def.runtime_handle() {
             if handle.niche {
                 self.niches.insert(id);
@@ -193,11 +194,7 @@ impl LayoutCache {
             self.insert(LayoutKey::of(id), (w, w));
             return true;
         }
-        let scalar = attrs
-            .iter()
-            .find(|a| a.is("runtime_scalar"))
-            .and_then(|a| a.positional()?.ident().map(primitive_or_named));
-        match scalar.and_then(|t| t.scalar_bytes()) {
+        match def.runtime_scalar().and_then(|t| t.scalar_bytes()) {
             Some(n) => {
                 self.insert(LayoutKey::of(id), (n, n));
                 true
@@ -596,8 +593,10 @@ fn size_align_in(ty: &Type, cache: &LayoutCache, on_unknown: &mut dyn Unknown) -
                 return on_unknown.unknown(format_args!("no layout for type #{}<{} arg(s)>", base.0, args.len()), w)
             }
         },
-        // What the checker leaves spelled is compiler-provided (`Heap`,
-        // `Shared`, `Channel`): a handle, one word.
+        // A `Heap<T>` is the block's address.
+        Type::Heap(_) => (w, w),
+        // What the checker leaves spelled is compiler-provided (`Channel`):
+        // a handle, one word.
         Type::UnresolvedGeneric { name, .. } if generic_is_one_word(name) => (w, w),
         Type::UnresolvedGeneric { name, args } => {
             return on_unknown.unknown(format_args!(
@@ -679,29 +678,6 @@ fn align_up_u64(val: u64, align: u64) -> u64 {
     val.div_ceil(align) * align
 }
 
-fn primitive_or_named(name: &str) -> Type {
-    match name {
-        "bool" => Type::Bool,
-        "i8" => Type::I8,
-        "i16" => Type::I16,
-        "i32" => Type::I32,
-        "i64" => Type::I64,
-        "isize" => Type::Isize,
-        "i128" => Type::I128,
-        "u8" => Type::U8,
-        "u16" => Type::U16,
-        "u32" => Type::U32,
-        "u64" => Type::U64,
-        "usize" => Type::Usize,
-        "u128" => Type::U128,
-        "f32" => Type::F32,
-        "f64" => Type::F64,
-        "char" => Type::Char,
-        "string" => Type::String,
-        "bytes" => Type::Bytes,
-        name => Type::UnresolvedNamed(name.to_string()),
-    }
-}
 
 
 /// Build a substitution map from type param names to concrete types.
@@ -762,6 +738,7 @@ pub fn substitute_inside(ty: &Type, subst: &std::collections::HashMap<&str, &Typ
                 })
                 .collect(),
         },
+        Type::Heap(inner) => Type::Heap(Box::new(go(inner))),
         Type::Generic { base, args } => Type::Generic {
             base: *base,
             args: args
@@ -898,6 +875,7 @@ fn with_lengths(ty: &Type, subst: &HashMap<&str, &Type>) -> Type {
             name: name.clone(),
             args: args.iter().map(|GenericArg::Type(t)| GenericArg::Type(Box::new(go(t)))).collect(),
         },
+        Type::Heap(inner) => Type::Heap(Box::new(go(inner))),
         other => other.clone(),
     }
 }
@@ -954,6 +932,15 @@ fn struct_layout(
     if request.packed {
         for field in &mut resolved {
             field.3 = 1;
+        }
+    }
+    // A field's `@align(N)` starts it at a multiple of N, packed or not, as
+    // C's `aligned(N)` on a member does. Only `@layout(C)` takes it.
+    if c_layout {
+        for field in &mut resolved {
+            if let Ok(Some(n)) = rask_ast::attr::field_align(&field.4.attrs) {
+                field.3 = field.3.max(n);
+            }
         }
     }
 
@@ -1304,6 +1291,7 @@ fn type_arg_key(
         // interned — the copy's types were built by rewriting strings, not by
         // going back through the checker's table (#814).
         Type::UnresolvedNamed(name) => name.to_string(),
+        Type::Heap(inner) => format!("Heap${}", type_arg_key(inner, type_names)?),
         Type::UnresolvedGeneric { name, args } => {
             let base = name.to_string();
             let mut parts = Vec::with_capacity(args.len());
@@ -1430,6 +1418,31 @@ mod tests {
     use super::*;
     use rask_ast::ty::TypeExpr;
     use rask_types::FnParam;
+
+    fn primitive_or_named(name: &str) -> Type {
+        match name {
+            "bool" => Type::Bool,
+            "i8" => Type::I8,
+            "i16" => Type::I16,
+            "i32" => Type::I32,
+            "i64" => Type::I64,
+            "isize" => Type::Isize,
+            "i128" => Type::I128,
+            "u8" => Type::U8,
+            "u16" => Type::U16,
+            "u32" => Type::U32,
+            "u64" => Type::U64,
+            "usize" => Type::Usize,
+            "u128" => Type::U128,
+            "f32" => Type::F32,
+            "f64" => Type::F64,
+            "char" => Type::Char,
+            "string" => Type::String,
+            "bytes" => Type::Bytes,
+            name => Type::UnresolvedNamed(name.to_string()),
+        }
+    }
+
     /// The user types these tests declare, each with a fixed id, as the
     /// checker would hand them over.
     const USER_TYPES: &[&str] = &["Wide", "Color", "Inner", "Small", "Medium", "Large", "Big"];

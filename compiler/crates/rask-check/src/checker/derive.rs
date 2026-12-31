@@ -660,8 +660,10 @@ impl TypeChecker {
                         // calls `Color`.
                         let outer_mode = self.types.stdlib_mode;
                         let outer_pkg = self.types.package;
+                        let outer_file = self.types.stdlib_file;
                         self.types.stdlib_mode = matches!(self.types.declared_by(id), TypeOwner::Stdlib);
                         self.types.package = self.types.type_package(id);
+                        self.types.stdlib_file = self.types.stdlib_file_of(id);
                         let params = super::declarations::header_type_params(&imp, &self.types);
                         // A derived `eq` over a `T` field calls `T`'s `eq`,
                         // which it may: it exists only where `T: Equal`
@@ -700,6 +702,7 @@ impl TypeChecker {
                         });
                         self.types.stdlib_mode = outer_mode;
                         self.types.package = outer_pkg;
+                        self.types.stdlib_file = outer_file;
                         self.current_self_type = outer;
                         name_self(&mut imp);
                         // Filed with its type, so mono reads the owner by
@@ -833,7 +836,7 @@ impl TypeChecker {
         for id in ids {
             if let Some(ty) = self.node_types.get(&id) {
                 let ty = self.ctx.apply(ty);
-                collect_wrapper_args(&ty, &mut args);
+                collect_wrapper_args(&ty, &mut args, &self.types);
                 // A wrapper whose clone runs program code: cloning an array
                 // of them clones each element with this `clone`, and no call
                 // node asks for it. (A closure's clone takes wrappers apart
@@ -856,10 +859,10 @@ impl TypeChecker {
             // with `type Pair = (Names, i64)` runs the tuple's clone.
             let peeled = self.types.clone_as(&ty);
             if Self::is_wrapper(&peeled) && !args.contains(&peeled) {
-                collect_wrapper_args(&peeled, &mut args);
+                collect_wrapper_args(&peeled, &mut args, &self.types);
                 args.push(peeled);
             }
-            collect_wrapper_args(&ty, &mut args);
+            collect_wrapper_args(&ty, &mut args, &self.types);
             if Self::is_wrapper(&ty) && !args.contains(&ty) {
                 args.push(ty);
             }
@@ -1440,7 +1443,7 @@ impl TypeChecker {
     /// tuple's pair, and nothing else asked for it (#2879).
     fn write_element_wrappers(&mut self, ty: &Type) {
         let mut parts = Vec::new();
-        collect_wrapper_args(ty, &mut parts);
+        collect_wrapper_args(ty, &mut parts, &self.types);
         for part in parts {
             if is_concrete(&part) {
                 self.wrapper_fns(&part);
@@ -1833,33 +1836,60 @@ fn result_branches(ty: &Type) -> Vec<Branch> {
 
 
 /// Every wrapper type standing as a type argument or array element inside `ty`.
-fn collect_wrapper_args(ty: &Type, out: &mut Vec<Type>) {
-    let mut visit_arg = |t: &Type, out: &mut Vec<Type>| {
-        if TypeChecker::is_wrapper(t) && !out.contains(t) {
-            out.push(t.clone());
-        }
-        collect_wrapper_args(t, out);
-    };
+///
+/// A newtype argument counts as what it wraps: `Map<Pair, V>` with
+/// `type Pair = (string, i64)` hashes its keys with the tuple's pair, and
+/// nothing else asks for it (#3164).
+fn collect_wrapper_args(ty: &Type, out: &mut Vec<Type>, types: &super::type_table::TypeTable) {
+    collect_wrapper_args_in(ty, out, types, &mut Vec::new());
+}
+
+/// `peeled` holds the newtypes already looked through, so one that holds
+/// itself (`type Tree = Vec<Tree>`) is read once and one that grows stops at
+/// the instantiation limit.
+fn collect_wrapper_args_in(
+    ty: &Type,
+    out: &mut Vec<Type>,
+    types: &super::type_table::TypeTable,
+    peeled: &mut Vec<Type>,
+) {
     match ty {
         Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
             for a in args {
                 if let rask_types::GenericArg::Type(t) = a {
-                    visit_arg(t, out);
+                    visit_wrapper_arg(t, out, types, peeled);
                 }
             }
         }
+        Type::Heap(t) => visit_wrapper_arg(t, out, types, peeled),
         // An array's elements reach its generic body as `T`, like a type argument.
-        Type::Array { elem, .. } => visit_arg(elem, out),
-        Type::Tuple(elems) => elems.iter().for_each(|e| collect_wrapper_args(e, out)),
+        Type::Array { elem, .. } => visit_wrapper_arg(elem, out, types, peeled),
+        Type::Tuple(elems) => elems.iter().for_each(|e| collect_wrapper_args_in(e, out, types, peeled)),
         Type::Result { ok, err } => {
-            collect_wrapper_args(ok, out);
-            collect_wrapper_args(err, out);
+            collect_wrapper_args_in(ok, out, types, peeled);
+            collect_wrapper_args_in(err, out, types, peeled);
         }
         Type::Fn { params, ret } => {
-            params.iter().for_each(|p| collect_wrapper_args(&p.ty, out));
-            collect_wrapper_args(ret, out);
+            params.iter().for_each(|p| collect_wrapper_args_in(&p.ty, out, types, peeled));
+            collect_wrapper_args_in(ret, out, types, peeled);
         }
         _ => {}
+    }
+}
+
+/// A type standing as a type argument, and, for a newtype, what it wraps,
+/// which stands there too.
+fn visit_wrapper_arg(t: &Type, out: &mut Vec<Type>, types: &super::type_table::TypeTable, peeled: &mut Vec<Type>) {
+    if TypeChecker::is_wrapper(t) && !out.contains(t) {
+        out.push(t.clone());
+    }
+    collect_wrapper_args_in(t, out, types, peeled);
+    if peeled.contains(t) || peeled.len() > rask_types::INSTANTIATION_LIMIT {
+        return;
+    }
+    if let Some(wraps) = types.newtype_wraps(t) {
+        peeled.push(t.clone());
+        visit_wrapper_arg(&wraps, out, types, peeled);
     }
 }
 

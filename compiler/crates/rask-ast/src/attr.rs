@@ -103,6 +103,7 @@ const ENUM: &[Site] = &[Site::Enum];
 const TYPE: &[Site] = &[Site::Struct, Site::Enum];
 const C_RECORD: &[Site] = &[Site::Struct, Site::Union];
 const FIELD: &[Site] = &[Site::Field];
+const STRUCT_OR_FIELD: &[Site] = &[Site::Struct, Site::Field];
 const NAMED_PART: &[Site] = &[Site::Field, Site::Variant];
 const MESSAGE: &[Site] = &[Site::Enum, Site::Variant];
 const INTERFACE: &[Site] = &[Site::Interface];
@@ -158,7 +159,7 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer, &[Site])] = &[
     ("local", ArgForm::Exprs, Writer::Anyone, LOCAL), // mem.resources/RL1, type.interfaces/TR17
     ("layout", ArgForm::Exprs, Writer::Anyone, STRUCT),
     ("packed", ArgForm::Exprs, Writer::Anyone, STRUCT),
-    ("align", ArgForm::Exprs, Writer::Anyone, STRUCT),
+    ("align", ArgForm::Exprs, Writer::Anyone, STRUCT_OR_FIELD), // on a field: `@layout(C)` only
     ("message", ArgForm::Exprs, Writer::Anyone, MESSAGE),
     ("reads_as", ArgForm::Exprs, Writer::Anyone, STRUCT),  // type.reads-as
     ("temporary", ArgForm::Exprs, Writer::Anyone, STRUCT), // type.temporary
@@ -238,8 +239,9 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer, &[Site])] = &[
     ("releases", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // Stdlib declarations: a one-word value the runtime owns the storage of
     ("handle", ArgForm::Exprs, Writer::Stdlib, STRUCT),
-    // Stdlib declarations: a value the runtime holds as this scalar, with no
-    // fields for the compiler to lay out (`Duration` is an `i64` of nanoseconds)
+    // Stdlib declarations: a value the runtime holds as this integer, with no
+    // fields for the compiler to lay out (`Duration` is a `u64` of nanoseconds),
+    // whose `@builtin` operators wrap
     ("runtime_scalar", ArgForm::Exprs, Writer::Stdlib, STRUCT),
     // Stdlib declarations: one the compiler needs by identity (`LangItem`)
     ("lang", ArgForm::Exprs, Writer::Stdlib, TYPE),
@@ -294,26 +296,29 @@ pub fn layout_request(attrs: &[Attr]) -> Result<LayoutRequest, (Span, String)> {
             }
             req.packed = true;
         } else if a.is("align") {
-            let n = match (a.args.as_deref(), a.positional().and_then(AttrValue::literal)) {
-                (Some([_]), Some(Literal::Int(n))) => n,
-                _ => return Err((a.span, "`@align` takes one integer: `@align(8)`".to_string())),
-            };
-            if n < 1 || n > MAX_ALIGN as i128 || n & (n - 1) != 0 {
-                return Err((
-                    a.span,
-                    format!("`@align({n})`: the alignment has to be a power of two from 1 to {MAX_ALIGN}"),
-                ));
-            }
-            req.align = Some(n as u32);
+            req.align = Some(align_arg(a)?);
         }
     }
-    if req.packed && req.align.is_some() {
-        return Err((
-            attrs.iter().find(|a| a.is("align")).map_or(Span::new(0, 0), |a| a.span),
-            "`@packed` and `@align` contradict each other: packed means alignment 1".to_string(),
-        ));
-    }
     Ok(req)
+}
+
+/// The N of an `@align(N)`, a power of two up to `MAX_ALIGN`.
+fn align_arg(a: &Attr) -> Result<u32, (Span, String)> {
+    let n = match (a.args.as_deref(), a.positional().and_then(AttrValue::literal)) {
+        (Some([_]), Some(Literal::Int(n))) => n,
+        _ => return Err((a.span, "`@align` takes one integer: `@align(8)`".to_string())),
+    };
+    if n < 1 || n > MAX_ALIGN as i128 || n & (n - 1) != 0 {
+        return Err((a.span, format!("`@align({n})`: the alignment has to be a power of two from 1 to {MAX_ALIGN}")));
+    }
+    Ok(n as u32)
+}
+
+/// What a field's `@align(N)` asks: the field starts at a multiple of N,
+/// and the struct is aligned to N at least (type.structs). C's
+/// `__attribute__((aligned(N)))` on a member, so only `@layout(C)` takes it.
+pub fn field_align(attrs: &[Attr]) -> Result<Option<u32>, (Span, String)> {
+    attrs.iter().find(|a| a.is("align")).map(align_arg).transpose()
 }
 
 /// How the compiler-known attribute `name` takes its arguments, or `None` for

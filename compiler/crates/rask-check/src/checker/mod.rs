@@ -363,6 +363,11 @@ pub struct TypeChecker {
     /// While auto-derive runs: which types will derive which methods, decided
     /// up front so a type can lean on its own (`derivable_methods`).
     pub(super) derive_assumed: std::collections::HashSet<(rask_types::TypeId, &'static str)>,
+    /// The newtypes `type_has_method_in` is answering for, with the method.
+    /// `type Tree = Vec<Tree>` has `clone` when `Vec<Tree>` does, which asks
+    /// `Tree` again; asked a second time, the answer is yes, the same as a
+    /// recursive struct is assumed to derive (#3119).
+    pub(super) newtypes_asked: std::cell::RefCell<Vec<(rask_types::TypeId, String)>>,
     /// The `eq`/`hash` pairs written for wrapper types, and their symbols.
     pub(super) wrapper_fns: Vec<derive::WrapperFns>,
     pub(super) wrapper_symbols: HashMap<String, rask_resolve::SymbolId>,
@@ -395,6 +400,8 @@ pub struct TypeChecker {
     /// A collection filling a `Sequence<E>` slot (SEQ48): value node → the
     /// node of the `as_sequence()` call that wraps it.
     pub(super) sequence_coercions: HashMap<NodeId, NodeId>,
+    /// Every index expression and its object, for `heap_index_derefs`.
+    pub(super) index_objects: Vec<(NodeId, NodeId)>,
     /// String slices as values (`slices.rs`).
     pub(super) reads_as: ReadsAs,
     pub(super) filed_methods: type_defs::FiledMethods,
@@ -994,6 +1001,7 @@ impl TypeChecker {
             derived_decls: Vec::new(),
             derived_written: std::collections::HashSet::new(),
             derive_assumed: std::collections::HashSet::new(),
+            newtypes_asked: std::cell::RefCell::new(Vec::new()),
             wrapper_fns: Vec::new(),
             wrapper_symbols: HashMap::new(),
             generic_wrapper_clones: Vec::new(),
@@ -1007,6 +1015,7 @@ impl TypeChecker {
             wrapper_calls: HashMap::new(),
             method_call_args: HashMap::new(),
             sequence_coercions: HashMap::new(),
+            index_objects: Vec::new(),
             reads_as: ReadsAs::default(),
             filed_methods: Default::default(),
             operators_left_to_inherent: Vec::new(),
@@ -1299,11 +1308,9 @@ impl TypeChecker {
         self.push_scope();
 
         if !stdlib_bodies.is_empty() {
-            self.types.stdlib_mode = true;
             for decl in stdlib_bodies {
-                self.check_decl(decl);
+                self.in_code_at(decl.span, |this| this.check_decl(decl));
             }
-            self.types.stdlib_mode = false;
             // Everything recorded up to here came from a stdlib declaration.
             // Only collected when the census is on — it's a set of every node id
             // so far, which is not worth building otherwise.
@@ -1508,7 +1515,7 @@ impl TypeChecker {
         // checker. Unification leaves its own type open (`!` fits any slot),
         // so `if c { 1 } else { std.exit(2) }` typed the exit call `i64`, and
         // MIR read on past it into the arm's value.
-        let node_types: HashMap<_, _> = self
+        let mut node_types: HashMap<_, _> = self
             .node_types
             .iter()
             .map(|(id, ty)| {
@@ -1520,6 +1527,7 @@ impl TypeChecker {
                 (*id, ty)
             })
             .collect();
+        let heap_index_derefs = self.heap_index_derefs(&mut node_types);
 
         if resolved_types::tracing_open_nodes() {
             // Split by origin. A stub's type parameter is abstract-but-known
@@ -1871,6 +1879,7 @@ impl TypeChecker {
             copied_clones: self.copied_clones,
             copied_reads: self.copied_reads,
             sequence_coercions: self.sequence_coercions,
+            heap_index_derefs,
             reads_as: self.reads_as,
             filed_methods: self.filed_methods,
             wrapper_fns: self.wrapper_fns,
@@ -1895,6 +1904,7 @@ impl TypeChecker {
             Type::Fn { params, ret } => {
                 params.iter().any(|p| Self::contains_type_var(&p.ty)) || Self::contains_type_var(ret)
             }
+            Type::Heap(inner) => Self::contains_type_var(inner),
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
                 args.iter().any(|a| match a {
                     crate::GenericArg::Type(t) => Self::contains_type_var(t),
@@ -1915,6 +1925,7 @@ impl TypeChecker {
                     ty.clone()
                 }
             }
+            Type::Heap(inner) => Type::Heap(Box::new(Self::normalize_named_types(inner, id_to_name))),
             Type::UnresolvedGeneric { name, args } => Type::UnresolvedGeneric {
                 name: name.clone(),
                 args: args.iter().map(|a| match a {
@@ -1958,6 +1969,42 @@ fn drop_module_qualifiers(resolved: ResolvedProgram, decls: &mut [Decl]) -> (Res
     (resolved, modules)
 }
 
+/// Which type and const names each stdlib file keeps private (by file id),
+/// and the type names more than one stdlib declaration uses. A private type is its
+/// file's own: another file's type of the name is a different type (#2944).
+fn stdlib_type_visibility(
+    decls: &[Decl],
+) -> (HashMap<u16, HashSet<String>>, HashSet<String>) {
+    let mut private: HashMap<u16, HashSet<String>> = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut repeated = HashSet::new();
+    for decl in decls {
+        let (name, public) = match &decl.kind {
+            rask_ast::decl::DeclKind::Struct(s) => (s.name.as_str(), s.is_pub),
+            rask_ast::decl::DeclKind::Enum(e) => (e.name.as_str(), e.is_pub),
+            rask_ast::decl::DeclKind::Interface(i) => (i.name.as_str(), i.is_pub),
+            rask_ast::decl::DeclKind::Union(u) => (u.name.as_str(), u.is_pub),
+            rask_ast::decl::DeclKind::TypeAlias(a) => (a.name.as_str(), a.is_pub),
+            // A const shares no table with types; only its file's array
+            // lengths need to know it is private.
+            rask_ast::decl::DeclKind::Const(c) => {
+                if !c.is_pub {
+                    private.entry(decl.span.file_id).or_default().insert(c.name.clone());
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if !seen.insert(name) {
+            repeated.insert(name.to_string());
+        }
+        if !public {
+            private.entry(decl.span.file_id).or_default().insert(name.to_string());
+        }
+    }
+    (private, repeated)
+}
+
 /// Each `extend` block learns which of its header's words are type
 /// parameters (`ImplDecl::header_params`), from the resolver, which knows what
 /// is in scope where the block is written. A block the resolver never saw
@@ -1985,9 +2032,16 @@ fn heap_calls_allocate(resolved: &ResolvedProgram, decls: &mut [Decl]) {
         fn expr(&mut self, e: &mut Expr) {
             let symbol = |id| self.0.resolutions.get(&id).and_then(|sym| self.0.symbols.get(*sym)).map(|s| &s.kind);
             let is_builtin = match &e.kind {
-                ExprKind::Call { func, .. } => {
-                    matches!(symbol(func.id), Some(SymbolKind::BuiltinType { builtin: BuiltinTypeKind::Heap }))
-                }
+                ExprKind::Call { func, .. } => match symbol(func.id) {
+                    Some(SymbolKind::BuiltinType { builtin: BuiltinTypeKind::Heap }) => true,
+                    // `import memory.Heap as Box`, then `Box(x)` (#3089).
+                    Some(SymbolKind::TypeAlias { target: TypeExpr::Named { path, args, .. }, from_import: true }) => {
+                        args.is_empty()
+                            && matches!(path.as_slice(), [module, name]
+                                if rask_resolve::module_builtin_type(module, name) == Some(BuiltinTypeKind::Heap))
+                    }
+                    _ => false,
+                },
                 // `memory.Heap(x)`: the module spelling of the same type (#2497).
                 ExprKind::MethodCall { object, method, type_args: None, .. } => matches!(
                     symbol(object.id),
@@ -2179,6 +2233,8 @@ pub fn typecheck(
     let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls(reach);
     write_header_params(&checker.resolved, &mut stdlib_decls);
     let stdlib_decls = &stdlib_decls[..];
+    let (private, repeated) = stdlib_type_visibility(stdlib_decls);
+    checker.types.set_stdlib_visibility(private, repeated);
     checker.types.stdlib_mode = true;
     checker.collect_type_declarations(stdlib_decls);
     checker.types.stdlib_mode = false;

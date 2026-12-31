@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A newtype map key hashes and compares as what it wraps (#3164).
+
+type Path = Vec<i64> implements Equal, Hashable, Cloneable
+type Tree = Vec<Tree> implements Equal, Hashable, Cloneable
+type Box<T: Equal + Hashable + Cloneable> = Vec<T> implements Equal, Hashable, Cloneable
+
+struct Name {
+    first: string
+    last: string
+}
+type Person = Name implements Equal, Hashable
+
+test "a newtype over a Vec finds an equal key" {
+    mut m: Map<Path, i64> = Map.new()
+    m.insert(Path([1, 2]), 7)
+    assert m.contains(Path([1, 2]))
+    assert !m.contains(Path([2, 1]))
+    assert m[Path([1, 2])] == 7
+}
+
+test "a newtype that holds itself finds an equal key" {
+    let a = Tree([Tree([]), Tree([Tree([])])])
+    mut c = a.clone()
+    c.value.push(Tree([]))
+    mut m: Map<Tree, i64> = Map.new()
+    m.insert(a.clone(), 1)
+    m.insert(c.clone(), 2)
+    assert m.len() == 2
+    assert m[a.clone()] == 1
+    assert m[c] == 2
+}
+
+test "a generic newtype finds an equal key" {
+    mut m: Map<Box<string>, i64> = Map.new()
+    m.insert(Box(["a", "b"]), 3)
+    assert m.contains(Box(["a", "b"]))
+    assert !m.contains(Box(["a"]))
+}
+
+// Long enough that the strings live on the heap: short ones sit inline, and
+// comparing raw bytes would find them by luck.
+func long(s: string) -> string {
+    return "{s}, a name long enough to need its own allocation"
+}
+
+test "a newtype over a struct finds an equal key" {
+    mut m: Map<Person, i64> = Map.new()
+    m.insert(Person(Name(first: long("Ada"), last: long("Lovelace"))), 5)
+    assert m[Person(Name(first: long("Ada"), last: long("Lovelace")))] == 5
+}
+
+type Pair = (string, Vec<i64>) implements Equal, Hashable
+type Maybe = Vec<i64>? implements Equal, Hashable
+
+test "a newtype over a tuple or optional finds an equal key" {
+    mut m: Map<Pair, i64> = Map.new()
+    m.insert(Pair((long("k"), [1])), 1)
+    assert m.contains(Pair((long("k"), [1])))
+    assert !m.contains(Pair((long("k"), [2])))
+    let one: Vec<i64>? = [1, 2]
+    let other: Vec<i64>? = [1, 2]
+    mut o: Set<Maybe> = Set.new()
+    o.insert(Maybe(one))
+    o.insert(Maybe(other))
+    o.insert(Maybe(none))
+    assert o.len() == 2
+}
+
+// The map asks the newtype's own `eq` and `hash` when it writes them, the
+// same ones `==` uses.
+type Total = Vec<i64>
+
+Total implements Equal {
+    func eq(self, other: Total) -> bool {
+        return sum(self.value) == sum(other.value)
+    }
+}
+
+Total implements Hashable {
+    func hash(self) -> u64 {
+        return sum(self.value).hash()
+    }
+}
+
+func sum(v: Vec<i64>) -> i64 {
+    mut n = 0
+    for x in v {
+        n += x
+    }
+    return n
+}
+
+test "a newtype's own eq and hash key the map" {
+    assert Total([1, 2]) == Total([3])
+    mut m: Map<Total, i64> = Map.new()
+    m.insert(Total([1, 2]), 1)
+    assert m.contains(Total([3]))
+}
+
+test "a set of newtypes keeps one of each" {
+    mut s: Set<Path> = Set.new()
+    s.insert(Path([1]))
+    s.insert(Path([1]))
+    s.insert(Path([2]))
+    assert s.len() == 2
+}

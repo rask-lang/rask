@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `!` on `none` under `comptime` stops the build and says it was `none`
+// (#309, ctrl.comptime/CT47).
+comptime func find(s: string) -> i64? {
+    if s == "a" {
+        return 1
+    }
+    return none
+}
+
+// ERROR: `find("b")` is `none` [E0383]
+const X = comptime find("b")!
+
+func main() {
+    println(X)
+}

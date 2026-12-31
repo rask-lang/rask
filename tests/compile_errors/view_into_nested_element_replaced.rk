@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A view of an element two levels down is an element of the outer
+// collection (#3201): replacing `v[0][0]` frees what `s` reads, whether
+// `v[0]` is a fixed array or a Vec. Natively the array case read a freed Vec.
+
+func in_array_in_vec() -> i64 {
+    mut v: Vec<[Vec<i64>; 2]> = Vec.new()
+    v.push([Vec.from([1]), Vec.from([2])])
+    let s = v[0][0]
+    // ERROR: replaces the element `s` views [E0958]
+    v[0][0] = Vec.from([9, 9, 9, 9])
+    return s[0]
+}
+
+func in_vec_in_vec() -> i64 {
+    mut v: Vec<Vec<Vec<i64>>> = Vec.new()
+    v.push([Vec.from([1]), Vec.from([2])])
+    let s = v[0][0]
+    // ERROR: replaces the element `s` views [E0958]
+    v[0][0] = Vec.from([9, 9, 9, 9])
+    return s[0]
+}
+
+func main() {
+    println("{in_array_in_vec()} {in_vec_in_vec()}")
+}

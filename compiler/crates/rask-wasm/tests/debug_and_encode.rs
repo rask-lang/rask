@@ -14,6 +14,11 @@ const FILES: &[&str] = &[
     "t_json_encode_self_newtype",
     "t_json_decode_self_newtype",
     "t_json_decode_self_custom",
+    "t_json_generic_newtype",
+    "t_newtype_holds_itself_clone",
+    "t_map_newtype_key",
+    "t_newtype_own_compare",
+    "t_view_nested_rows",
 ];
 
 #[test]

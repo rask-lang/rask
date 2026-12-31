@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A view of one row stays good while numbers are written into another row:
+// writing an element of `grid[1]` frees nothing `grid[0]` holds (#3201).
+
+test "a row built from the previous one" {
+    mut grid: Vec<Vec<i64>> = Vec.new()
+    grid.push(Vec.from([1, 2, 3]))
+    grid.push(Vec.from([0, 0, 0]))
+    let prev = grid[0]
+    mut j = 0
+    while j < 3 {
+        grid[1][j] = prev[j] * 2
+        j += 1
+    }
+    assert grid[1][2] == 6
+}
+
+test "a string written into the row a view holds" {
+    mut grid: Vec<Vec<string>> = Vec.new()
+    grid.push(Vec.from(["a", "b"]))
+    let row = grid[0]
+    grid[0][1] = "z"
+    assert row[0] == "a"
+    assert grid[0][1] == "z"
+}

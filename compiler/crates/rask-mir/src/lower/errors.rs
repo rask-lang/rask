@@ -632,8 +632,23 @@ impl<'a> MirLowerer<'a> {
         self.catch_frames.pop();
         let (block_op, block_ty) = block_result?;
 
-        let value = self.builder.alloc_temp(block_ty.clone());
+        // ER14a through ER18: a two-branch handler keeps the expression in
+        // the handler's shape, so the block's value gains the wrapper on its
+        // way out (#3138). The checker typed the node as that shape.
+        let value_ty = if self.ctx.fallback_keeps_shape.contains(&node) {
+            match self.ctx.lookup_node_type(node) {
+                Some(t @ (MirType::Option(_) | MirType::Result { .. })) => t,
+                _ => MirType::Option(Box::new(block_ty.clone())),
+            }
+        } else {
+            block_ty.clone()
+        };
+        let value = self.builder.alloc_temp(value_ty.clone());
         if self.builder.current_block_unterminated() {
+            let block_op = self.coerce_into_wrapper(
+                rask_ast::coercion::CoercionSite::CatchArm,
+                block_op, &block_ty, &value_ty,
+            );
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                 dst: value,
                 rvalue: MirRValue::Use(block_op),
@@ -651,7 +666,7 @@ impl<'a> MirLowerer<'a> {
         } else {
             self.locals.insert(clause.binder.clone(), (err_val, err_ty))
         };
-        let (handler_op, _) = self.lower_expr(&clause.body)?;
+        let (handler_op, handler_ty) = self.lower_expr(&clause.body)?;
         if !clause.is_discard() {
             match shadowed {
                 Some(prev) => { self.locals.insert(clause.binder.clone(), prev); }
@@ -659,6 +674,10 @@ impl<'a> MirLowerer<'a> {
             }
         }
         if self.builder.current_block_unterminated() {
+            let handler_op = self.coerce_into_wrapper(
+                rask_ast::coercion::CoercionSite::CatchArm,
+                handler_op, &handler_ty, &value_ty,
+            );
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                 dst: value,
                 rvalue: MirRValue::Use(handler_op),
@@ -669,7 +688,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.builder.switch_to_block(merge_block);
-        Ok((MirOperand::Local(value), block_ty))
+        Ok((MirOperand::Local(value), value_ty))
     }
 
     /// ER14: `r catch <binder> => <body>`. The success payload on the ok path,
@@ -725,8 +744,15 @@ impl<'a> MirLowerer<'a> {
                 _ => None,
             },
         ).unwrap_or_else(|| crate::fallback::unknown_type("lower/errors:fallback_payload"));
+        // The handler decides the shape: `catch _ => none` keeps an option,
+        // `catch e => fallback(…)` a result with the fallback's error type
+        // (#3080). The checker typed the node as the handler's shape, so take
+        // that; an option is the guess only when it left the node open.
         let ok_ty = if keeps_shape {
-            MirType::Option(Box::new(payload_ty.clone()))
+            match self.ctx.lookup_node_type(node) {
+                Some(t @ (MirType::Option(_) | MirType::Result { .. })) => t,
+                _ => MirType::Option(Box::new(payload_ty.clone())),
+            }
         } else {
             payload_ty.clone()
         };

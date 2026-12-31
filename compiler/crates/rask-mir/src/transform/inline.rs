@@ -306,11 +306,12 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<FuncId, std
         // of a parameter writes only the copy. A by-reference capture's own
         // local is the creator's variable: assigning it writes there.
         let placed = placed_locals(f);
+        let captured = capture_loads(f);
         for b in &f.blocks {
             for s in &b.statements {
                 let written = match &s.kind {
                     MirStmtKind::Assign { dst, .. } if placed.contains(dst) => Some(dst),
-                    MirStmtKind::Assign { dst, .. } if loads_capture(f, *dst) => Some(dst),
+                    MirStmtKind::Assign { dst, .. } if captured.contains(dst) => Some(dst),
                     MirStmtKind::Store { addr, .. } => Some(addr),
                     MirStmtKind::ArrayStore { base, .. } => Some(base),
                     MirStmtKind::LaneOp { dst, .. } => Some(dst),
@@ -333,7 +334,7 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<FuncId, std
             let alias = storage_aliases(f);
             let shaped = |id: &LocalId, r: Root| match r {
                 Root::Param(i) => pointer_shaped(&f.params[i].ty),
-                Root::Capture(_) => f.locals.iter().any(|l| l.id == *id && pointer_shaped(&l.ty)),
+                Root::Capture(_) => f.locals.get(*id).is_some_and(|l| pointer_shaped(&l.ty)),
             };
             let mut add: HashSet<Root> = HashSet::new();
             for b in &f.blocks {
@@ -414,11 +415,17 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<FuncId, std
         .collect()
 }
 
-/// `id` is where a body keeps a variable it captured by reference.
-fn loads_capture(f: &MirFunction, id: LocalId) -> bool {
-    f.blocks.iter().flat_map(|b| b.statements.iter()).any(|s| {
-        matches!(&s.kind, MirStmtKind::LoadCapture { dst, access: crate::CaptureAccess::Borrowed | crate::CaptureAccess::Out, .. } if *dst == id)
-    })
+/// Locals loaded from a by-reference or answer capture: each is the
+/// creator's variable.
+fn capture_loads(f: &MirFunction) -> std::collections::HashSet<LocalId> {
+    f.blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::LoadCapture { dst, access: crate::CaptureAccess::Borrowed | crate::CaptureAccess::Out, .. } => Some(*dst),
+            _ => None,
+        })
+        .collect()
 }
 
 fn pointer_shaped(ty: &MirType) -> bool {
@@ -1437,12 +1444,7 @@ fn has_unwrapped_return(callee: &MirFunction) -> bool {
             // a bare `T?` is one Ok layer short, and inlining it dropped that
             // layer — the caller then read the option's tag as the Result's and
             // took the error branch (#383).
-            let ty = callee
-                .locals
-                .iter()
-                .find(|l| l.id == *id)
-                .map(|l| &l.ty)
-                .or_else(|| callee.params.iter().find(|p| p.id == *id).map(|p| &p.ty));
+            let ty = callee.local_ty(*id);
             match ty {
                 Some(t) if *t == callee.ret_ty => {}
                 _ => return true,

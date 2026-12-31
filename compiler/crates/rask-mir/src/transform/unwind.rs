@@ -247,7 +247,6 @@ fn unwind_glue(func: &MirFunction, ctx: &mut crate::transform::pass::PassContext
     if releases.is_empty() {
         return None;
     }
-    let slots = releases.keys().max().map_or(0, |m| m + 1);
     let original: HashMap<LocalId, &MirLocal> = func.locals.iter().chain(func.params.iter()).map(|l| (l.id, l)).collect();
     // A scalar that lives in a cell (its address went to a `mutate` call or a
     // closure) is armed as the cell's address, which codegen keeps in its
@@ -264,48 +263,145 @@ fn unwind_glue(func: &MirFunction, ctx: &mut crate::transform::pass::PassContext
         id
     };
 
+    // Slots in a row that release the same way become one loop over the
+    // record instead of a branch each. A long function arms a slot per
+    // string temporary, and a chain of thousands of blocks here took
+    // Cranelift longer than the function itself (#3162).
+    let shape = |release: &UnwindRelease| -> String {
+        let ph = LocalId(u32::MAX);
+        let map = HashMap::from([(release.placeholder, ph)]);
+        let stmts: Vec<MirStmtKind> = release
+            .stmts
+            .iter()
+            .map(|s| {
+                let mut s = s.clone();
+                rename(&mut s, &map);
+                s.kind
+            })
+            .collect();
+        let ty = original.get(&release.placeholder).map(|l| l.ty.clone());
+        format!("{:?}|{:?}|{}", ty, stmts, in_cell.contains(release.placeholder))
+    };
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    let mut last: Option<(u32, String)> = None;
+    for (&i, release) in &releases {
+        let key = shape(release);
+        match (&last, runs.last_mut()) {
+            (Some((prev, k)), Some(run)) if *prev + 1 == i && *k == key => run.1 = i + 1,
+            _ => runs.push((i, i + 1)),
+        }
+        last = Some((i, key));
+    }
+    // A run this short costs fewer blocks unrolled than as a loop.
+    const LOOP_FROM: u32 = 3;
+    let runs: Vec<(u32, u32)> = runs
+        .into_iter()
+        .flat_map(|(a, b)| if b - a >= LOOP_FROM { vec![(a, b)] } else { (a..b).map(|i| (i, i + 1)).collect() })
+        .collect();
+
+    // Each run starts at block `k`; the blocks inside a run come after.
+    let entry = |k: usize| BlockId(k as u32);
+    let mut next_id = runs.len() as u32 + 1;
+    let mut new_block = || {
+        let id = BlockId(next_id);
+        next_id += 1;
+        id
+    };
+    let word = target.word();
+    let load = |raw: LocalId, index: MirOperand| {
+        MirStmt::dummy(MirStmtKind::Assign {
+            dst: raw,
+            rvalue: MirRValue::ArrayIndex { base: MirOperand::Local(record), index, elem_size: word, inline: false },
+        })
+    };
+    let is_armed = |armed: LocalId, raw: LocalId| {
+        MirStmt::dummy(MirStmtKind::Assign {
+            dst: armed,
+            rvalue: MirRValue::BinaryOp {
+                op: crate::BinOp::Ne,
+                left: MirOperand::Local(raw),
+                right: MirOperand::Constant(MirConst::Int(0)),
+            },
+        })
+    };
+    let goto = |target: BlockId| MirTerminator::dummy(MirTerminatorKind::Goto { target });
     let mut blocks: Vec<MirBlock> = Vec::new();
-    let check = |i: u32| BlockId(2 * i);
-    let body = |i: u32| BlockId(2 * i + 1);
-    for i in 0..slots {
-        let next = check(i + 1);
-        let Some(release) = releases.get(&i) else {
-            blocks.push(MirBlock {
-                id: check(i),
-                statements: Vec::new(),
-                terminator: MirTerminator::dummy(MirTerminatorKind::Goto { target: next }),
-            });
-            continue;
-        };
+    for (k, &(a, b)) in runs.iter().enumerate() {
+        let next = entry(k + 1);
+        let release = releases[&a];
         let raw = fresh(MirType::Ptr);
         let armed = fresh(MirType::Bool);
-        blocks.push(MirBlock {
-            id: check(i),
-            statements: vec![
-                MirStmt::dummy(MirStmtKind::Assign {
-                    dst: raw,
-                    rvalue: MirRValue::ArrayIndex {
-                        base: MirOperand::Local(record),
-                        index: MirOperand::Constant(MirConst::Int((slot_offset(i, target) / target.word()) as i64)),
-                        elem_size: target.word(),
-                        inline: false,
-                    },
+        let body_id = new_block();
+        let index_of = |i: u32| (slot_offset(i, target) / word) as i64;
+        // `then` is where the body goes once it has released the slot.
+        let then = if b - a == 1 {
+            blocks.push(MirBlock {
+                id: entry(k),
+                statements: vec![
+                    load(raw, MirOperand::Constant(MirConst::Int(index_of(a)))),
+                    is_armed(armed, raw),
+                ],
+                terminator: MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(armed),
+                    then_block: body_id,
+                    else_block: next,
                 }),
-                MirStmt::dummy(MirStmtKind::Assign {
-                    dst: armed,
+            });
+            next
+        } else {
+            // entry: at = first; goto cond
+            // cond:  if at < end goto step else next
+            // step:  raw = record[at]; at += 1; if raw != 0 goto body else cond
+            let at = fresh(MirType::I64);
+            let more = fresh(MirType::Bool);
+            let cond_id = new_block();
+            let step_id = new_block();
+            blocks.push(MirBlock {
+                id: entry(k),
+                statements: vec![MirStmt::dummy(MirStmtKind::Assign {
+                    dst: at,
+                    rvalue: MirRValue::Use(MirOperand::Constant(MirConst::Int(index_of(a)))),
+                })],
+                terminator: goto(cond_id),
+            });
+            blocks.push(MirBlock {
+                id: cond_id,
+                statements: vec![MirStmt::dummy(MirStmtKind::Assign {
+                    dst: more,
                     rvalue: MirRValue::BinaryOp {
-                        op: crate::BinOp::Ne,
-                        left: MirOperand::Local(raw),
-                        right: MirOperand::Constant(MirConst::Int(0)),
+                        op: crate::BinOp::Lt,
+                        left: MirOperand::Local(at),
+                        right: MirOperand::Constant(MirConst::Int(index_of(b))),
                     },
+                })],
+                terminator: MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(more),
+                    then_block: step_id,
+                    else_block: next,
                 }),
-            ],
-            terminator: MirTerminator::dummy(MirTerminatorKind::Branch {
-                cond: MirOperand::Local(armed),
-                then_block: body(i),
-                else_block: next,
-            }),
-        });
+            });
+            blocks.push(MirBlock {
+                id: step_id,
+                statements: vec![
+                    load(raw, MirOperand::Local(at)),
+                    MirStmt::dummy(MirStmtKind::Assign {
+                        dst: at,
+                        rvalue: MirRValue::BinaryOp {
+                            op: crate::BinOp::Add,
+                            left: MirOperand::Local(at),
+                            right: MirOperand::Constant(MirConst::Int(1)),
+                        },
+                    }),
+                    is_armed(armed, raw),
+                ],
+                terminator: MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(armed),
+                    then_block: body_id,
+                    else_block: cond_id,
+                }),
+            });
+            cond_id
+        };
 
         // The value is one word whatever it is: a handle, a string pointer,
         // or the address of what the frame holds in place. A local of an
@@ -353,17 +449,14 @@ fn unwind_glue(func: &MirFunction, ctx: &mut crate::transform::pass::PassContext
             rename(&mut stmt, &map);
             stmts.push(stmt);
         }
-        blocks.push(MirBlock {
-            id: body(i),
-            statements: stmts,
-            terminator: MirTerminator::dummy(MirTerminatorKind::Goto { target: next }),
-        });
+        blocks.push(MirBlock { id: body_id, statements: stmts, terminator: goto(then) });
     }
     blocks.push(MirBlock {
-        id: check(slots),
+        id: entry(runs.len()),
         statements: Vec::new(),
         terminator: MirTerminator::dummy(MirTerminatorKind::Return { value: None }),
     });
+    blocks.sort_by_key(|b| b.id.0);
 
     let params = vec![record_local];
     Some(MirFunction {
@@ -427,7 +520,7 @@ fn unwind_glue(func: &MirFunction, ctx: &mut crate::transform::pass::PassContext
         ret_ty: MirType::Void,
         locals: locals.into(),
         blocks,
-        entry_block: check(0),
+        entry_block: entry(0),
         is_extern_c: false,
         is_entry: false,
         span: rask_ast::Span::new(0, 0),

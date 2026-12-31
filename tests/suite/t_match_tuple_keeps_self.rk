@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A private method that only matches on `(self, other)` keeps a borrowed
+// `self`, like one that matches on `self` alone. A tuple holding `self` was
+// counted as giving the receiver away even as a match scrutinee, so the
+// method was inferred `take self` and a loop calling it was "use of
+// maybe-moved value" (#3096). A payload bound out of the tuple is a view,
+// as it is from `match self`. A tuple that is built and returned still
+// hands the receiver on, and so does a name bound out of `self` in an arm
+// that escapes: returning it gives `self` away, so the method takes it.
+// A Copy payload read out of it doesn't.
+
+enum Shape {
+    Circle(f64)
+    Poly(Vec<string>)
+}
+
+extend Shape {
+    func same_kind(self, other: Shape) -> bool {
+        return match (self, other) {
+            (Shape.Circle, Shape.Circle) => true,
+            (Shape.Poly, Shape.Poly) => true,
+            _ => false,
+        }
+    }
+
+    func total(self, other: Shape) -> usize {
+        return match (self, other) {
+            (Shape.Poly(v), Shape.Poly(w)) => v.len() + w.len(),
+            (Shape.Poly(v), _) => v.len(),
+            _ => 0,
+        }
+    }
+
+    func radius_sum(self, other: Shape) -> f64 {
+        return match (self, other) {
+            (Shape.Circle(r1), Shape.Circle(r2)) => r1 + r2,
+            _ => 0.0,
+        }
+    }
+
+    func or_circle(self, other: Shape) -> Shape {
+        match (self, other) {
+            (s, Shape.Circle) => {
+                return s
+            }
+            _ => {}
+        }
+        return Shape.Circle(0.0)
+    }
+
+    func into_points(self, other: Shape) -> Vec<string> {
+        return match (self, other) {
+            (Shape.Poly(v), Shape.Circle) => v,
+            _ => Vec.new(),
+        }
+    }
+
+    func points(self) -> Vec<string> {
+        match self {
+            Shape.Poly(v) => {
+                return v
+            }
+            _ => {}
+        }
+        return Vec.new()
+    }
+
+    func with_n(self, n: i64) {
+        return (self, n)
+    }
+}
+
+func poly(n: usize) -> Shape {
+    mut v = Vec.new()
+    for i in 0..n {
+        v.push("p")
+    }
+    return Shape.Poly(v)
+}
+
+test "a match on a tuple holding self borrows the receiver" {
+    let a = poly(1)
+    let b = poly(2)
+    let c = Shape.Circle(1.0)
+    mut hits = 0
+    for i in 0..3 {
+        if a.same_kind(b) {
+            hits += 1
+        }
+        if !a.same_kind(c) {
+            hits += 1
+        }
+    }
+    assert hits == 6
+    assert a.total(b) == 3
+    assert a.total(c) == 1
+    assert c.total(a) == 0
+}
+
+test "a built tuple still hands the receiver on" {
+    let a = poly(2)
+    let p = a.with_n(4)
+    assert p.1 == 4
+    assert p.0.total(Shape.Circle(0.0)) == 2
+}
+
+test "a Copy payload read out of a matched tuple borrows the receiver" {
+    let a = Shape.Circle(1.5)
+    let b = Shape.Circle(2.0)
+    mut sum = 0.0
+    for i in 0..2 {
+        sum += a.radius_sum(b)
+    }
+    assert sum == 7.0
+}
+
+test "a binding out of self that escapes gives self away" {
+    let a = poly(1)
+    let c = a.or_circle(Shape.Circle(1.0))
+    assert c.total(Shape.Circle(0.0)) == 1
+    let d = poly(2)
+    let v = d.into_points(Shape.Circle(1.0))
+    assert v.len() == 2
+    let e = poly(3)
+    let w = e.points()
+    assert w.len() == 3
+}

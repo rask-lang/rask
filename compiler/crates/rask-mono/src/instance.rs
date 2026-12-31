@@ -85,6 +85,17 @@ impl<'a> Instance<'a> {
                 if let Some(rask_check::WrapperMethod::Runs(sym)) = self.typed.wrapper_method(&recv, &method) {
                     return Some(rask_check::Callee::Free(sym));
                 }
+                // A fixed array's methods are `Vec`'s: the checker records
+                // `[1, 2].hash()` as a call on `Vec<i64>` (#1413). A `T` that
+                // is an array here takes the same route, or `self[i].hash()`
+                // inside `Vec_hash` at `[i64; 2]` names a `Vec` method with no
+                // type to make it at (#3079).
+                let recv = match (&recv, self.typed.types.lang(rask_types::LangItem::Vec)) {
+                    (Type::Array { elem, .. }, Some(base)) => {
+                        Type::Generic { base, args: vec![GenericArg::Type(elem.clone())] }
+                    }
+                    _ => recv,
+                };
                 let body = self.typed.types.method_body(&recv, &method, package.as_deref());
                 let recv = self.typed.types.dispatch_receiver(&recv, &method);
                 rask_check::Callee::Method { recv, method, package, body }
@@ -307,6 +318,7 @@ pub(crate) fn concretize(ty: &Type, type_args: &[Type], bindings: &HashMap<&str,
             lanes: len.map_opt(|t| concretize(t, type_args, bindings))?,
         }),
         Type::RawPtr(inner) => Some(Type::RawPtr(Box::new(concretize(inner, type_args, bindings)?))),
+        Type::Heap(inner) => Some(Type::Heap(Box::new(concretize(inner, type_args, bindings)?))),
         Type::ArrayView(inner) => Some(Type::ArrayView(Box::new(concretize(inner, type_args, bindings)?))),
         t @ Type::InterfaceObject { .. } => t.try_map_interface_args(|a| concretize(a, type_args, bindings)),
         Type::Result { ok, err } => Some(Type::Result {

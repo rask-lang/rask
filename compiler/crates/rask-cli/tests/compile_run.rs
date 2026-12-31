@@ -957,6 +957,48 @@ fn a_bad_escape_is_the_only_error() {
     assert!(out.contains("error[E0003]"), "{out}");
 }
 
+/// Under `comptime`, `!` on an error or `none` says what it met and points at
+/// the `!`, even inside a function the call reaches; a plain panic whose text
+/// looks the same is still a panic, and a `!` in an `ensure` running after
+/// another panic doesn't take over the report (#309).
+#[test]
+fn a_comptime_bang_says_what_it_met() {
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        (
+            "comptime_parse_rejects_literal.rk",
+            &["the value computed here is an error: URL scheme \"ht!tp\"", "`!` found an error here"],
+            &[],
+        ),
+        (
+            "comptime_forced_error_in_callee.rk",
+            &["the value computed here is an error: URL scheme", "8 |     let u = url.parse", "`!` found an error here"],
+            &[],
+        ),
+        ("comptime_forced_none.rk", &["the value computed here is `none`", "`!` found `none` here"], &[]),
+        (
+            "comptime_panic_reads_like_forced.rk",
+            &["can't compute this at compile time: ! on a value that was an error: fake"],
+            &["the value computed here is an error", "`!` found"],
+        ),
+        (
+            "comptime_bang_in_ensure_is_secondary.rk",
+            &["error[R0001]"],
+            &["is `none`", "`!` found", "is called here"],
+        ),
+    ];
+    for (fixture, says, not) in cases {
+        let (failed, out) = compile_error_output(fixture);
+        assert!(failed, "{fixture}: {out}");
+        assert_eq!(out.matches("error[").count(), 1, "{fixture}: {out}");
+        for s in *says {
+            assert!(out.contains(s), "{fixture}: should say `{s}`: {out}");
+        }
+        for s in *not {
+            assert!(!out.contains(s), "{fixture}: shouldn't say `{s}`: {out}");
+        }
+    }
+}
+
 /// A name bound inside `unsafe p.q? as q` ends with the `unsafe`, so the
 /// branch's `q` is the parameter: one unused-binding error, no mismatch
 /// (#2932).
@@ -1408,7 +1450,7 @@ fn raw_pointer_bounds_checks_use_where_the_pointer_came_from() {
 fn malformed_layout_attributes_are_rejected() {
     let (failed, out) = compile_error_output("layout_attributes.rk");
     assert!(failed, "{out}");
-    assert_eq!(out.matches("error[E0923]").count(), 6, "{out}");
+    assert_eq!(out.matches("error[E0923]").count(), 9, "{out}");
 }
 
 /// #1637: `@align(N)` past 16 is honoured wherever the value lives, not only
@@ -3523,6 +3565,25 @@ fn polymorphic_recursion_stops_at_the_depth_limit() {
 // `Vec<Grow<(i64, i64)>>`, whose `eq` needs a bigger `Grow` again. The type
 // doubles each level, so building copies hung `rask check` before the
 // size limit caught it (#2471 review).
+// The same limit for json: encoding a `Gx<i64>` encodes a `Gx<Vec<i64>>`,
+// and decoding a `Nest<i64>` decodes a `Nest<Vec<i64>>`, each a bigger type
+// again. Building their encoders and decoders overflowed the compiler's
+// stack (#3121).
+#[test]
+fn json_on_a_growing_type_stops_at_the_limit() {
+    for (file, chain) in [
+        ("json_type_grows.rk", "`Gx<i64>` needs `Vec<Gx<Vec<i64>>>`"),
+        ("json_decode_type_grows.rk", "`Nest<i64>` needs `Vec<Nest<Vec<i64>>>`"),
+    ] {
+        for backend in ["--native", "--interp"] {
+            let (_stdout, stderr, code) = run_capture(backend, file);
+            assert_ne!(code, 0, "{file} {backend}: {stderr}");
+            assert!(stderr.contains("E0927"), "{file} {backend}: {stderr}");
+            assert!(stderr.contains(chain), "{file} {backend}: {stderr}");
+        }
+    }
+}
+
 #[test]
 fn derived_eq_on_a_growing_type_stops_at_the_limit() {
     for backend in ["--native", "--interp"] {
@@ -12087,6 +12148,68 @@ fn a_large_c_struct_goes_by_value_on_both_backends() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// C's `aligned(16)` and `packed` reach Rask's layout, so a struct with
+/// either crosses by value where C puts it: an aligned one at a 16-byte
+/// stack offset, both ways, and a packed one through memory (#3085). An
+/// aligned member becomes an aligned field, packed struct or not.
+#[test]
+fn c_layout_attributes_cross_by_value_on_both_backends() {
+    let dir = temp_project(
+        "c_layout_attrs",
+        &[
+            (
+                "pa/s.h",
+                "struct al16 { long a; long b; long c; } __attribute__((aligned(16)));\n\
+                 static inline struct al16 mk(long a) { struct al16 s = { a, a + 1, a + 2 }; return s; }\n\
+                 static inline long mix(long p1, long p2, long p3, long p4, long p5, long p6, long p7, struct al16 s) {\n\
+                 \x20   return p7 + s.a + s.b * 10 + s.c * 100;\n\
+                 }\n\
+                 static inline long call_with(long (*f)(long, long, long, long, long, long, long, struct al16), long a) {\n\
+                 \x20   struct al16 s = { a, a + 1, a + 2 }; return f(1, 2, 3, 4, 5, 6, 7, s);\n\
+                 }\n\
+                 struct __attribute__((packed)) pk { char c; long x; };\n\
+                 static inline struct pk mkpk(long x) { struct pk p = { 'a', x }; return p; }\n\
+                 static inline long pkx(struct pk p) { return p.x; }\n\
+                 static inline long pksize(void) { return sizeof(struct pk); }\n\
+                 struct fa { char c; _Alignas(16) long x; };\n\
+                 static inline struct fa mkfa(long x) { struct fa f = { 'a', x }; return f; }\n\
+                 static inline long fax(struct fa f) { return f.x; }\n\
+                 static inline long fasize(void) { return sizeof(struct fa); }\n\
+                 struct __attribute__((packed)) pa { char c; int i __attribute__((aligned(2))); long z; };\n\
+                 static inline struct pa mkpa(int i) { struct pa p = { 'a', i, 7 }; return p; }\n\
+                 static inline long paz(struct pa p) { return p.i + p.z; }\n\
+                 static inline long pasize(void) { return sizeof(struct pa); }\n",
+            ),
+            (
+                "main.rk",
+                "import c \"pa/s.h\"\nimport reflect\n\n\
+                 extern \"C\" func mix_back(p1: c_long, p2: c_long, p3: c_long, p4: c_long, p5: c_long, p6: c_long, p7: c_long, s: c.Al16) -> c_long {\n\
+                 \x20   return p7 + s.a + s.b * 10 + s.c * 100\n\
+                 }\n\n\
+                 func main() {\n\
+                 \x20   let s = unsafe c.mk(1)\n\
+                 \x20   println(\"there {unsafe c.mix(1, 2, 3, 4, 5, 6, 7, s)}\")\n\
+                 \x20   println(\"back {unsafe c.call_with(mix_back, 1)}\")\n\
+                 \x20   let p = unsafe c.mkpk(42)\n\
+                 \x20   println(\"packed {p.x} {unsafe c.pkx(p)} {unsafe c.pksize()}\")\n\
+                 \x20   let f = unsafe c.mkfa(9)\n\
+                 \x20   println(\"field {f.x} {unsafe c.fax(f)} {unsafe c.fasize()} {reflect.size_of<c.Fa>()}\")\n\
+                 \x20   let q = unsafe c.mkpa(5)\n\
+                 \x20   println(\"packed field {q.i} {q.z} {unsafe c.paz(q)} {unsafe c.pasize()} {reflect.size_of<c.Pa>()}\")\n\
+                 }\n",
+            ),
+        ],
+    );
+    for mode in ["--native", "--interp"] {
+        let (out, ok) = run_project(mode, &dir);
+        assert!(ok, "{mode}: {out}");
+        for want in ["there 328", "back 328", "packed 42 42 9", "field 9 9 32 32", "packed field 5 7 12 14 14"] {
+            assert!(out.contains(want), "{mode}: no `{want}` in {out}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An arithmetic C macro in `comptime` is computed while compiling (#1731).
 #[test]
 fn an_arithmetic_c_macro_runs_in_comptime() {
@@ -13277,5 +13400,34 @@ Step(e: Expr.Call("f1", [Expr.Int(99)]), next: Step(e: Expr.Call("f2", [Expr.Cal
     for interp in [false, true] {
         let out = run_rask_run_source(SRC, interp);
         assert!(out.contains(want), "interp={interp}:\n{out}");
+    }
+}
+
+/// The same program lowers to the same MIR every time (#3084). The free
+/// planner settled loop-carried copies by walking a hash map, deciding each
+/// name from the ones decided before it, so which field moves where — and
+/// with it the unwind slot numbering — changed between runs of
+/// `examples/package_manager.rk`. Three variants showed up in ten runs, so
+/// six identical ones say little by chance.
+#[test]
+fn mir_is_the_same_on_every_run() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("examples")
+        .join("package_manager.rk");
+    let mir = || {
+        let out = Command::new(rask_binary())
+            .arg("mir")
+            .arg(&example)
+            .output()
+            .expect("failed to run rask");
+        assert!(out.status.success(), "rask mir failed: {}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    };
+    let first = mir();
+    for run in 1..6 {
+        assert!(mir() == first, "run {run} lowered package_manager.rk differently from run 0");
     }
 }

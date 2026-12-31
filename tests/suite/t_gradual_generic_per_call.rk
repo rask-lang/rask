@@ -57,6 +57,40 @@ func relay_swapped<U, T>(take a: U, take b: T, mutate xs: Vec<U>, mutate ys: Vec
     put2(a, b, mutate xs, mutate ys)
 }
 
+// Both leave out their return, and the copy's `T` is the caller's renamed:
+// the call's type came back as the copy's `T1`, and `wrap_caller("abc")`
+// printed the string's bytes as a number (#3136 review).
+func wrap_both<T>(take a: T, k) {
+    mut out: Vec<T> = Vec.new()
+    out.push(a)
+    let _q = k
+    return out
+}
+
+func wrap_caller<T>(take t: T) {
+    return wrap_both(t, 0)
+}
+
+// A length-generic caller of a length-generic copy: the copy needs the
+// caller's `N` and its own (#3136 review: lowering panicked).
+func len_plus<comptime N: usize>(a: [i64; N], x) -> usize {
+    return N + x
+}
+
+func len_outer<comptime N: usize>(a: [i64; N]) -> usize {
+    return len_plus(a, 100)
+}
+
+// A written `comptime` value from a caller generic over a type.
+func tagged<comptime N: i64>(take x) -> i64 {
+    let _x = x
+    return N
+}
+
+func tag_outer<M>(take n: M) -> i64 {
+    return tagged<3>(n)
+}
+
 // A `comptime` value stays a parameter of every copy (#3039 review).
 func rep<comptime N: i64>(x) -> i64 {
     return N + x
@@ -115,4 +149,65 @@ test "a caller's T beside the callee's T" {
 test "a comptime value in a copy" {
     assert rep<3>(4) == 7
     assert rep<5>(4) == 9
+}
+
+test "a renamed caller T in a left-out return" {
+    let s = wrap_caller("abc")
+    assert s[0] == "abc"
+    let f = wrap_caller(2.5)
+    assert f[0] == 2.5
+}
+
+test "a length-generic caller" {
+    let a3: [i64; 3] = [1, 2, 3]
+    let a5: [i64; 5] = [1, 2, 3, 4, 5]
+    assert len_outer(a3) == 103
+    assert len_outer(a5) == 105
+}
+
+test "a written comptime value from a generic caller" {
+    assert tag_outer("s") == 3
+    assert tag_outer(1.5) == 3
+}
+
+// A renamed caller T next to literals and to types settled after the copy's
+// body was checked: the copy's side keeps up with the caller's.
+func lit_half<T>(take a: T, k) -> f64 {
+    let _a = a
+    return k / 2.0
+}
+func lit_caller<T>(take t: T) -> f64 {
+    return lit_half(t, 5.0)
+}
+func lit_pair<T>(take a: T, k) {
+    return (a, k)
+}
+func lit_pair_caller<T>(take t: T) {
+    return lit_pair(t, 2.5)
+}
+func late_reader<T>(take a: T, xs) -> usize {
+    let _a = a
+    let ys = xs.clone()
+    return ys.len()
+}
+func late_writer<T>(take a: T, mutate xs) {
+    xs.push(a)
+}
+func late_caller<T: Cloneable>(take t: T, take u: T) -> usize {
+    mut v = Vec.new()
+    let r = late_reader(t, v)
+    late_writer(u, mutate v)
+    return r + v.len()
+}
+
+test "a renamed caller T beside a literal" {
+    assert lit_caller("x") == 2.5
+    let p = lit_pair_caller("x")
+    assert p.0 == "x"
+    assert p.1 == 2.5
+}
+
+test "a type another copy settles later" {
+    assert late_caller("a", "b") == 1
+    assert late_caller(1.5, 2.5) == 1
 }

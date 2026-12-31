@@ -531,7 +531,7 @@ impl TypeChecker {
         if type_args.is_empty() {
             return None;
         }
-        let base = rask_stdlib::modules::strip_module_qualifier(name);
+        let base = self.types.strip_module(name);
         let type_id = self.types.get_type_id(base)?;
         if !matches!(self.types.get(type_id), Some(TypeDef::Enum { .. })) {
             return None;
@@ -821,10 +821,7 @@ impl TypeChecker {
         // `MemoryOrder.SeqCst` there means the stdlib's enum even in a program
         // that declares its own `MemoryOrder`.
         if !self.types.stdlib_mode && rask_stdlib::is_stdlib_span(expr.span) {
-            self.types.stdlib_mode = true;
-            let ty = self.infer_expr(expr);
-            self.types.stdlib_mode = false;
-            return ty;
+            return self.in_code_at(expr.span, |this| this.infer_expr(expr));
         }
         let reach = std::mem::replace(
             &mut self.binding_reach,
@@ -1643,10 +1640,7 @@ impl TypeChecker {
                 // HP5's transparency lives in `unify` now instead, so a
                 // `T` still fits a `Heap<T>` slot and the other way round
                 // (#1256).
-                rask_ast::expr::UnaryOp::Heap => Type::UnresolvedGeneric {
-                    name: "Heap".to_string(),
-                    args: vec![GenericArg::Type(Box::new(operand_ty))],
-                },
+                rask_ast::expr::UnaryOp::Heap => Type::Heap(Box::new(operand_ty)),
                 _ => operand_ty,
             }
         };
@@ -1705,6 +1699,7 @@ impl TypeChecker {
     #[inline(never)]
     fn infer_index_expr(&mut self, expr: &Expr) -> Type {
         let ExprKind::Index { object, index } = &expr.kind else { unreachable!("dispatched on this variant") };
+        self.index_objects.push((expr.id, object.id));
         let ty = {
             let raw_obj_ty = self.infer_expr(object);
             let idx_ty = self.infer_expr(index);
@@ -1888,10 +1883,10 @@ impl TypeChecker {
             // unchecked and FD4's "every field must be given" never fired,
             // which left `headers` uninitialized in a literal the checker
             // had accepted (the same last-segment rule as #1097, #1108 and
-            // #1113). `strip_module_qualifier` only strips a head that
-            // really is a module, so an enum variant's `A4.N { v: 5 }` is
-            // untouched.
-            let base_name = rask_stdlib::modules::strip_module_qualifier(name);
+            // #1113). `strip_module` only strips a head that really is a
+            // module, so an enum variant's `A4.N { v: 5 }` and a package's
+            // `csv.Item(v: 3)` are untouched.
+            let base_name = self.types.strip_module(name);
             // Annotations are comptime data — attached with @name(...),
             // read through reflect, never constructed as runtime values.
             if self.types.annotation_named(name, expr.span).is_some() {
@@ -2447,14 +2442,22 @@ impl TypeChecker {
                                 };
                                 let _ = self.unify(&inner_ty, &inner_result, expr.span);
                                 if self.accumulate_errors {
-                                    self.inferred_errors.push((err_ty.clone(), expr.span));
+                                    // Collected, like a settled operand's:
+                                    // the body's returns and its other
+                                    // `try`s shape the return together
+                                    // (`settle_open_return`). Pinned here
+                                    // to this one error, a closure's
+                                    // `return Bad(n: n)` became its
+                                    // success (#3100).
+                                    self.inferred_errors.push((err_ty, expr.span));
+                                } else {
+                                    let ret_ok = self.ctx.fresh_var();
+                                    let ret_result = Type::Result {
+                                        ok: Box::new(ret_ok),
+                                        err: Box::new(err_ty),
+                                    };
+                                    let _ = self.unify(&resolved_ret, &ret_result, expr.span);
                                 }
-                                let ret_ok = self.ctx.fresh_var();
-                                let ret_result = Type::Result {
-                                    ok: Box::new(ret_ok),
-                                    err: Box::new(err_ty),
-                                };
-                                let _ = self.unify(&resolved_ret, &ret_result, expr.span);
                                 ok_ty
                             }
                             _ => {
@@ -3975,7 +3978,32 @@ impl TypeChecker {
         })
     }
 
+    /// The index expressions whose container sits in a box, with the
+    /// derefs each object gets, innermost first (`TypedProgram::
+    /// heap_index_derefs`). Each deref's type, the box's payload, goes
+    /// into `node_types`.
+    pub(super) fn heap_index_derefs(&mut self, node_types: &mut std::collections::HashMap<NodeId, Type>) -> std::collections::HashMap<NodeId, Vec<NodeId>> {
+        let mut out = std::collections::HashMap::new();
+        for (index, object) in std::mem::take(&mut self.index_objects) {
+            let Some(mut ty) = node_types.get(&object).cloned() else { continue };
+            let mut derefs = Vec::new();
+            while let Some(payload) = ty.heap_payload().cloned() {
+                let id = self.derived_id();
+                node_types.insert(id, payload.clone());
+                derefs.push(id);
+                ty = payload;
+            }
+            if !derefs.is_empty() {
+                out.insert(index, derefs);
+            }
+        }
+        out
+    }
+
     pub(super) fn index_result_type(&self, obj_ty: &Type) -> Option<Type> {
+        // `hb[i]` on a `Heap<[T; N]>` indexes the array in the block (HP5),
+        // not the box's own type argument.
+        let obj_ty = obj_ty.peel_heap();
         match obj_ty {
             Type::Array { elem, .. }
             | Type::SimdVector { elem, .. }
@@ -4452,7 +4480,15 @@ impl TypeChecker {
             // `open_generic_return`. Test the return as declared: a written
             // `-> R` becomes a Var only through the substitution, and that
             // one is already the call's own type.
+            //
+            // Not for a function checked per call: `gradual_reference` gave
+            // its instance this call's variables already, and its copy
+            // settles the return. Settled, that return can name the
+            // caller's own `T`; substituting it again by name read it as the
+            // callee's `T` (`second(7, b, 1)` inside `relay_same<T>`).
+            let per_call = self.resolved.resolutions.get(&func.id).is_some_and(|s| self.is_gradual(*s));
             let open_ret = match &func_ty {
+                _ if per_call => None,
                 Type::Fn { ret, .. } => match self.ctx.apply(ret) {
                     v @ Type::Var(_) => Some(v),
                     _ => None,
@@ -6791,15 +6827,61 @@ impl TypeChecker {
         }
         let handler_ty = self.infer_expr(&clause.body);
         self.pop_scope();
+        let resolved = self.ctx.apply(&handler_ty);
         // A diverging handler produces nothing, and constraining it would drag
         // the whole expression's type down to `!`.
-        if !matches!(self.ctx.apply(&handler_ty), Type::Never) {
-            self.ctx.add_constraint(TypeConstraint::Equal(
-                block_ty.clone(),
-                handler_ty,
-                span,
-            ));
+        if matches!(resolved, Type::Never) {
+            return block_ty;
         }
+        // The handler follows ER14 (ER18), so a two-branch handler value
+        // keeps the expression wrapped in the handler's shape, as on the
+        // one-expression form. Equating it with the block's value rejected
+        // `try { … } catch e => fallback()` with both sides `i64 or Er`
+        // (#3138).
+        let block_now = self.ctx.apply(&block_ty);
+        if matches!(clause.body.kind, ExprKind::None) {
+            if block_now.is_option() {
+                let _ = self.unify(&handler_ty, &block_now, clause.body.span);
+                return block_ty;
+            }
+            self.fallback_keeps_shape.insert(node);
+            let result = Type::option(block_ty);
+            let _ = self.unify(&handler_ty, &result, clause.body.span);
+            return result;
+        }
+        if let Type::Result { ok: body_ok, .. } = &resolved {
+            let body_ok = self.ctx.apply(body_ok);
+            // On a block value that is wrapped already, a handler of the
+            // same wrapper is that value itself, not a step that keeps the
+            // shape.
+            let is_the_value = matches!(block_now, Type::Result { .. }) && !matches!(body_ok, Type::Var(_)) && body_ok != block_now;
+            // A block value still open (an integer literal, or `v[0]` of a Vec
+            // settled later) takes the handler's success type, as a settled one
+            // would.
+            if !is_the_value {
+                if let Err(e) = self.unify(&body_ok, &block_ty, span) {
+                    self.errors.push(e);
+                }
+                self.fallback_keeps_shape.insert(node);
+                return resolved;
+            }
+        }
+        // A plain value handler on an optional block value widens into the
+        // option (ER14), as `try maybe() catch _ => 5` does.
+        if let Type::Result { ok: inner, err } = &block_now {
+            let plain = match &resolved {
+                Type::Result { .. } => false,
+                Type::Var(_) => self.is_literal_var(&resolved),
+                _ => true,
+            };
+            if **err == Type::None && plain {
+                if let Err(e) = self.unify(&handler_ty, inner, clause.body.span) {
+                    self.errors.push(e);
+                }
+                return block_ty;
+            }
+        }
+        self.ctx.add_constraint(TypeConstraint::Equal(block_ty.clone(), handler_ty, span));
         block_ty
     }
 
@@ -9252,7 +9334,17 @@ impl TypeChecker {
         args: Vec<Type>,
         span: Span,
     ) -> PendingBoxing {
-        PendingBoxing { source, interface_name, decl, args, scope_bounds: self.current_type_param_bounds.clone(), span }
+        // The bounds are read after every body is checked, from no package's
+        // scope, so each name in them is pinned now to the declaration this
+        // code means: `T: libpkg.Writer` read later found no `libpkg.Writer`
+        // and refused to box `T` into the very interface it is bounded by.
+        let params: Vec<String> = self.current_type_param_bounds.keys().cloned().collect();
+        let scope_bounds = self
+            .current_type_param_bounds
+            .iter()
+            .map(|(p, bounds)| (p.clone(), bounds.iter().map(|b| self.types.pin_declared(b, &params)).collect()))
+            .collect();
+        PendingBoxing { source, interface_name, decl, args, scope_bounds, span }
     }
 
     pub(super) fn validate_pending_casts(&mut self) {
@@ -9631,6 +9723,7 @@ impl TypeChecker {
     /// Recognize the indexable stdlib containers. Returns `None` for anything
     /// whose index type we don't police (user generics, type vars, `Handle`).
     fn classify_index_container(&self, ty: &Type) -> Option<IndexContainer> {
+        let ty = ty.peel_heap();
         match ty {
             Type::Array { .. }
             | Type::ArrayView(_)
@@ -9737,7 +9830,7 @@ impl TypeChecker {
                     // only methods that return a `Sequence<T>`. Left to the
                     // body, `for x in bag` passed the checker and crashed
                     // lowering (#2893).
-                    _ if matches!(ty, Type::Generic { base, .. } if !self.types.declared_in_stdlib(*base)) => {
+                    _ if matches!(ty, Type::Generic { base, .. } if !self.types.declared_by_stdlib(*base)) => {
                         ContainerElem::NotIterable
                     }
                     _ => ContainerElem::Deferred,
@@ -10014,7 +10107,8 @@ impl TypeChecker {
             if !seen.insert(span) {
                 continue;
             }
-            match self.ctx.apply(&container) {
+            // `hv[7]` on a `Heap<f32x4>` indexes the vector in the block.
+            match self.ctx.apply(&container).peel_heap().clone() {
                 ty @ Type::SimdVector { lanes: ArrayLen::Known(lanes), .. } => {
                     if usize::try_from(index).map_or(true, |i| i >= lanes) {
                         self.errors.push(TypeError::LaneIndexOutOfRange { ty, index, lanes, span });
@@ -10442,7 +10536,7 @@ fn contains_assoc(ty: &Type) -> bool {
     match ty {
         Type::Assoc { .. } => true,
         Type::Result { ok, err } => contains_assoc(ok) || contains_assoc(err),
-        Type::Array { elem, .. } | Type::RawPtr(elem) | Type::ArrayView(elem) => contains_assoc(elem),
+        Type::Array { elem, .. } | Type::RawPtr(elem) | Type::Heap(elem) | Type::ArrayView(elem) => contains_assoc(elem),
         Type::Tuple(elems) | Type::Union(elems) => elems.iter().any(contains_assoc),
         Type::Fn { params, ret } => params.iter().any(|p| contains_assoc(&p.ty)) || contains_assoc(ret),
         Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {

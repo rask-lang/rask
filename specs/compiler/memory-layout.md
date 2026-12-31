@@ -11,7 +11,7 @@ Precise memory layout for enums, closures, interface objects, and other compound
 
 | Rule | Description |
 |------|-------------|
-| **L1: Natural alignment** | Type aligned to its largest field's alignment. Primitives top out at 16; `@align(N)` raises a struct to N, up to 2^29 (see [Over-alignment](#over-alignment)) |
+| **L1: Natural alignment** | Type aligned to its largest field's alignment. Primitives top out at 16; `@align(N)` raises a struct, or a field of a `@layout(C)` one, to N, up to 2^29 (see [Over-alignment](#over-alignment)) |
 | **L2: Padding inserted** | Fields padded to maintain alignment of next field |
 | **L3: Struct tail padding** | Structs padded to multiple of their alignment |
 | **L4: Default reordering** | Default `@layout(Rask)`: compiler reorders fields for minimal padding (largest-alignment-first). `@layout(C)`: source order preserved |

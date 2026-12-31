@@ -27,6 +27,26 @@ pub(super) struct PlacedElement {
     /// index (a Vec element).
     by_slot: bool,
     slot: LocalId,
+    /// The element's type. Two slots of one type are one element when they
+    /// sit at one address; slots of different types overlap when one's bytes
+    /// lie inside the other's (`arr[1]` and `arr[1].bs[0]`).
+    elem: MirType,
+    /// The name the block binds it to.
+    name: String,
+    /// The variable the source starts from: `o` for `o.bs[0]`. A slot
+    /// reached through an open binding is a part of that binding's element,
+    /// not a second name for it.
+    via: Option<String>,
+}
+
+impl PlacedElement {
+    /// The variable `source` starts from: `arr` for `arr[1].bs[0]`.
+    fn root_name(source: &Expr) -> Option<String> {
+        match &source.kind {
+            ExprKind::Index { object, .. } | ExprKind::Field { object, .. } => Self::root_name(object),
+            _ => source.name().map(str::to_string),
+        }
+    }
 }
 use rask_types::Type;
 use rask_ast::{
@@ -516,22 +536,36 @@ impl<'a> MirLowerer<'a> {
     fn vec_elem_compare_fn(&self, object: &Expr) -> Option<crate::Callee> {
         let elem = self.collection_elem_of_expr(object)?;
         if !matches!(elem, MirType::Struct(_) | MirType::Enum(_)) {
-            return None;
+            // A newtype over a string or a number sorts by its own `compare`.
+            return self.vec_elem_checked(object).and_then(|t| self.own_method(&t, "compare"));
         }
         // The checked element type names the instance (`Bx<string>`); a
         // generic layout's key may still read `Bx<T>`.
-        let checked = match self.checked_type_of(object) {
+        let recv = match self.vec_elem_checked(object) {
+            Some(t) => t,
+            None => self.ctx.declared_type(&elem)?,
+        };
+        let callee = self.ctx.method_on(&recv, "compare")?;
+        self.signature(&callee).is_some().then_some(callee)
+    }
+
+    /// The checked element type of a `Vec<T>` expression.
+    fn vec_elem_checked(&self, object: &Expr) -> Option<Type> {
+        match self.checked_type_of(object) {
             Some(Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. }) => match args.first() {
                 Some(rask_types::GenericArg::Type(t)) => Some((**t).clone()),
                 None => None,
             },
             _ => None,
-        };
-        let recv = match checked {
-            Some(t) => t,
-            None => self.ctx.declared_type(&elem)?,
-        };
-        let callee = self.ctx.method_on(&recv, "compare")?;
+        }
+    }
+
+    /// `ty`'s own `name` method, when its declaration writes one: a newtype
+    /// over a string or a number with its own `compare` or `eq`, not the
+    /// one it would answer as the value it wraps.
+    pub(super) fn own_method(&self, ty: &Type, name: &str) -> Option<crate::Callee> {
+        rask_check::reflect::instance_method(self.ctx.type_defs, ty, name).filter(|m| m.origin.has_body())?;
+        let callee = self.ctx.method_on(ty, name)?;
         self.signature(&callee).is_some().then_some(callee)
     }
 
@@ -1069,14 +1103,17 @@ impl<'a> MirLowerer<'a> {
         // A plain `any I` may cross tasks, so what can't cross may not go
         // into one; a `@local` interface's `any` stays and may hold it
         // (type.interfaces/TR17).
-        let refused = concrete
-            .filter(|_| !self.ctx.type_defs.interface_is_local(interface_name))
-            .and_then(|t| self.task_bound_var(t, concrete_mir_ty));
+        let local = boxed.decl.is_some_and(|id| self.ctx.type_defs.interface_is_local(id));
+        let refused = concrete.filter(|_| !local).and_then(|t| self.task_bound_var(t, concrete_mir_ty));
         if let Some(var) = refused {
-            let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
-            self.builder.note_refused_box(interface, crate::BoxRefused::TaskBound(var));
+            self.builder.note_refused_box(self.written_interface(boxed), crate::BoxRefused::TaskBound(var));
         }
         Ok((vtable_name, concrete_type))
+    }
+
+    /// The interface of a box as the source wrote it, for a message.
+    fn written_interface(&self, boxed: &rask_check::BoxedAs) -> String {
+        boxed.decl.map_or_else(|| boxed.interface.clone(), |id| self.ctx.type_defs.written_type_name(id))
     }
 
     /// Emit a InterfaceBox instruction: heap-allocate `value` and produce an interface object.
@@ -1096,10 +1133,9 @@ impl<'a> MirLowerer<'a> {
         // so a value that has to be consumed can't go in (type.interfaces/TR19).
         // A lent box releases nothing, and the box of a `@resource` interface
         // is consumed itself, by a `take self` method (TR20).
-        let consumed_box = self.ctx.type_defs.interface_of_symbol(interface_name)
-            .is_some_and(|id| self.ctx.type_defs.interface_is_resource(id));
+        let consumed_box = boxed.decl.is_some_and(|id| self.ctx.type_defs.interface_is_resource(id));
         if let Some(t) = concrete.filter(|t| owns_value && !consumed_box && self.ctx.type_defs.is_linear_value(t)) {
-            let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
+            let interface = self.written_interface(boxed);
             let ty = self.ctx.type_defs.display_type_names(t).to_string();
             let consumer = self.ctx.interface_take_self.get(interface_name).and_then(|m| m.iter().min().cloned());
             self.builder.note_refused_box(interface, crate::BoxRefused::Linear { ty, consumer });
@@ -4864,6 +4900,13 @@ impl<'a> MirLowerer<'a> {
                 let (root, text) = self.held_place_text(object)?;
                 Some((root, format!("{text}{}", index_text(place))))
             }
+            // What a box holds is its holder's, and `hb[0]` reaches it
+            // through `*hb`: the element is `hb`'s (#3143).
+            ExprKind::Unary { op: UnaryOp::Deref, operand }
+                if self.ctx.lookup_raw_type(operand.id).is_some_and(|t| t.heap_payload().is_some()) =>
+            {
+                self.held_place_text(operand)
+            }
             _ => None,
         }
     }
@@ -7045,7 +7088,7 @@ impl<'a> MirLowerer<'a> {
                         if let MirOperand::Local(c) = &collection {
                             holds.push((*c, Self::held_name(&binding.source), binding.source.span, (local, binding.name.clone())));
                         }
-                        self.locals.insert(binding.name.clone(), (local, elem_ty));
+                        self.locals.insert(binding.name.clone(), (local, elem_ty.clone()));
                         if read_only {
                             self.read_only_withs.insert(local);
                         }
@@ -7053,14 +7096,22 @@ impl<'a> MirLowerer<'a> {
                         if !map {
                             elements.push((&binding.source, slot));
                         }
-                        placed.push(PlacedElement { collection, at, by_slot: map, slot });
+                        placed.push(PlacedElement {
+                            collection,
+                            at,
+                            by_slot: map,
+                            slot,
+                            elem: elem_ty.clone(),
+                            name: binding.name.clone(),
+                            via: PlacedElement::root_name(&binding.source),
+                        });
                     }
                     (None, Some((addr, elem_ty))) => {
                         let local = self.builder.alloc_local(binding.name.clone(), elem_ty.clone());
                         if let Some((at, size)) = array_holds.pop() {
                             part_holds.push((at, size, Self::held_name(&binding.source), binding.source.span, (local, binding.name.clone())));
                         }
-                        self.locals.insert(binding.name.clone(), (local, elem_ty));
+                        self.locals.insert(binding.name.clone(), (local, elem_ty.clone()));
                         if read_only {
                             self.read_only_withs.insert(local);
                         }
@@ -7068,7 +7119,15 @@ impl<'a> MirLowerer<'a> {
                         self.bind_place(local, slot);
                         elements.push((&binding.source, slot));
                         let none = MirOperand::Constant(MirConst::Int(0));
-                        placed.push(PlacedElement { collection: none.clone(), at: none, by_slot: true, slot });
+                        placed.push(PlacedElement {
+                            collection: none.clone(),
+                            at: none,
+                            by_slot: true,
+                            slot,
+                            elem: elem_ty.clone(),
+                            name: binding.name.clone(),
+                            via: PlacedElement::root_name(&binding.source),
+                        });
                     }
                     (None, None) => {
                         let (val, val_ty) = self.lower_expr(&binding.source)?;
@@ -7208,14 +7267,23 @@ impl<'a> MirLowerer<'a> {
     ///
     /// An element an enclosing `with` holds open counts the same way, so
     /// `with v[i] as a { with v[j] as b { … } }` panics when `i == j`.
+    ///
+    /// Slots of different types, or one a Vec element and one not, are
+    /// compared by their bytes: `with arr[1] as o, arr[1].bs[0] as e` names
+    /// the bytes of `e` twice. A slot reached through the binding itself
+    /// (`with arr[1] as o { with o.bs[0] as e { … } }`) is a part of `o`
+    /// taken through `o`, which is allowed (#3202).
     fn emit_with_alias_check(&mut self, placed: &[PlacedElement]) {
         let open = self.open_with_elements.clone();
         for (j, later) in placed.iter().enumerate() {
             for earlier in open.iter().chain(&placed[..j]) {
-                if earlier.by_slot != later.by_slot {
+                let alike = earlier.by_slot == later.by_slot && earlier.elem == later.elem;
+                if !alike && later.via.as_deref() == Some(earlier.name.as_str()) {
                     continue;
                 }
-                let same = if later.by_slot {
+                let same = if !alike {
+                    self.emit_slots_overlap(earlier, later)
+                } else if later.by_slot {
                     self.emit_eq(MirOperand::Local(earlier.slot), MirOperand::Local(later.slot))
                 } else {
                     let same_vec = self.emit_eq(earlier.collection.clone(), later.collection.clone());
@@ -7248,6 +7316,37 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(ok_block);
             }
         }
+    }
+
+    /// Do the bytes of two held slots overlap? `a` starts before `b` ends
+    /// and `b` starts before `a` ends. A slot that takes no space overlaps
+    /// nothing.
+    fn emit_slots_overlap(&mut self, a: &PlacedElement, b: &PlacedElement) -> LocalId {
+        let target = self.ctx.target();
+        let ends = |this: &mut Self, p: &PlacedElement| {
+            let size = rask_layout::size_of(&p.elem, target) as i64;
+            let end = this.offset_address(MirOperand::Local(p.slot), MirOperand::Constant(MirConst::Int(size)));
+            let start = this.cast_u64(MirOperand::Local(p.slot));
+            (start, this.cast_u64(MirOperand::Local(end)))
+        };
+        let (a_start, a_end) = ends(self, a);
+        let (b_start, b_end) = ends(self, b);
+        let mut lt = |this: &mut Self, left: MirOperand, right: MirOperand| {
+            let dst = this.builder.alloc_temp(MirType::Bool);
+            this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst,
+                rvalue: MirRValue::BinaryOp { op: crate::operand::BinOp::Lt, left, right },
+            }));
+            MirOperand::Local(dst)
+        };
+        let a_first = lt(self, a_start, b_end);
+        let b_first = lt(self, b_start, a_end);
+        let both = self.builder.alloc_temp(MirType::Bool);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: both,
+            rvalue: MirRValue::BinaryOp { op: crate::operand::BinOp::And, left: a_first, right: b_first },
+        }));
+        both
     }
 
     fn emit_eq(&mut self, left: MirOperand, right: MirOperand) -> LocalId {
@@ -7989,12 +8088,18 @@ impl<'a> MirLowerer<'a> {
             return Ok(r);
         }
 
-        if let Some(r) = self.try_lower_primitive_compare(method, args, &obj_op, &obj_ty)? {
-            return Ok(r);
-        }
+        // A newtype over a number or a string that writes its own `eq` or
+        // `compare` is compared by that method, not by the bytes it wraps:
+        // `Rev("a") < Rev("b")` with a reversed `compare` answered as the
+        // strings do (#3194).
+        if !self.receiver_declares_method(expr.id, method) {
+            if let Some(r) = self.try_lower_primitive_compare(method, args, &obj_op, &obj_ty)? {
+                return Ok(r);
+            }
 
-        if let Some(r) = self.try_lower_string_compare(object, method, args, &obj_op, &obj_ty)? {
-            return Ok(r);
+            if let Some(r) = self.try_lower_string_compare(object, method, args, &obj_op, &obj_ty)? {
+                return Ok(r);
+            }
         }
 
         if let Some(r) = self.try_lower_string_concat(method, args, &obj_op, &obj_ty)? {
@@ -9134,7 +9239,7 @@ impl<'a> MirLowerer<'a> {
 
         // Built before the chain below: emitting the wrapper mutates the
         // builder, and the arms are an expression.
-        let sort_scalar = if is_native("Vec_sort") {
+        let sort_scalar = if is_native("Vec_sort") && self.vec_elem_checked(object).and_then(|t| self.own_method(&t, "compare")).is_none() {
             self.collection_elem_of_expr(object).and_then(|elem| self.sort_scalar_key(&elem))
         } else {
             None
@@ -10525,6 +10630,13 @@ impl<'a> MirLowerer<'a> {
             Some(_) => true,
             None => false,
         };
+        // On a `@runtime_scalar` type (`Duration`, `Instant`) the builtin pair
+        // is the scalar's wrapping instruction: time.md says nanosecond
+        // arithmetic wraps rather than traps.
+        let wraps = builtin && match self.ctx.lookup_raw_type(object.id).as_deref() {
+            Some(rask_types::Type::Named(id)) => self.ctx.type_defs.get(*id).is_some_and(|d| d.runtime_scalar().is_some()),
+            _ => false,
+        };
         // `a + b` desugars to `a.add(b)`, so a method call here may be either.
         // Whether it is the machine instruction is a question about the
         // receiver's type: if that type declares a method of this name with a
@@ -10620,6 +10732,13 @@ impl<'a> MirLowerer<'a> {
         // Skip for SIMD types and raw pointers — they use method dispatch.
         if !skip_binop {
         if let Some(mir_binop) = operator_method_to_binop(method) {
+            use crate::operand::BinOp;
+            let mir_binop = match mir_binop {
+                BinOp::Add if wraps => BinOp::WrappingAdd,
+                BinOp::Sub if wraps => BinOp::WrappingSub,
+                BinOp::Mul if wraps => BinOp::WrappingMul,
+                op => op,
+            };
             if args.len() == 1 {
                 let (rhs, rhs_ty) = self.lower_expr(&args[0].expr)?;
                 // `a == v` is `a.eq(v)` after desugaring, so the optional/bare

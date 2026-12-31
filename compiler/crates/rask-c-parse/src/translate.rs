@@ -300,7 +300,14 @@ impl<'a> Translator<'a> {
                     if !emitted.insert(rname.clone()) {
                         continue;
                     }
-                    text.push_str(&self.record(s, matches!(item.decl, CDecl::Union(_))));
+                    match self.unlaid_record(s, 0) {
+                        // Still a type, so pointers to it work (TM9).
+                        Some(why) => {
+                            text.push_str(&self.skip(tag, &why));
+                            text.push_str(&format!("extern \"C\" struct {}\n", rname));
+                        }
+                        None => text.push_str(&self.record(s, matches!(item.decl, CDecl::Union(_)))),
+                    }
                     self.counts.types += 1;
                 }
                 CDecl::Enum(e) => text.push_str(&self.enumeration(e, &mut emitted)),
@@ -309,7 +316,14 @@ impl<'a> Translator<'a> {
                     if self.self_typedef(td) || !emitted.insert(rname.clone()) {
                         continue;
                     }
-                    text.push_str(&format!("public type alias {} = {}\n", rname, self.ty(&td.target)));
+                    match &td.unsupported {
+                        // Opaque, like a record Rask can't lay out (TM9).
+                        Some(why) => {
+                            text.push_str(&self.skip(&td.name, &format!("its layout: {}", why)));
+                            text.push_str(&format!("extern \"C\" struct {}\n", rname));
+                        }
+                        None => text.push_str(&format!("public type alias {} = {}\n", rname, self.ty(&td.target))),
+                    }
                     self.counts.types += 1;
                 }
                 CDecl::Define(d) => text.push_str(&self.define(d, &mut emitted)),
@@ -416,6 +430,26 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
             }
             names.push(n);
         }
+        // What crosses by value: the parameters and the result, and those of
+        // every callback the function is handed.
+        let mut by_value = Vec::new();
+        self.crossing(&f.ret_ty, true, &mut by_value, 0);
+        for p in &params {
+            self.crossing(&p.ty, false, &mut by_value, 0);
+        }
+        if let Some(tag) = by_value.iter().find_map(|(t, _)| self.unlaid(t, 0)) {
+            return Err(format!("it passes `{}` by value, whose layout Rask can't write", type_name(&tag)));
+        }
+        // A result comes back through memory the caller picks, so only an
+        // argument's alignment is in question.
+        let over = by_value.iter().filter(|(_, ret)| !ret).map(|(t, _)| (t, self.full_align(t, 0).unwrap_or(1))).find(|&(_, n)| n > 16);
+        if let Some((t, n)) = over {
+            return Err(format!(
+                "it passes `{}` by value, aligned to {} bytes, and C compilers disagree on how to pass that (TM9)",
+                type_name(&self.spelled(t)),
+                n
+            ));
+        }
         let mut sig = format!("func {}(", f.name);
         for (i, p) in params.iter().enumerate() {
             if i > 0 {
@@ -446,6 +480,102 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
             attrs.push_str(&format!("@context({}, {}, at: {})\n", names[cb], names[ctx], at));
         }
         Ok((attrs, sig))
+    }
+
+    /// Why Rask can't lay `s` out as C does, when it can't: its attributes
+    /// ask what Rask can't say, or it holds such a record by value (TM9).
+    fn unlaid_record(&self, s: &CStructDecl, depth: usize) -> Option<String> {
+        if let Some(why) = &s.layout.unsupported {
+            return Some(format!("its layout: {}", why));
+        }
+        if depth > 16 {
+            return None;
+        }
+        s.fields.iter().find_map(|f| {
+            let inner = self.unlaid(&f.ty, depth + 1)?;
+            Some(format!("its field `{}` holds `{}`, whose layout Rask can't write", f.name, type_name(&inner)))
+        })
+    }
+
+    /// The record or alias `ty` holds by value, directly or in an array,
+    /// that Rask can't lay out as C does.
+    fn unlaid(&self, ty: &CType, depth: usize) -> Option<String> {
+        let mut ty = strip(ty);
+        for _ in 0..16 {
+            let CType::Named(n) = ty else { break };
+            let Some(&i) = self.typedefs.get(n.as_str()) else { break };
+            let CDecl::Typedef(td) = &self.items[i].decl else { break };
+            if td.unsupported.is_some() {
+                return Some(n.clone());
+            }
+            ty = strip(&td.target);
+        }
+        let tag = match ty {
+            CType::Array(inner, _) => return self.unlaid(inner, depth),
+            CType::StructTag(t) | CType::UnionTag(t) | CType::Named(t) => t.clone(),
+            _ => return None,
+        };
+        let &i = self.records.get(tag.as_str())?;
+        let (CDecl::Struct(r) | CDecl::Union(r)) = &self.items[i].decl else { return None };
+        self.unlaid_record(r, depth).map(|_| tag)
+    }
+
+    /// `ty` and, when it's a callback, what its calls pass and return by
+    /// value, callbacks of callbacks included. Each says whether it's a
+    /// result.
+    fn crossing(&self, ty: &CType, is_ret: bool, out: &mut Vec<(CType, bool)>, depth: usize) {
+        out.push((ty.clone(), is_ret));
+        if depth > 8 {
+            return;
+        }
+        let mut t = self.resolve(ty);
+        while let CType::Pointer(inner) = t {
+            t = self.resolve(&inner);
+        }
+        if let CType::FuncPtr { ret, params, .. } = t {
+            self.crossing(&ret, true, out, depth + 1);
+            for p in &params {
+                self.crossing(p, false, out, depth + 1);
+            }
+        }
+    }
+
+    /// The alignment C gives a value of type `ty`, records included, or
+    /// `None` where it can't tell (an opaque or unknown type).
+    fn full_align(&self, ty: &CType, depth: usize) -> Option<u64> {
+        let tag = match self.resolve(ty) {
+            CType::Array(inner, _) | CType::Const(inner) => return self.full_align(&inner, depth),
+            CType::EnumTag(t) => {
+                return Some(match self.enums.get(t.as_str()).map(|&i| &self.items[i].decl) {
+                    Some(CDecl::Enum(e)) => enum_align(e),
+                    _ => 4,
+                });
+            }
+            CType::StructTag(t) | CType::UnionTag(t) | CType::Named(t) => t,
+            t => return crate::parser::natural_align(&t),
+        };
+        let &i = self.records.get(tag.as_str())?;
+        let (CDecl::Struct(r) | CDecl::Union(r)) = &self.items[i].decl else { return None };
+        let own = r.layout.align.unwrap_or(1);
+        // Packed, every member starts at 1 but one its own `aligned(N)` raises.
+        if r.layout.packed {
+            return Some(r.fields.iter().filter_map(|f| f.align).map(u64::from).fold(own, u64::max));
+        }
+        if depth > 16 {
+            return None;
+        }
+        r.fields.iter().try_fold(own, |a, f| {
+            let field = self.full_align(&f.ty, depth + 1)?;
+            Some(a.max(field).max(f.align.map_or(1, u64::from)))
+        })
+    }
+
+    /// The name a by-value type goes by, for a message.
+    fn spelled(&self, ty: &CType) -> String {
+        match strip(ty) {
+            CType::StructTag(t) | CType::UnionTag(t) | CType::Named(t) => t.clone(),
+            other => self.ty(other),
+        }
     }
 
     /// A record `ty` reaches whose tag C doesn't know it by.
@@ -527,7 +657,14 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
         let mut out = if is_union {
             format!("{}public union {} {{\n", c_name, name)
         } else {
-            format!("@layout(C)\n{}public struct {} {{\n", c_name, name)
+            let mut attrs = String::from("@layout(C)\n");
+            if s.layout.packed {
+                attrs.push_str("@packed\n");
+            }
+            if let Some(n) = s.layout.align {
+                attrs.push_str(&format!("@align({})\n", n));
+            }
+            format!("{}{}public struct {} {{\n", attrs, c_name, name)
         };
         let mut used: Vec<String> = Vec::new();
         for f in &s.fields {
@@ -539,6 +676,12 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
             out.push_str("    ");
             if let Some(w) = f.bit_width {
                 out.push_str(&format!("@bits({}) ", w));
+            }
+            // Outside `@packed`, an `aligned(N)` no bigger than the type's
+            // own alignment changes nothing in C, and Rask refuses one that
+            // does nothing.
+            if let Some(n) = f.align.filter(|&n| s.layout.packed || self.full_align(&f.ty, 0).is_none_or(|a| a < u64::from(n))) {
+                out.push_str(&format!("@align({}) ", n));
             }
             out.push_str(&format!("public {}: {}\n", n, self.ty(&f.ty)));
         }
@@ -553,15 +696,7 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
     /// field with a `c_int` and needed a conversion C never asks for.
     fn enumeration(&mut self, e: &CEnumDecl, emitted: &mut HashSet<String>) -> String {
         let known: Vec<i64> = e.variants.iter().filter_map(|v| v.value).collect();
-        let base = if known.iter().all(|&v| u32::try_from(v).is_ok()) {
-            "c_uint"
-        } else if known.iter().all(|&v| i32::try_from(v).is_ok()) {
-            "c_int"
-        } else if known.iter().all(|&v| v >= 0) {
-            "c_ulong"
-        } else {
-            "c_long"
-        };
+        let base = enum_base(e);
         let mut out = String::new();
         let ty = match &e.tag {
             Some(tag) => {
@@ -815,5 +950,51 @@ fn optional_pointer_to(pointee: String) -> String {
         format!("*({})?", pointee)
     } else {
         format!("*{}?", pointee)
+    }
+}
+
+/// The Rask integer a C enum binds to: what GCC and Clang make its type
+/// (TM6), and so its size and alignment.
+fn enum_base(e: &CEnumDecl) -> &'static str {
+    let known: Vec<i64> = e.variants.iter().filter_map(|v| v.value).collect();
+    let fits = |lo: i64, hi: i64| known.iter().all(|&v| (lo..=hi).contains(&v));
+    if e.packed {
+        // GCC's packed enum: the smallest type that holds every value,
+        // unsigned when none is negative.
+        if fits(0, u8::MAX as i64) {
+            "u8"
+        } else if fits(i8::MIN as i64, i8::MAX as i64) {
+            "i8"
+        } else if fits(0, u16::MAX as i64) {
+            "u16"
+        } else if fits(i16::MIN as i64, i16::MAX as i64) {
+            "i16"
+        } else if fits(0, u32::MAX as i64) {
+            "u32"
+        } else if fits(i32::MIN as i64, i32::MAX as i64) {
+            "i32"
+        } else if known.iter().all(|&v| v >= 0) {
+            "u64"
+        } else {
+            "i64"
+        }
+    } else if known.iter().all(|&v| u32::try_from(v).is_ok()) {
+        "c_uint"
+    } else if known.iter().all(|&v| i32::try_from(v).is_ok()) {
+        "c_int"
+    } else if known.iter().all(|&v| v >= 0) {
+        "c_ulong"
+    } else {
+        "c_long"
+    }
+}
+
+/// The alignment of `enum_base`'s type, on the LP64 targets Rask builds for.
+fn enum_align(e: &CEnumDecl) -> u64 {
+    match enum_base(e) {
+        "u8" | "i8" => 1,
+        "u16" | "i16" => 2,
+        "u32" | "i32" | "c_uint" | "c_int" => 4,
+        _ => 8,
     }
 }
