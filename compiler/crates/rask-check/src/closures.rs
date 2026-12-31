@@ -656,12 +656,13 @@ impl Escapes<'_, '_, '_> {
 
     fn expr(&mut self, expr: &Expr, named: &mut Named) {
         visit::walk_expr_pruned(expr, &mut |e| {
-            // A value given where a `T?` is wanted is wrapped in a `Some`, and
-            // a closure inside one is held by it the way a struct field holds
-            // it: `run(|| { s.a = … })` with `run(f: (func())?)`, or `let f:
-            // (func())? = || …`. Left pointing, the closure was copied after
-            // lowering instead, so its write went to a copy of `s` and freed
-            // the vector `s` still held (#3169).
+            // Workaround for #3260: a value given where a `T?` is wanted is
+            // wrapped in a `Some`, and lowering copies a closure stored there
+            // to the heap with copies of its captures. Pointing, its write
+            // went to a copy of `s` and freed the vector `s` still held
+            // (`run(|| { s.a = … })` with `run(f: (func())?)`, #3169). Marked
+            // carrying, the captures move and a later use is refused instead.
+            // CM1 says such a closure points; this goes once lowering lets it.
             if self.frame.typed.optional_wraps.contains(&e.id) {
                 self.mark(e, named);
             }
