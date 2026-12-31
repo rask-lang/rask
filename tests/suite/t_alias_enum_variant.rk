@@ -13,6 +13,12 @@ enum Opt<T> {
 
 type alias OptI = Opt<i64>
 type alias Ob<T> = Opt<T>
+type alias PS<B> = Pair<string, B>
+
+enum Pair<A, B> {
+    Both(A, B)
+    Neither
+}
 
 func f(o: OptI) -> i64 {
     return match o {
@@ -33,4 +39,11 @@ test "a variant through a parameterised alias" {
     let b: Opt<string> = Ob.Empty
     assert a is Opt.Empty
     assert b is Opt.Empty
+}
+
+test "a variant through an alias that fixes some arguments" {
+    let n = PS<i64>.Neither
+    let b = PS<i64>.Both("x", 3)
+    assert n is Pair.Neither
+    assert b is Pair.Both
 }

@@ -537,6 +537,18 @@ impl TypeChecker {
             if !matches!(self.types.get(type_id), Some(TypeDef::Enum { .. })) {
                 return None;
             }
+            // A bare generic alias that only renames its enum leaves the
+            // arguments to the payload, as the enum's own name does. One that
+            // fixes some of them, `PS<B> = Pair<string, B>`, needs its own
+            // written: `PS.Neither` was taken as plain `Pair` and dropped the
+            // `string`. Same rule as a static method on the alias.
+            let params = self.types.alias(name)?.params.clone();
+            if type_args.is_empty() && !params.is_empty() {
+                if !self.types.alias_renames(name) {
+                    self.bare_alias_missing_args(name, params, span);
+                }
+                return None;
+            }
             let applied = self.types.alias_applied(name, type_args)?;
             return match resolve_type_expr(&applied, &self.types) {
                 Ok(ty @ Type::Generic { .. }) => Some(ty),
@@ -5621,7 +5633,7 @@ impl TypeChecker {
         // Recorded before any dispatch, because several paths below file their
         // constraint and return. The type-namespace one is why `Vec.new<string>()`
         // lost its `<string>` (#1084).
-        if let Some(ta) = type_args {
+        if let Some(ta) = type_args.filter(|_| !via_alias.is_some_and(|a| a.spelled_after)) {
             let written = self.resolve_method_type_args(object.name(), method, ta, span);
             self.written_method_type_args.insert(call_id, written);
         }
@@ -6064,7 +6076,7 @@ impl TypeChecker {
         let via_alias = object
             .name()
             .filter(|n| self.lookup_local(n).is_none())
-            .and_then(|n| self.alias_receiver(call_id, n, object.written_type_args(), method, type_args, object.span));
+            .and_then(|n| self.alias_receiver(n, object.written_type_args(), method, type_args, object.span));
         if let Some(ret) = self.check_method_call_on_a_name(call_id, object, method, args, type_args, via_alias.as_ref(), span) {
             return ret;
         }
@@ -8583,9 +8595,26 @@ impl TypeChecker {
     /// that renames its target outright (`Sack<T> = Bag<T>`) leaves the
     /// arguments to inference, as `Bag.new()` does; one that fixes some of
     /// them has nothing to infer the rest into, so it has to be written out.
+    /// A generic alias that fixes some of its target's arguments, written
+    /// with none of its own. `PS.Both("x", 3)` reaches this twice, once
+    /// naming the variant and once as the call's receiver, so it reports once
+    /// per place.
+    fn bare_alias_missing_args(&mut self, name: &str, params: Vec<String>, span: Span) {
+        let reported = self.errors.iter().any(|e| matches!(e, TypeError::TypeArgCount { name: n, span: s, .. } if n == name && *s == span));
+        if !reported {
+            self.errors.push(TypeError::TypeArgCount {
+                name: name.to_string(),
+                expected: params.len(),
+                params,
+                found: 0,
+                site: TypeArgSite::Type,
+                span,
+            });
+        }
+    }
+
     fn alias_receiver(
         &mut self,
-        call_id: NodeId,
         spelled: &str,
         written: &[TypeExpr],
         method: &str,
@@ -8600,21 +8629,12 @@ impl TypeChecker {
                 && !params.is_empty()
                 && head_id.is_none_or(|id| self.method_takes_no_type_params(id, method))
         });
-        if after.is_some() {
-            self.written_method_type_args.remove(&call_id);
-        }
+        let spelled_after = after.is_some();
         let written = after.unwrap_or(written);
-        let bare = || AliasReceiver { base: head.clone(), declared: None, args: Vec::new() };
+        let bare = || AliasReceiver { base: head.clone(), declared: None, args: Vec::new(), spelled_after };
         if written.is_empty() && !params.is_empty() {
             if !self.types.alias_renames(spelled) {
-                self.errors.push(TypeError::TypeArgCount {
-                    name: spelled.to_string(),
-                    params: params.clone(),
-                    expected: params.len(),
-                    found: 0,
-                    site: TypeArgSite::Type,
-                    span,
-                });
+                self.bare_alias_missing_args(spelled, params.clone(), span);
             }
             return Some(bare());
         }
@@ -8633,7 +8653,7 @@ impl TypeChecker {
             TypeExpr::Declared { id, .. } => Some(rask_types::TypeId(*id)),
             _ => None,
         };
-        Some(AliasReceiver { base: head, declared, args: applied.args().to_vec() })
+        Some(AliasReceiver { base: head, declared, args: applied.args().to_vec(), spelled_after })
     }
 
     /// The stdlib types whose static methods `resolve_method` matches by their
@@ -10974,4 +10994,7 @@ pub(super) struct AliasReceiver {
     base: String,
     declared: Option<rask_types::TypeId>,
     args: Vec<TypeExpr>,
+    /// The arguments written after the method were the alias's:
+    /// `Sack.new<string>()` is `Sack<string>.new()`, and the method gets none.
+    spelled_after: bool,
 }
