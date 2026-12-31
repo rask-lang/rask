@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// A clone of a `Vec` of closures points wherever the closures did (E0862,
+// SL4, #3071).
+//
+// MIR's `Vec` doesn't say what the elements are, so the clone's result used
+// to start with no limits at all: returning it handed back closures reading
+// the dead `w`, and the caller read freed memory. The function's declared
+// return type says it can hold a closure, so the result is limited to what
+// the call was lent. A lent parameter's declared type says the same of
+// it, and a `Map` holds what it was handed even though `insert` answers a
+// closure of its own (the one it displaced).
+
+func returned() -> Vec<func() -> i64> {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w[0]
+    mut fs: Vec<func() -> i64> = Vec.new()
+    fs.push(g.clone())
+    let r = fs.clone()
+    // ERROR: E0862 — `r` holds a clone of `g`, which reads `w`
+    return r
+}
+
+func stored(mutate out: Vec<Vec<func() -> i64>>) {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w[0]
+    mut fs: Vec<func() -> i64> = Vec.new()
+    fs.push(g.clone())
+    // ERROR: E0862 — the caller's `out` outlives `w`
+    out.push(fs.clone())
+}
+
+func lent(fs: Vec<func() -> i64>, mutate out: Vec<Vec<func() -> i64>>) {
+    // ERROR: E0862 — `fs` is lent only for the call
+    out.push(fs.clone())
+}
+
+func mapped() -> Map<i64, func() -> i64> {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w[0]
+    mut m: Map<i64, func() -> i64> = Map.new()
+    m.insert(1, g.clone())
+    let r = m.clone()
+    // ERROR: E0862
+    return r
+}
+
+// A clone used inside the frame, and a clone of closures over nothing, must
+// compile.
+func used() -> i64 {
+    let w: Vec<i64> = Vec.from([7, 8, 9])
+    let g = || w[1]
+    mut fs: Vec<func() -> i64> = Vec.new()
+    fs.push(g.clone())
+    let r = fs.clone()
+    return r[0]()
+}
+
+func plain() -> Vec<func() -> i64> {
+    mut fs: Vec<func() -> i64> = Vec.new()
+    fs.push(|| 5)
+    return fs.clone()
+}
+
+func ints(xs: Vec<i64>, mutate out: Vec<Vec<i64>>) {
+    out.push(xs.clone())
+}
+
+func wrap<T: Cloneable>(xs: Vec<T>) -> Vec<T> {
+    return xs.clone()
+}
+
+func main() {
+    let a = returned()
+    mut o: Vec<Vec<func() -> i64>> = Vec.new()
+    stored(mutate o)
+    let b: Vec<func() -> i64> = Vec.new()
+    lent(b, mutate o)
+    let m = mapped()
+    mut n: Vec<Vec<i64>> = Vec.new()
+    ints(Vec.from([1]), mutate n)
+    let ws = wrap(Vec.from([2]))
+    println("{a.len()} {o.len()} {used()} {plain()[0]()} {m.len()} {n[0][0]} {ws[0]}")
+}

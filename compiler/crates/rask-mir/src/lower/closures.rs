@@ -697,6 +697,7 @@ impl<'a> MirLowerer<'a> {
                 holds_view: checked.as_ref().is_some_and(|t| self.ctx.type_defs.holds_view(t)),
                 sequence: false,
                 holds_frame_pointer: true,
+                holds_closure: checked.as_ref().is_some_and(|t| self.ctx.type_defs.holds_closure(t)),
                 pointee: None,
                 lent_by: None,
                 moves_here: None,
@@ -744,6 +745,7 @@ impl<'a> MirLowerer<'a> {
                     // including a parameter that reached this frame as a
                     // capture itself (#2549).
                     param: self.builder.lent_param(*outer_id).map(|(d, _)| d),
+                    callers: self.builder.callers_variable(*outer_id),
                 });
             }
             closure_locals.insert(name.clone(), (local_id, ty.clone()));
@@ -1187,6 +1189,7 @@ impl<'a> MirLowerer<'a> {
                 holds_view: false,
                 sequence: false,
                 holds_frame_pointer: true,
+                holds_closure: false,
                 pointee: None,
                 lent_by: Some((Self::held_name(iter_expr), iter_expr.span)),
                 moves_here: None,
@@ -1259,6 +1262,7 @@ impl<'a> MirLowerer<'a> {
                         carried: false,
                         cloneable: true,
                         param: Some(d),
+                        callers: false,
                     });
                 }
                 yield_locals.insert(name.clone(), (dst, ty.clone()));
@@ -1761,6 +1765,7 @@ impl<'a> MirLowerer<'a> {
                 carried: false,
                 cloneable: true,
                 param: None,
+                callers: false,
             });
             self.clone_capture_part(value, checked, ty, cap.offset, &mut writes)?;
         }

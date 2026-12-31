@@ -116,6 +116,7 @@ impl BlockBuilder {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         Self {
@@ -507,6 +508,10 @@ impl BlockBuilder {
     }
 
     /// The function's declaration says its result points into parameter `i`.
+    pub fn note_returns_frame_pointer(&mut self) {
+        self.function.returns_frame_pointer = true;
+    }
+
     pub fn note_lends_from(&mut self, i: usize) {
         self.function.lends_from = Some(i);
     }
@@ -705,6 +710,12 @@ impl BlockBuilder {
             self.function.borrowed_captures.iter().find(|c| c.local == id).and_then(|c| c.param.clone())
         })?;
         Some((d, self.function.moving_locals.get(&id).cloned()))
+    }
+
+    /// `id` is the caller's own variable: a `mutate` parameter, or a
+    /// capture of one (`BorrowedCapture::callers`).
+    pub fn callers_variable(&self, id: LocalId) -> bool {
+        self.mutate_param(id) || self.function.borrowed_captures.iter().any(|c| c.local == id && c.callers)
     }
 
     /// `id` is a `mutate` parameter, written or inlined.

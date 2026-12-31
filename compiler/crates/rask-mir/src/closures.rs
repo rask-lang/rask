@@ -1277,6 +1277,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut fns = vec![func];
@@ -1369,6 +1370,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         }];
 
         run_closure_passes(&mut fns);
@@ -1465,6 +1467,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         }];
 
         run_closure_passes(&mut fns);
@@ -1555,6 +1558,7 @@ mod tests {
             param_modes: vec![rask_ast::ty::ParamMode::Borrow],
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let caller_fn = MirFunction {
@@ -1642,6 +1646,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut fns = vec![apply_fn, caller_fn];
@@ -1734,6 +1739,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let caller_fn = MirFunction {
@@ -1821,6 +1827,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut fns = vec![store_fn, caller_fn];
@@ -1941,6 +1948,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let f_fn = MirFunction {
@@ -2029,6 +2037,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut fns = vec![outer_closure, f_fn];
@@ -2146,6 +2155,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let f_fn = MirFunction {
@@ -2244,6 +2254,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         };
 
         let mut fns = vec![outer_closure, f_fn];
@@ -2379,6 +2390,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         }];
 
         run_closure_passes(&mut fns);
@@ -2515,6 +2527,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         }];
 
         run_closure_passes(&mut fns);
@@ -2630,6 +2643,7 @@ mod tests {
             param_modes: Vec::new(),
             item_mode_from_body: false,
             seq_body: None,
+            returns_frame_pointer: false,
         }];
 
         run_closure_passes(&mut fns);

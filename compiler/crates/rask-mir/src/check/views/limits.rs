@@ -147,6 +147,9 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
     let ty_of = |l: LocalId| func.local(l).map(|x| &x.ty);
     // A closure, or a struct, enum, tuple or optional with one inside.
     let holds_fn = |l: LocalId| ty_of(l).is_some_and(|t| program.edges.holds_fn(t));
+    // A parameter whose declared type can hold one, which its MIR type may
+    // not say: `fs: Vec<func() -> i64>` is a `Vec` like any other (#3071).
+    let declared_fn = |l: LocalId| func.declared_params.iter().any(|d| d.local == l && d.holds_closure);
     let named = |l: LocalId| func.local(l).is_some_and(|x| x.name.is_some());
     // The variable a local reads or points into, when it has a name.
     let root = |l: LocalId| {
@@ -223,18 +226,31 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             .collect()
     };
 
+    // A capture of the enclosing function's lent parameter is that
+    // parameter: the caller's, here as much as there (#3057).
+    let captured_param = |l: LocalId| func.borrowed_captures.iter().find(|c| c.local == l).and_then(|c| c.param.as_ref());
     let lent_param = |l: LocalId| {
-        !captured.contains(&l)
-            && func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) != Some(&ParamMode::Take))
+        if captured.contains(&l) {
+            return captured_param(l).is_some();
+        }
+        func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) != Some(&ParamMode::Take))
     };
+    let lent_capture = |l: LocalId| func.borrowed_captures.iter().any(|c| c.local == l && !c.carried);
     let limiter = |l: LocalId| match () {
         _ if !lent_param(l) => Limiter::Own,
-        _ if holds_fn(l) => Limiter::LentClosure,
+        _ if holds_fn(l) || declared_fn(l) => Limiter::LentClosure,
         _ => Limiter::Lent,
     };
+    // A sequence loop body's capture of the enclosing frame's `mutate`
+    // parameter is listed with its lender instead.
     let lent_out = |l: LocalId| {
-        !captured.contains(&l)
-            && func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Mutate))
+        if captured.contains(&l) {
+            return func.borrowed_captures.iter().any(|c| c.local == l && c.callers)
+                || func.seq_body.as_ref().is_some_and(|s| {
+                    s.lenders.iter().any(|(c, lent)| *c == l && matches!(lent, crate::check::Lender::Param { is_mutate: true, .. }))
+                });
+        }
+        func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Mutate))
     };
 
     let of = |limits: &Limits, l: LocalId| -> BTreeSet<Limit> {
@@ -253,10 +269,14 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         // frame, and a clone of it points there too (mem.closures/CV2), so
         // it is limited to the parameter: the call. The same for a struct
         // holding one: its clone holds a clone of the closure.
-        if holds_fn(l) {
-            if let Some(r) = root(l).filter(|r| lent_param(*r)) {
-                s.insert((r, false, None, NONE_READ));
-            }
+        // Inside a closure body, one read from what the enclosing frame
+        // lends it points wherever that frame's does, which the body can't
+        // see; it is limited to the capture, which lives as long as that
+        // frame does (#3057). One carried in is the body's own.
+        // The parameter itself counts when its declared type can hold one.
+        let declared = |r: LocalId| declared_fn(r) && ty_of(l) == ty_of(r);
+        if let Some(r) = root(l).filter(|r| (holds_fn(l) || declared(*r)) && (lent_param(*r) || lent_capture(*r))) {
+            s.insert((r, false, None, NONE_READ));
         }
         s
     };
@@ -323,6 +343,25 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             MirStmtKind::BindPlace { dst, addr } => {
                 let from = of(limits, *addr);
                 set(limits, *dst, from);
+            }
+            // A closure may hand back, or store in any variable it writes, a
+            // clone of any closure it captured: `mk()` with `mk = || f.clone()`,
+            // `set()` with `set = || { g = f.clone() }`. What it answers and
+            // what it writes point wherever those closures do (#3057). Only a
+            // closure-holding type is judged: MIR's `Vec<func>` looks like a
+            // `Vec<i64>`, and a `Vec<i64>` the closure pushes to points at
+            // nothing.
+            MirStmtKind::ClosureCall { dst, closure, .. } if frame.closure_fn.contains_key(closure) => {
+                let (_, captures) = frame.closure_fn[closure];
+                let from: BTreeSet<Limit> =
+                    captures.iter().filter(|c| holds_fn(c.local_id)).flat_map(|c| of(limits, c.local_id)).collect();
+                for to in footprint(*closure).0.iter().map(|r| r.root).filter(|to| holds_fn(*to)) {
+                    let kept = from.iter().filter(|l| l.0 != to).copied();
+                    limits.entry(to).or_default().extend(kept);
+                }
+                if let Some(d) = dst.filter(|d| holds_fn(*d)) {
+                    set(limits, d, from);
+                }
             }
             MirStmtKind::Store { addr, value, .. } => {
                 let from = op_of(limits, value);
@@ -405,7 +444,10 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                     // A struct holding a closure, answered by a call that
                     // was lent one (`h.clone()`, `wrap(f)`), holds a clone of
                     // it: limited like a closure answered.
-                    (Some(d), None) if holds_fn(*d) => set(limits, *d, from),
+                    // So does a result whose declared type can hold one
+                    // (`fs.clone()` with `fs: Vec<func>`), which MIR's
+                    // `Vec` can't tell from a `Vec<i64>` (#3071).
+                    (Some(d), None) if holds_fn(*d) || modes.returns_frame_pointer(callee) => set(limits, *d, from),
                     // `Vec.from([n])`: a value built from what the call kept
                     // holds it.
                     (Some(d), None) => {
@@ -429,13 +471,13 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 {
                     limits.remove(&root(*recv).unwrap_or(*recv));
                 }
-                // `v.push(n)`: the receiver keeps what it was handed.
-                if link.is_none() {
-                    for (to, _, a) in call_stores(callee, args) {
-                        let kept = of(limits, a);
-                        if !kept.is_empty() {
-                            limits.entry(to).or_default().extend(kept);
-                        }
+                // `v.push(n)`: the receiver keeps what it was handed, also
+                // when the call answers a closure too (`m.insert(k, g)`
+                // hands back the one it displaced).
+                for (to, _, a) in call_stores(callee, args) {
+                    let kept = of(limits, a);
+                    if !kept.is_empty() {
+                        limits.entry(to).or_default().extend(kept);
                     }
                 }
             }

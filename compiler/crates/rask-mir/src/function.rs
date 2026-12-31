@@ -799,6 +799,11 @@ pub struct MirFunction {
     /// A `for` loop's body lowered as a sequence's callback: the blocks it
     /// leaves by.
     pub seq_body: Option<SeqBody>,
+    /// Can the declared return type hold what points into a frame (a
+    /// closure, a `Vec<func>`, a type parameter). A call to it answers
+    /// something limited to what it was lent (mem.borrowing/SL4), even when
+    /// MIR's type of the result (`Vec`) can't say so.
+    pub returns_frame_pointer: bool,
     /// The declaration this was lowered from, where a stack overflow in it
     /// is reported. `Span::new(0, 0)` for one lowering made up.
     pub span: rask_ast::Span,
@@ -993,6 +998,10 @@ pub struct BorrowedCapture {
     /// The enclosing function's parameter without `take`, when that is
     /// what was captured: its caller owns it, whoever runs the closure.
     pub param: Option<DeclaredParam>,
+    /// The enclosing function's `mutate` parameter, or a capture of one:
+    /// the caller's own variable, which outlives every call of the closure,
+    /// so what the body stores there does too (#3057).
+    pub callers: bool,
 }
 
 /// A parameter of a closure lowered in place. `xs.take_all().reduce(|a, b|
@@ -1049,6 +1058,9 @@ pub struct DeclaredParam {
     /// closure, a sequence, a link): a `mutate` one is somewhere the callee
     /// may store such a thing. `mutate out: Vec<i64>` is not.
     pub holds_frame_pointer: bool,
+    /// Its declared type can hold a closure (`fs: Vec<func()>`), which its
+    /// MIR type may not say: a lent one is limited to the call (#3071).
+    pub holds_closure: bool,
     /// What a `mutate` parameter passed by pointer points at: its local is
     /// a `Ptr`, and this is the type the program wrote (`mutate s: Rack<T>`).
     pub pointee: Option<MirType>,
