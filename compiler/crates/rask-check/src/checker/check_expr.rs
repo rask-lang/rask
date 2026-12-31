@@ -6827,15 +6827,61 @@ impl TypeChecker {
         }
         let handler_ty = self.infer_expr(&clause.body);
         self.pop_scope();
+        let resolved = self.ctx.apply(&handler_ty);
         // A diverging handler produces nothing, and constraining it would drag
         // the whole expression's type down to `!`.
-        if !matches!(self.ctx.apply(&handler_ty), Type::Never) {
-            self.ctx.add_constraint(TypeConstraint::Equal(
-                block_ty.clone(),
-                handler_ty,
-                span,
-            ));
+        if matches!(resolved, Type::Never) {
+            return block_ty;
         }
+        // The handler follows ER14 (ER18), so a two-branch handler value
+        // keeps the expression wrapped in the handler's shape, as on the
+        // one-expression form. Equating it with the block's value rejected
+        // `try { … } catch e => fallback()` with both sides `i64 or Er`
+        // (#3138).
+        let block_now = self.ctx.apply(&block_ty);
+        if matches!(clause.body.kind, ExprKind::None) {
+            if block_now.is_option() {
+                let _ = self.unify(&handler_ty, &block_now, clause.body.span);
+                return block_ty;
+            }
+            self.fallback_keeps_shape.insert(node);
+            let result = Type::option(block_ty);
+            let _ = self.unify(&handler_ty, &result, clause.body.span);
+            return result;
+        }
+        if let Type::Result { ok: body_ok, .. } = &resolved {
+            let body_ok = self.ctx.apply(body_ok);
+            // On a block value that is wrapped already, a handler of the
+            // same wrapper is that value itself, not a step that keeps the
+            // shape.
+            let is_the_value = matches!(block_now, Type::Result { .. }) && !matches!(body_ok, Type::Var(_)) && body_ok != block_now;
+            // A block value still open (an integer literal, or `v[0]` of a Vec
+            // settled later) takes the handler's success type, as a settled one
+            // would.
+            if !is_the_value {
+                if let Err(e) = self.unify(&body_ok, &block_ty, span) {
+                    self.errors.push(e);
+                }
+                self.fallback_keeps_shape.insert(node);
+                return resolved;
+            }
+        }
+        // A plain value handler on an optional block value widens into the
+        // option (ER14), as `try maybe() catch _ => 5` does.
+        if let Type::Result { ok: inner, err } = &block_now {
+            let plain = match &resolved {
+                Type::Result { .. } => false,
+                Type::Var(_) => self.is_literal_var(&resolved),
+                _ => true,
+            };
+            if **err == Type::None && plain {
+                if let Err(e) = self.unify(&handler_ty, inner, clause.body.span) {
+                    self.errors.push(e);
+                }
+                return block_ty;
+            }
+        }
+        self.ctx.add_constraint(TypeConstraint::Equal(block_ty.clone(), handler_ty, span));
         block_ty
     }
 
