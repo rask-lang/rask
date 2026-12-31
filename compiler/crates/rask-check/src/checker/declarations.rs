@@ -59,7 +59,15 @@ impl TypeChecker {
             // type of that name: `import time.Duration as Span` beside a
             // program `struct Duration` made `Span.millis(1)` a call on the
             // program's struct (#2640).
-            let target = match target.bare_name().and_then(|n| self.types.stdlib_type(n).map(|id| (n.to_string(), id))) {
+            //
+            // A compiler-provided type comes qualified, `sync.Shared`: the
+            // stdlib declaration of its last name, where there is one. `Heap`
+            // has none and stays `memory.Heap` (#3089).
+            let leaf = match &target {
+                TypeExpr::Named { path, args, .. } if args.is_empty() => path.last().map(String::as_str),
+                _ => None,
+            };
+            let target = match leaf.and_then(|n| self.types.stdlib_type(n).map(|id| (n.to_string(), id))) {
                 Some((n, id)) => TypeExpr::Declared { id: id.0, name: n, args: Vec::new() },
                 None => target,
             };
@@ -274,26 +282,49 @@ impl TypeChecker {
         // the one the backends use for `comptime if`.
         //
         // Folded per package: a name in an initializer is the declaring
-        // package's const, and liba's `LIMIT` is not the program's.
+        // package's const, and liba's `LIMIT` is not the program's. Stdlib
+        // code folds per file, over its own consts and the stdlib's public
+        // ones: hex.rk's private `BUF` is not base64.rk's (#2944).
+        fn const_decl<'a>(d: &&'a Decl) -> Option<&'a rask_ast::decl::ConstDecl> {
+            match &d.kind {
+                DeclKind::Const(c) => Some(c),
+                _ => None,
+            }
+        }
         let mut by_package: std::collections::HashMap<Option<rask_resolve::PackageId>, Vec<&Decl>> =
             std::collections::HashMap::new();
+        let mut by_stdlib_file: std::collections::BTreeMap<u16, Vec<&Decl>> = std::collections::BTreeMap::new();
         for d in decls.iter().filter(|d| matches!(d.kind, DeclKind::Const(_))) {
-            let package = if rask_stdlib::is_stdlib_span(d.span) {
-                None
+            if rask_stdlib::is_stdlib_span(d.span) {
+                by_stdlib_file.entry(d.span.file_id).or_default().push(d);
             } else {
-                self.resolved.file_packages.get(&d.span.file_id).copied()
-            };
-            by_package.entry(package).or_default().push(d);
+                let package = self.resolved.file_packages.get(&d.span.file_id).copied();
+                by_package.entry(package).or_default().push(d);
+            }
         }
-        for (package, group) in by_package {
-            let consts = group.iter().filter_map(|d| match &d.kind {
-                DeclKind::Const(c) => Some((c.name.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
-                _ => None,
-            });
+        let stdlib_public: Vec<&Decl> = by_stdlib_file
+            .values()
+            .flatten()
+            .copied()
+            .filter(|d| const_decl(d).is_some_and(|c| c.is_pub))
+            .collect();
+        let groups = by_package.into_iter().map(|(package, group)| (package, group.clone(), group)).chain(
+            by_stdlib_file.into_iter().map(|(file, own)| {
+                let seen: Vec<&Decl> = stdlib_public
+                    .iter()
+                    .copied()
+                    .filter(|d| d.span.file_id != file)
+                    .chain(own.iter().copied())
+                    .collect();
+                (None, seen, own)
+            }),
+        );
+        for (package, seen, own) in groups {
+            let consts = seen.iter().filter_map(const_decl).map(|c| (c.name.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name())));
             let facts = rask_ast::comptime_if::const_facts(consts);
-            for d in group {
+            for d in own {
                 if let (DeclKind::Const(c), Some(rask_ast::comptime_if::Fact::Int(n, _))) = (&d.kind, facts.get(d.name().unwrap_or_default())) {
-                    self.types.register_const_int(package, d.id, c.name.clone(), *n);
+                    self.types.register_const_int(package, d.span.file_id, d.id, c.name.clone(), *n);
                 }
             }
         }
@@ -2309,6 +2340,7 @@ impl TypeChecker {
     fn check_bitfields(&mut self, s: &StructDecl) {
         let c_layout = s.attrs.iter().any(|a| a.is("layout") && a.positional().and_then(|v| v.ident()) == Some("C"));
         for f in &s.fields {
+            self.check_field_align(f, c_layout, &s.name);
             let Some(a) = f.attrs.iter().find(|a| a.is("bits")) else { continue };
             let width = rask_layout::bit_width(&f.attrs);
             let ty = resolve_type_expr(&f.ty, &self.types).unwrap_or(Type::Error);
@@ -2337,6 +2369,58 @@ impl TypeChecker {
             };
             if let Some(problem) = problem {
                 self.errors.push(TypeError::LayoutAttribute { problem, span: a.span });
+            }
+        }
+    }
+
+    /// A field's `@align(N)` is C's `aligned(N)` on a member (type.structs).
+    /// A Rask-layout struct reorders its fields, so there's no fixed place
+    /// for N to round; a bitfield shares its unit with its neighbours, so
+    /// it has no start of its own.
+    fn check_field_align(&mut self, f: &rask_ast::decl::Field, c_layout: bool, owner: &str) {
+        let Some(a) = f.attrs.iter().find(|a| a.is("align")) else { return };
+        let problem = match rask_ast::attr::field_align(&f.attrs) {
+            Err((_, problem)) => Some(problem),
+            Ok(_) if !c_layout => Some(format!(
+                "a field's `@align` is C's `aligned(N)` on a member, so `{owner}` needs `@layout(C)`"
+            )),
+            Ok(_) if f.attrs.iter().any(|b| b.is("bits")) => {
+                Some(format!("`{}` is a bitfield, which shares its storage and so can't be aligned on its own", f.name))
+            }
+            Ok(_) => None,
+        };
+        if let Some(problem) = problem {
+            self.errors.push(TypeError::LayoutAttribute { problem, span: a.span });
+        }
+    }
+
+    /// A field's `@align(N)` only ever raises its alignment, so outside
+    /// `@packed` an N no bigger than the type's own alignment changes
+    /// nothing, and was most likely meant to do something. Under `@packed`
+    /// the field starts from 1, so any N counts. Runs once layouts are
+    /// known; a field of a type parameter's type has none yet, and is let be.
+    fn refuse_idle_field_align(&mut self, s: &StructDecl) {
+        let c_layout = s.attrs.iter().any(|a| a.is("layout") && a.positional().and_then(|v| v.ident()) == Some("C"));
+        if !c_layout || s.attrs.iter().any(|a| a.is("packed")) {
+            return;
+        }
+        for f in &s.fields {
+            let Some(a) = f.attrs.iter().find(|a| a.is("align")) else { continue };
+            if f.attrs.iter().any(|b| b.is("bits")) {
+                continue; // refused at registration
+            }
+            let Ok(Some(n)) = rask_ast::attr::field_align(&f.attrs) else { continue };
+            let Some(ty) = resolve_type_expr(&f.ty, &self.types).ok() else { continue };
+            let in_scope = |n: &str| self.types.is_type_param_in_scope(n);
+            let Some((_, own)) = self.types.size_align(&ty, &in_scope) else { continue };
+            if n <= own {
+                self.errors.push(TypeError::LayoutAttribute {
+                    problem: format!(
+                        "`{}` is already aligned to {own} bytes, so `@align({n})` changes nothing; it only raises a field's alignment",
+                        f.name
+                    ),
+                    span: a.span,
+                });
             }
         }
     }
@@ -4498,6 +4582,47 @@ impl TypeChecker {
         }
     }
 
+    /// TM9: a struct aligned past 16 bytes can't be an argument to or from
+    /// C, since compilers disagree on where it goes on a 16-aligned stack.
+    /// `ty` is a parameter's type; a callback type among them has its own
+    /// parameters checked, since C hands those to Rask. A result is fine.
+    fn refuse_over_aligned_c_argument(&mut self, ty: &Type, callback: Option<&Type>, span: Span) {
+        if let Type::RawPtr(inner) = ty {
+            if let Type::Fn { params, .. } = &**inner {
+                for p in params {
+                    self.refuse_over_aligned_c_argument(&p.ty, Some(ty), span);
+                }
+            }
+            return;
+        }
+        if !matches!(ty, Type::Named(_) | Type::Generic { .. }) {
+            return;
+        }
+        let in_scope = |n: &str| self.types.is_type_param_in_scope(n);
+        let Some((_, align)) = self.types.size_align(ty, &in_scope) else { return };
+        if align > 16 {
+            self.errors.push(TypeError::OverAlignedCArgument {
+                ty: self.types.display_type(ty),
+                align,
+                callback: callback.map(|t| self.types.display_type(t)),
+                span,
+            });
+        }
+    }
+
+    /// The parameter and result types of a C signature, for the TM9 check:
+    /// a result's callback type still has parameters C hands over.
+    fn check_c_signature(&mut self, params: &[(Option<Type>, Span)], ret: Option<Type>, span: Span) {
+        for (ty, pspan) in params {
+            if let Some(ty) = ty {
+                self.refuse_over_aligned_c_argument(ty, None, *pspan);
+            }
+        }
+        if let Some(ret @ Type::RawPtr(_)) = ret {
+            self.refuse_over_aligned_c_argument(&ret, None, span);
+        }
+    }
+
     pub(super) fn check_decl(&mut self, decl: &Decl) {
         let params = owner_type_params(&decl.kind, &self.types);
         self.with_type_params(params, |this| this.check_decl_scoped(decl));
@@ -4512,13 +4637,21 @@ impl TypeChecker {
                             self.refuse_closure_crossing_to_c(&ty, p.name_span);
                         }
                     }
-                    if let Some(ty) = f.ret_ty.as_ref().and_then(|t| resolve_type_expr(t, &self.types).ok()) {
-                        self.refuse_closure_crossing_to_c(&ty, f.span);
+                    let ret = f.ret_ty.as_ref().and_then(|t| resolve_type_expr(t, &self.types).ok());
+                    if let Some(ty) = &ret {
+                        self.refuse_closure_crossing_to_c(ty, f.span);
                     }
+                    let params: Vec<_> = f
+                        .params
+                        .iter()
+                        .map(|p| (p.ty.as_ref().and_then(|t| resolve_type_expr(t, &self.types).ok()), p.name_span))
+                        .collect();
+                    self.check_c_signature(&params, ret, f.span);
                 }
                 self.check_fn(f)
             }
             DeclKind::Struct(s) => {
+                self.refuse_idle_field_align(s);
                 // PC2: field types must name declared types (single letters
                 // stay auto-generic, matching function signatures).
                 //
@@ -4851,12 +4984,14 @@ impl TypeChecker {
             // returned 200.
             DeclKind::Extern(e) => {
                 let mut params = Vec::with_capacity(e.params.len());
+                let mut c_params = Vec::with_capacity(e.params.len());
                 for p in &e.params {
                     let Some(ty) = &p.ty else { continue };
                     let ty = self.resolve_written(ty, p.name_span);
                     if let Some(ty) = &ty {
                         self.refuse_closure_crossing_to_c(ty, p.name_span);
                     }
+                    c_params.push((ty.clone(), p.name_span));
                     params.push((p.name.clone(), ty.unwrap_or(Type::Error)));
                 }
                 let ret = match &e.ret_ty {
@@ -4869,6 +5004,7 @@ impl TypeChecker {
                     }
                     None => Type::Unit,
                 };
+                self.check_c_signature(&c_params, Some(ret.clone()), decl.span);
                 self.extern_sigs.insert(decl.id, rask_types::FnSignature { params, ret });
             }
             DeclKind::TypeAlias(a) => {
@@ -5034,7 +5170,7 @@ pub(super) fn for_each_bare_name(ty: &Type, types: &crate::TypeTable, f: &mut dy
             for_each_bare_name(err, types, f);
         }
         Type::Tuple(elems) | Type::Union(elems) => elems.iter().for_each(|t| for_each_bare_name(t, types, f)),
-        Type::RawPtr(inner) => for_each_bare_name(inner, types, f),
+        Type::RawPtr(inner) | Type::Heap(inner) => for_each_bare_name(inner, types, f),
         Type::ArrayView(inner) => for_each_bare_name(inner, types, f),
         Type::Fn { params, ret } => {
             params.iter().for_each(|p| for_each_bare_name(&p.ty, types, f));
@@ -5075,6 +5211,7 @@ pub(super) fn for_each_unresolved_name(ty: &Type, f: &mut impl FnMut(&str)) {
         }
         Type::Array { elem, .. }
         | Type::RawPtr(elem)
+        | Type::Heap(elem)
         | Type::ArrayView(elem)
         | Type::SimdVector { elem, .. } => for_each_unresolved_name(elem, f),
         Type::Fn { params, ret } => {

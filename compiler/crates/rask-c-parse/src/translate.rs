@@ -442,7 +442,7 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
         }
         // A result comes back through memory the caller picks, so only an
         // argument's alignment is in question.
-        let over = by_value.iter().filter(|(_, ret)| !ret).map(|(t, _)| (t, self.align_of(t, 0))).find(|&(_, n)| n > 16);
+        let over = by_value.iter().filter(|(_, ret)| !ret).map(|(t, _)| (t, self.full_align(t, 0).unwrap_or(1))).find(|&(_, n)| n > 16);
         if let Some((t, n)) = over {
             return Err(format!(
                 "it passes `{}` by value, aligned to {} bytes, and C compilers disagree on how to pass that (TM9)",
@@ -540,22 +540,34 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
         }
     }
 
-    /// The alignment a record `ty` holds by value asks for, past what a
-    /// scalar has: its own attribute's, or the most any field's record
-    /// asks. 1 for anything else, which is all a caller needs to tell.
-    fn align_of(&self, ty: &CType, depth: usize) -> u64 {
+    /// The alignment C gives a value of type `ty`, records included, or
+    /// `None` where it can't tell (an opaque or unknown type).
+    fn full_align(&self, ty: &CType, depth: usize) -> Option<u64> {
         let tag = match self.resolve(ty) {
-            CType::Array(inner, _) => return self.align_of(&inner, depth),
+            CType::Array(inner, _) | CType::Const(inner) => return self.full_align(&inner, depth),
+            CType::EnumTag(t) => {
+                return Some(match self.enums.get(t.as_str()).map(|&i| &self.items[i].decl) {
+                    Some(CDecl::Enum(e)) => enum_align(e),
+                    _ => 4,
+                });
+            }
             CType::StructTag(t) | CType::UnionTag(t) | CType::Named(t) => t,
-            _ => return 1,
+            t => return crate::parser::natural_align(&t),
         };
-        let Some(&i) = self.records.get(tag.as_str()) else { return 1 };
-        let (CDecl::Struct(r) | CDecl::Union(r)) = &self.items[i].decl else { return 1 };
+        let &i = self.records.get(tag.as_str())?;
+        let (CDecl::Struct(r) | CDecl::Union(r)) = &self.items[i].decl else { return None };
         let own = r.layout.align.unwrap_or(1);
-        if depth > 16 || r.layout.packed {
-            return own;
+        // Packed, every member starts at 1 but one its own `aligned(N)` raises.
+        if r.layout.packed {
+            return Some(r.fields.iter().filter_map(|f| f.align).map(u64::from).fold(own, u64::max));
         }
-        r.fields.iter().map(|f| self.align_of(&f.ty, depth + 1)).fold(own, u64::max)
+        if depth > 16 {
+            return None;
+        }
+        r.fields.iter().try_fold(own, |a, f| {
+            let field = self.full_align(&f.ty, depth + 1)?;
+            Some(a.max(field).max(f.align.map_or(1, u64::from)))
+        })
     }
 
     /// The name a by-value type goes by, for a message.
@@ -665,6 +677,12 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
             if let Some(w) = f.bit_width {
                 out.push_str(&format!("@bits({}) ", w));
             }
+            // Outside `@packed`, an `aligned(N)` no bigger than the type's
+            // own alignment changes nothing in C, and Rask refuses one that
+            // does nothing.
+            if let Some(n) = f.align.filter(|&n| s.layout.packed || self.full_align(&f.ty, 0).is_none_or(|a| a < u64::from(n))) {
+                out.push_str(&format!("@align({}) ", n));
+            }
             out.push_str(&format!("public {}: {}\n", n, self.ty(&f.ty)));
         }
         out.push_str("}\n");
@@ -678,36 +696,7 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
     /// field with a `c_int` and needed a conversion C never asks for.
     fn enumeration(&mut self, e: &CEnumDecl, emitted: &mut HashSet<String>) -> String {
         let known: Vec<i64> = e.variants.iter().filter_map(|v| v.value).collect();
-        let fits = |lo: i64, hi: i64| known.iter().all(|&v| (lo..=hi).contains(&v));
-        let base = if e.packed {
-            // GCC's packed enum: the smallest type that holds every value,
-            // unsigned when none is negative.
-            if fits(0, u8::MAX as i64) {
-                "u8"
-            } else if fits(i8::MIN as i64, i8::MAX as i64) {
-                "i8"
-            } else if fits(0, u16::MAX as i64) {
-                "u16"
-            } else if fits(i16::MIN as i64, i16::MAX as i64) {
-                "i16"
-            } else if fits(0, u32::MAX as i64) {
-                "u32"
-            } else if fits(i32::MIN as i64, i32::MAX as i64) {
-                "i32"
-            } else if known.iter().all(|&v| v >= 0) {
-                "u64"
-            } else {
-                "i64"
-            }
-        } else if known.iter().all(|&v| u32::try_from(v).is_ok()) {
-            "c_uint"
-        } else if known.iter().all(|&v| i32::try_from(v).is_ok()) {
-            "c_int"
-        } else if known.iter().all(|&v| v >= 0) {
-            "c_ulong"
-        } else {
-            "c_long"
-        };
+        let base = enum_base(e);
         let mut out = String::new();
         let ty = match &e.tag {
             Some(tag) => {
@@ -961,5 +950,51 @@ fn optional_pointer_to(pointee: String) -> String {
         format!("*({})?", pointee)
     } else {
         format!("*{}?", pointee)
+    }
+}
+
+/// The Rask integer a C enum binds to: what GCC and Clang make its type
+/// (TM6), and so its size and alignment.
+fn enum_base(e: &CEnumDecl) -> &'static str {
+    let known: Vec<i64> = e.variants.iter().filter_map(|v| v.value).collect();
+    let fits = |lo: i64, hi: i64| known.iter().all(|&v| (lo..=hi).contains(&v));
+    if e.packed {
+        // GCC's packed enum: the smallest type that holds every value,
+        // unsigned when none is negative.
+        if fits(0, u8::MAX as i64) {
+            "u8"
+        } else if fits(i8::MIN as i64, i8::MAX as i64) {
+            "i8"
+        } else if fits(0, u16::MAX as i64) {
+            "u16"
+        } else if fits(i16::MIN as i64, i16::MAX as i64) {
+            "i16"
+        } else if fits(0, u32::MAX as i64) {
+            "u32"
+        } else if fits(i32::MIN as i64, i32::MAX as i64) {
+            "i32"
+        } else if known.iter().all(|&v| v >= 0) {
+            "u64"
+        } else {
+            "i64"
+        }
+    } else if known.iter().all(|&v| u32::try_from(v).is_ok()) {
+        "c_uint"
+    } else if known.iter().all(|&v| i32::try_from(v).is_ok()) {
+        "c_int"
+    } else if known.iter().all(|&v| v >= 0) {
+        "c_ulong"
+    } else {
+        "c_long"
+    }
+}
+
+/// The alignment of `enum_base`'s type, on the LP64 targets Rask builds for.
+fn enum_align(e: &CEnumDecl) -> u64 {
+    match enum_base(e) {
+        "u8" | "i8" => 1,
+        "u16" | "i16" => 2,
+        "u32" | "i32" | "c_uint" | "c_int" => 4,
+        _ => 8,
     }
 }

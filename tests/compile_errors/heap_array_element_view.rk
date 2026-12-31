@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: replacing or taking an element of a boxed array while it's viewed
+//
+// `hb[0]` on a `Heap<[Vec<i64>; 2]>` is element 0 of the array in the box,
+// the same place `(*hb)[0]` names. Neither spelling recorded a view, so
+// `let s = hb[0]` followed by `hb[0] = …` freed the Vec `s` still read,
+// and `consume(hb[0])` freed it again when `hb` went (#3143).
+import memory.Heap
+
+func consume(take v: Vec<i64>) -> usize {
+    return v.len()
+}
+
+func replaced() {
+    mut hb: Heap<[Vec<i64>; 2]> = Heap([Vec.from([1, 2, 3]), Vec.from([4])])
+    ensure drop(hb)
+    let s = hb[0]
+    // ERROR: `hb` written while `s` views one of its elements [E0958]
+    hb[0] = Vec.from([7, 7, 7])
+    println("{s[0]}")
+}
+
+func replaced_deref() {
+    mut hb: Heap<[Vec<i64>; 2]> = Heap([Vec.from([1, 2, 3]), Vec.from([4])])
+    ensure drop(hb)
+    let s = (*hb)[0]
+    // ERROR: `hb` written while `s` views one of its elements [E0958]
+    (*hb)[0] = Vec.from([7, 7, 7])
+    println("{s[0]}")
+}
+
+func taken() {
+    mut hb: Heap<[Vec<i64>; 2]> = Heap([Vec.from([1]), Vec.from([2])])
+    ensure drop(hb)
+    // ERROR: `consume` takes `hb[0]`, which `hb` still holds [E0906]
+    println("{consume(hb[0])}")
+}
+
+func taken_deref() {
+    mut hb: Heap<[Vec<i64>; 2]> = Heap([Vec.from([1]), Vec.from([2])])
+    ensure drop(hb)
+    // ERROR: `consume` takes `hb[0]`, which `hb` still holds [E0906]
+    println("{consume((*hb)[0])}")
+}
+
+func main() {
+    replaced()
+    replaced_deref()
+    taken()
+    taken_deref()
+}

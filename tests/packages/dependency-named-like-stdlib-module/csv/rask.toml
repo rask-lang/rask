@@ -1,0 +1,7 @@
+schema = "rask-package@1"
+
+[package]
+name = "csv"
+version = "0.1.0"
+description = "A dependency named like the stdlib module csv"
+license = "MIT OR Apache-2.0"

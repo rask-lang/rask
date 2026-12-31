@@ -251,7 +251,7 @@ func inner(n: i64) -> func() -> i64 {
 }
 
 func both(f: func() -> i64) -> func() -> i64 {
-    let a = carry(|| f() * 10)
+    let a = || f() * 10
     return || a() + f()
 }
 

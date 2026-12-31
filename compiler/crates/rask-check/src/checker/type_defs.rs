@@ -439,6 +439,9 @@ impl TypedProgram {
     }
 
     pub fn rewrite_checked_nodes(&self, decls: &mut Vec<rask_ast::decl::Decl>) {
+        if !self.heap_index_derefs.is_empty() {
+            rask_ast::rewrite::rewrite_decls(decls, &mut HeapIndexDerefs(&self.heap_index_derefs));
+        }
         rask_ast::rewrite::rewrite_decls(decls, &mut Calls(&self.wrapper_calls, &self.copied_clones));
 
         // A collection standing in for a `Sequence<E>` (SEQ48) gets the
@@ -944,6 +947,11 @@ pub struct TypedProgram {
     /// A collection filling a `Sequence<E>` slot: value node → the node of
     /// the `as_sequence()` call `attach_derived` wraps it in (SEQ48).
     pub sequence_coercions: HashMap<NodeId, NodeId>,
+    /// An index whose container is in a box (`hb[i]` on a `Heap<[T; N]>`)
+    /// → the derefs its object gets, innermost first: `hb[i]` is
+    /// `(*hb)[i]` (mem.heap/HP5), so every pass after the check sees the
+    /// explicit form. Applied by `rewrite_checked_nodes`.
+    pub heap_index_derefs: HashMap<NodeId, Vec<NodeId>>,
     /// Receivers read through the field their type reads as (`reads_as.rs`).
     pub reads_as: super::ReadsAs,
     /// Methods filed under a name of their own because another `extend` block
@@ -995,3 +1003,23 @@ fn struct_shorthands(
     rask_ast::rewrite::rewrite_decls(decls, &mut Shorthands(found));
 }
 
+
+/// Writes `heap_index_derefs` in: `hb[i]` becomes `(*hb)[i]`.
+struct HeapIndexDerefs<'a>(&'a HashMap<NodeId, Vec<NodeId>>);
+
+impl rask_ast::rewrite::Rewrite for HeapIndexDerefs<'_> {
+    fn expr(&mut self, e: &mut rask_ast::expr::Expr) {
+        use rask_ast::expr::{Expr, ExprKind, UnaryOp};
+        let Some(derefs) = self.0.get(&e.id) else { return };
+        let ExprKind::Index { object, .. } = &mut e.kind else { return };
+        // The walk can reach a node twice; the outermost deref marks it done.
+        if derefs.last() == Some(&object.id) {
+            return;
+        }
+        for &id in derefs {
+            let span = object.span;
+            let inner = std::mem::replace(object.as_mut(), Expr { id, kind: ExprKind::Bool(false), span });
+            **object = Expr { id, kind: ExprKind::Unary { op: UnaryOp::Deref, operand: Box::new(inner) }, span };
+        }
+    }
+}

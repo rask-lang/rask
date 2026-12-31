@@ -98,6 +98,7 @@ impl TypeChecker {
                 Type::Result { ok, err } => ("Result".to_string(), vec![&**ok, &**err]),
                 Type::Tuple(elems) | Type::Union(elems) => (self.fmt_ty(t), elems.iter().collect()),
                 Type::Array { elem, .. } | Type::RawPtr(elem) => (self.fmt_ty(t), vec![&**elem]),
+                Type::Heap(inner) => ("Heap".to_string(), vec![&**inner]),
                 Type::Fn { params, ret } => {
                     (self.fmt_ty(t), params.iter().map(|p| &p.ty).chain([&**ret]).collect())
                 }
@@ -179,10 +180,15 @@ impl TypeChecker {
     pub(super) fn in_code_at<R>(&mut self, span: Span, f: impl FnOnce(&mut Self) -> R) -> R {
         let outer_mode = self.types.stdlib_mode;
         let outer_pkg = self.types.package;
+        let outer_file = self.types.stdlib_file;
         let written_by_compiler = span.start == span.end;
         if !written_by_compiler {
-            if outer_mode || rask_stdlib::is_stdlib_span(span) {
+            if rask_stdlib::is_stdlib_span(span) {
                 self.types.stdlib_mode = true;
+                self.types.stdlib_file = Some(span.file_id);
+            } else if outer_mode {
+                // A program's span inside stdlib code: a template's copy.
+                // Its names stay the stdlib file's.
             } else {
                 self.types.package = self.resolved.file_packages.get(&span.file_id).copied();
             }
@@ -190,6 +196,7 @@ impl TypeChecker {
         let out = f(self);
         self.types.stdlib_mode = outer_mode;
         self.types.package = outer_pkg;
+        self.types.stdlib_file = outer_file;
         out
     }
 }
@@ -333,6 +340,12 @@ fn resolve_named_expr(
             let args = resolve_type_args(args, types)?;
             return resolve_generic(name, Some(id), args, types);
         }
+        // `memory.Heap<T>` is the compiler's `Heap`, which has no
+        // declaration to pin, so it can't go through the name: that found a
+        // program's own `enum Heap` instead.
+        if name == "Heap" && types.module_named(module) == Some("memory") {
+            return builtin_heap(resolve_type_args(args, types)?);
+        }
     }
 
     // AT3: a projection — `Self.Out`, `T.Out`. A dot that isn't one of these
@@ -356,10 +369,19 @@ fn resolve_named_expr(
             return resolve_type_expr(&expanded, types);
         }
         // `import sync.Shared as Sh`, then `Sh<i64>`: an import alias renames
-        // the declaration, so the arguments are the declaration's.
-        if let Some(TypeExpr::Declared { id, name: decl, args: none }) = types.alias(&name).map(|a| &a.target) {
-            if none.is_empty() && types.alias(&name).is_some_and(|a| a.params.is_empty()) {
-                let renamed = TypeExpr::Declared { id: *id, name: decl.clone(), args: args.to_vec() };
+        // the declaration, so the arguments are the declaration's. The same
+        // for `import memory.Heap as Box`, whose target is `memory.Heap`.
+        if let Some(alias) = types.alias(&name).filter(|a| a.params.is_empty()) {
+            let renamed = match &alias.target {
+                TypeExpr::Declared { id, name: decl, args: none } if none.is_empty() => {
+                    Some(TypeExpr::Declared { id: *id, name: decl.clone(), args: args.to_vec() })
+                }
+                TypeExpr::Named { path, args: none, at } if none.is_empty() && path.len() == 2 => {
+                    Some(TypeExpr::Named { path: path.clone(), args: args.to_vec(), at: *at })
+                }
+                _ => None,
+            };
+            if let Some(renamed) = renamed {
                 return resolve_type_expr(&renamed, types);
             }
         }
@@ -477,15 +499,7 @@ fn resolve_generic(
         // A program's own `struct Heap<T>` is its own type: written as a
         // return type, it was the built-in, and `return Heap(items: …)` didn't
         // match it (#2872).
-        "Heap" if args.len() == 1 && pinned.is_none() && !types.program_declares(name) => {
-            if !matches!(args.first(), Some(GenericArg::Type(_))) {
-                return Err(TypeError::GenericError(
-                    "Heap expects a type argument, not a const".to_string(),
-                    Span::new(0, 0),
-                ));
-            }
-            Ok(Type::UnresolvedGeneric { name: "Heap".to_string(), args })
-        }
+        "Heap" if args.len() == 1 && pinned.is_none() && !types.program_declares(name) => builtin_heap(args),
         // `Shared<T, S = Readers>` (conc.sync/SH2). The strategy is a defaulted
         // type parameter, so fill it in rather than leaving the arity short:
         // while `Shared<T>` carried no strategy, unify had nothing to compare
@@ -550,6 +564,22 @@ fn lanes(args: Vec<GenericArg>, types: &TypeTable) -> Result<Type, TypeError> {
         ref other => refuse(format!(
             "`{other}` isn't a lane count: write a number, as in `Lanes<{elem}, 4>`, or a `comptime` parameter"
         )),
+    }
+}
+
+/// The compiler's `Heap<T>`, from its resolved arguments.
+fn builtin_heap(args: Vec<GenericArg>) -> Result<Type, TypeError> {
+    let found = args.len();
+    match <[GenericArg; 1]>::try_from(args) {
+        Ok([GenericArg::Type(inner)]) => Ok(Type::Heap(inner)),
+        Err(_) => Err(TypeError::TypeArgCount {
+            name: "Heap".to_string(),
+            params: vec!["T".to_string()],
+            expected: 1,
+            found,
+            site: TypeArgSite::Type,
+            span: Span::new(0, 0),
+        }),
     }
 }
 

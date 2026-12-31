@@ -1160,7 +1160,7 @@ test "addition" {
 | `@deprecated(msg)` | Any | Warn on use |
 | `@layout(C)` | Struct | C-compatible memory layout |
 | `@packed` | Struct | Remove padding |
-| `@align(N)` | Struct | Minimum N-byte alignment |
+| `@align(N)` | Struct, field of a `@layout(C)` struct | Minimum N-byte alignment |
 | `@binary` | Struct | Wire format with bit-level fields |
 | `@copies` | Struct, Enum with payloads | Values copy implicitly (≤16 bytes, all fields plain data) |
 | `@resource` | Struct | Must consume, cannot copy or drop |
@@ -1170,6 +1170,8 @@ test "addition" {
 | `@rename("name")` | Field, Variant | Override serialized name (`std.encoding/E18`) |
 | `@no_serialize` | Field | Exclude from the wire form, both directions (`std.encoding/E19`) |
 | `@default(expr)` | Field | Default value when field missing during decode (`std.encoding/E20`) |
+
+On a field, attributes come before `public`: `@align(16) public payload: u64`.
 
 ### Comptime Field Access
 

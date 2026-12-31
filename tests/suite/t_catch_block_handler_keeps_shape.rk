@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `try { … } catch e => handler`: the handler follows the same rules as the
+// one-expression `catch` (ER18 points at ER14), so a handler that is itself
+// two-branch keeps the whole expression wrapped in its shape. The checker
+// used to equate the handler with the block's plain value and rejected a
+// result-returning handler with "expected i64, found i64 or Er" (#3138).
+
+struct Er { why: string }
+
+extend Er {
+    func message(self) -> string {
+        return self.why
+    }
+}
+
+func pick(tag: string, fail: bool) -> i64 or Er {
+    if fail {
+        return Er(why: "fail {tag}")
+    }
+    return 7
+}
+
+func block_then_fallback(first: bool, second: bool) -> i64 or Er {
+    let r = try {
+        let a = try pick("first", first)
+        a + 1
+    } catch e => pick("second", second)
+    return r
+}
+
+func block_or_none(fail: bool) -> i64? {
+    let r = try {
+        let a = try pick("only", fail)
+        a * 2
+    } catch _ => none
+    return r
+}
+
+// The block's value is an unsuffixed literal, still untyped when the handler
+// is checked; it takes the handler's success type all the same.
+func literal_then_fallback(first: bool) -> i64 or Er {
+    let r = try {
+        try pick("first", first)
+        0
+    } catch e => pick("second", false)
+    return r
+}
+
+func maybe(x: i64) -> i64? {
+    if x > 100 {
+        return none
+    }
+    return x
+}
+
+// A plain handler on an optional block value widens into the option.
+func optional_or_plain(fail: bool, x: i64) -> i64? {
+    let r = try {
+        let a = try pick("o", fail)
+        maybe(a + x)
+    } catch _ => 5
+    return r
+}
+
+func show(r: i64 or Er) -> string {
+    if r is Er as x {
+        return "err {x.why}"
+    }
+    return "ok {r!}"
+}
+
+test "a result-returning handler keeps the result" {
+    assert show(block_then_fallback(false, false)) == "ok 8"
+    assert show(block_then_fallback(true, false)) == "ok 7"
+    assert show(block_then_fallback(true, true)) == "err fail second"
+}
+
+test "a none handler keeps an option" {
+    assert block_or_none(false)! == 14
+    assert block_or_none(true) == none
+}
+
+test "a plain handler still collapses to the value" {
+    let r = try {
+        let a = try pick("x", true)
+        a + 1
+    } catch _ => 0
+    assert r == 0
+}
+
+test "a literal block value takes the handler's shape" {
+    assert show(literal_then_fallback(false)) == "ok 0"
+    assert show(literal_then_fallback(true)) == "ok 7"
+}
+
+test "a plain handler widens into an optional block value" {
+    assert optional_or_plain(false, 1)! == 8
+    assert optional_or_plain(false, 200) == none
+    assert optional_or_plain(true, 1)! == 5
+}
+
+func main() {
+    println(show(block_then_fallback(true, true)))
+    println("{block_or_none(true) ?? -1}")
+}

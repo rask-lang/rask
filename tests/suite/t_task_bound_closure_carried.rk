@@ -30,7 +30,7 @@ func sum_in_task(take fs: Vec<func() -> i64>) -> Handle<i64> {
     }
 }
 
-func by_box(b: Shared<i64, Local>) -> func() -> i64 {
+func by_box(take b: Shared<i64, Local>) -> func() -> i64 {
     return || with b.write() as x { x += 1; x }
 }
 
@@ -108,7 +108,7 @@ test "inside a Mutex or Readers box a task captures" {
     using Multitasking {
         let r = spawn {
             let b = Shared.local(41)
-            let h = run_boxed(Shared.mutex(Job(run: by_box(b))))
+            let h = run_boxed(Shared.mutex(Job(run: by_box(b.clone()))))
             let n = h.join()!
             return n + with b.read() as x { x }
         }.join()
