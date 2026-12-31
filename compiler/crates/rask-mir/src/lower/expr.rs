@@ -520,22 +520,36 @@ impl<'a> MirLowerer<'a> {
     fn vec_elem_compare_fn(&self, object: &Expr) -> Option<crate::Callee> {
         let elem = self.collection_elem_of_expr(object)?;
         if !matches!(elem, MirType::Struct(_) | MirType::Enum(_)) {
-            return None;
+            // A newtype over a string or a number sorts by its own `compare`.
+            return self.vec_elem_checked(object).and_then(|t| self.own_method(&t, "compare"));
         }
         // The checked element type names the instance (`Bx<string>`); a
         // generic layout's key may still read `Bx<T>`.
-        let checked = match self.checked_type_of(object) {
+        let recv = match self.vec_elem_checked(object) {
+            Some(t) => t,
+            None => self.ctx.declared_type(&elem)?,
+        };
+        let callee = self.ctx.method_on(&recv, "compare")?;
+        self.signature(&callee).is_some().then_some(callee)
+    }
+
+    /// The checked element type of a `Vec<T>` expression.
+    fn vec_elem_checked(&self, object: &Expr) -> Option<Type> {
+        match self.checked_type_of(object) {
             Some(Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. }) => match args.first() {
                 Some(rask_types::GenericArg::Type(t)) => Some((**t).clone()),
                 None => None,
             },
             _ => None,
-        };
-        let recv = match checked {
-            Some(t) => t,
-            None => self.ctx.declared_type(&elem)?,
-        };
-        let callee = self.ctx.method_on(&recv, "compare")?;
+        }
+    }
+
+    /// `ty`'s own `name` method, when its declaration writes one: a newtype
+    /// over a string or a number with its own `compare` or `eq`, not the
+    /// one it would answer as the value it wraps.
+    pub(super) fn own_method(&self, ty: &Type, name: &str) -> Option<crate::Callee> {
+        rask_check::reflect::instance_method(self.ctx.type_defs, ty, name).filter(|m| m.origin.has_body())?;
+        let callee = self.ctx.method_on(ty, name)?;
         self.signature(&callee).is_some().then_some(callee)
     }
 
@@ -9146,7 +9160,7 @@ impl<'a> MirLowerer<'a> {
 
         // Built before the chain below: emitting the wrapper mutates the
         // builder, and the arms are an expression.
-        let sort_scalar = if is_native("Vec_sort") {
+        let sort_scalar = if is_native("Vec_sort") && self.vec_elem_checked(object).and_then(|t| self.own_method(&t, "compare")).is_none() {
             self.collection_elem_of_expr(object).and_then(|elem| self.sort_scalar_key(&elem))
         } else {
             None
