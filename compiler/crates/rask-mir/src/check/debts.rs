@@ -10,7 +10,7 @@
 //! it for the variables lowering broke into field debts, and reports a part
 //! paid twice: `p.a.close()` a second time closes it again.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rask_ast::Span;
 
@@ -66,16 +66,17 @@ impl Owed {
 /// `never` holds the edges the move check found never taken (block index,
 /// successor); debts aren't carried along them. `partly` holds the edges
 /// from an exit into a cleanup whose flag is set along only some paths.
+/// Also gives the exits where an unnamed temp is owed whole, for `held`.
 pub(super) fn unpaid(
     frame: &Frame,
     index: &HashMap<BlockId, usize>,
     never: &std::collections::HashSet<(usize, BlockId)>,
     partly: &std::collections::HashSet<(usize, BlockId)>,
-) -> Vec<Finding> {
+) -> (Vec<Finding>, HashSet<(BlockId, LocalId)>) {
     let func = frame.func;
     let debts = &func.field_debts;
     if debts.is_empty() {
-        return Vec::new();
+        return (Vec::new(), HashSet::new());
     }
     let params: BTreeSet<LocalId> = func.params.iter().map(|p| p.id).collect();
     let mut start = Owed::default();
@@ -116,9 +117,10 @@ pub(super) fn unpaid(
                 pay(owed, &place, stmt.span, twice);
             }
             // Written whole: `h = Holder(…)` assigns, or clears and fills
-            // an `h` an `ensure` reaches by address.
+            // an `h` an `ensure` reaches by address. An unnamed tuple
+            // literal starts owing where its storage is cleared.
             let whole = match &stmt.kind {
-                MirStmtKind::ZeroAggregate { local } => frame.variable(*local),
+                MirStmtKind::ZeroAggregate { local } => frame.variable(*local).or_else(|| frame.linear(*local)),
                 _ => uses::stmt_def(stmt),
             };
             if let Some(def) = whole {
@@ -246,6 +248,7 @@ pub(super) fn unpaid(
     }
 
     let mut found = Vec::new();
+    let mut owed_whole = HashSet::new();
     for (bi, block) in func.blocks.iter().enumerate() {
         let Some(mut owed) = entry[bi].clone() else { continue };
         run(bi, &mut owed, &mut found);
@@ -253,9 +256,26 @@ pub(super) fn unpaid(
             continue;
         }
         let at: Span = block.terminator.span;
+        // An unnamed temp whose parts are all owed alike here is owed whole,
+        // and the move check (`held`) reports it: dropped, or left half-built
+        // by an early exit. A literal owes every part from the moment its
+        // storage is cleared, so this is also what tells a `try` or `break`
+        // in a later field from a part that was taken and is maybe owed.
+        let alike = |owner: LocalId| {
+            let state = |d: usize| (owed.some.contains(&d), owed.all.contains(&d));
+            let mut mine = (0..debts.len()).filter(|&d| debts[d].owner == owner).map(state);
+            let first = mine.next();
+            first.is_some_and(|f| f.0 && mine.all(|x| x == f))
+        };
+        for (d, debt) in debts.iter().enumerate() {
+            let unnamed = func.linear_locals.get(&debt.owner).is_some_and(|o| o.discarded.is_some());
+            if unnamed && owed.some.contains(&d) && alike(debt.owner) {
+                owed_whole.insert((block.id, debt.owner));
+            }
+        }
         // One report per part, owed for sure if any of its payloads is.
         let mut parts: BTreeMap<&str, bool> = BTreeMap::new();
-        for &d in &owed.some {
+        for &d in owed.some.iter().filter(|&&d| !owed_whole.contains(&(block.id, debts[d].owner))) {
             *parts.entry(&debts[d].shown).or_default() |= owed.all.contains(&d);
         }
         for (name, every) in parts {
@@ -271,7 +291,16 @@ pub(super) fn unpaid(
             });
         }
     }
-    found
+    (found, owed_whole)
+}
+
+/// Whether some statement gives a part of `owner` away on its own, as
+/// `eat(One(a: mk(1), n: 2).a)` gives `a`.
+pub(super) fn part_given(frame: &Frame, owner: LocalId) -> bool {
+    frame.func.field_debts.iter().any(|d| d.owner == owner)
+        && frame.func.blocks.iter().flat_map(|b| &b.statements).any(|stmt| {
+            paid(frame, stmt).iter().any(|(v, path)| *v == owner && !path.is_empty())
+        })
 }
 
 /// The debts a store writes over. `s.c = Conn(id: 9)` after `s.c` was

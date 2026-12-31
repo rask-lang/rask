@@ -120,6 +120,19 @@ func second_loop_moves_again(s: string) -> usize {
     return out.len()
 }
 
+// A `return` from the body runs the enclosing function's cleanups, and the
+// `ensure` read the part the body had just moved (#2947).
+func ensure_after_return(s: string) -> usize {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2, 3]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    ensure println("{t.a.len()}")   // ERROR: reads `t.a`, which the body moved [E0959]
+    for c in s.chars() {
+        out.push(t.a)
+        return out.len()
+    }
+    return 0
+}
+
 // `discard` inside the body: the body didn't capture the variable, so the
 // discard was dropped and the frame read a value it believed freed.
 func discard_then_use(s: string) -> usize {

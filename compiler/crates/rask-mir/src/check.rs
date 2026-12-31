@@ -72,6 +72,10 @@ pub enum Lender {
     /// parameter lends its parts the same way: the caller gets `from` back
     /// when the call returns, payload included (#2241).
     Part { from: String, matched_at: Span, declared_at: Span, is_mutate: bool, of_closure: bool },
+    /// The `with` at `with_at`: the value is the element it binds, which
+    /// `collection` still holds. A sequence loop's body inside the block
+    /// reaches the binding by address (#2946).
+    With { collection: String, with_at: Span },
 }
 
 /// Whether code in block `b` can run more than once in one call of `func`:
@@ -1004,6 +1008,9 @@ struct Frame<'a> {
     /// An `ensure` flag on a variable reached by address, mapped to that
     /// variable (`join`).
     flag_of: HashMap<LocalId, LocalId>,
+    /// The exits at which an unnamed temp is owed whole rather than part
+    /// by part, as `debts::unpaid` found them: `held` reports it there.
+    owed_whole: std::collections::HashSet<(BlockId, LocalId)>,
 }
 
 impl Frame<'_> {
@@ -1324,8 +1331,10 @@ impl Frame<'_> {
             if self.func.chain_bindings.iter().any(|b| b.local == l) {
                 continue;
             }
-            // Owed field by field: `debts::unpaid` reports each one.
-            if self.func.field_debts.iter().any(|d| d.owner == l) {
+            // Owed field by field: `debts::unpaid` reports each one, unless
+            // at this exit its parts are all owed alike. Then it is reported
+            // here, whole: dropped, or left half-built by an early exit.
+            if self.func.field_debts.iter().any(|d| d.owner == l) && !self.owed_whole.contains(&(block, l)) {
                 continue;
             }
             let maybe = match owes(state.get(&l).copied()) {
@@ -1362,7 +1371,7 @@ impl Frame<'_> {
         self.func.blocks.iter().any(|b| {
             b.statements.iter().any(|s| self.moves(&s.kind).contains(&l))
                 || matches!(&b.terminator.kind, MirTerminatorKind::Return { value: Some(MirOperand::Local(v)) } if *v == l)
-        })
+        }) || debts::part_given(self, l)
     }
 
     /// Where linear variable `l` first gets its value: a statement that
@@ -2587,6 +2596,7 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             })
             .collect(),
         flag_of: HashMap::new(),
+        owed_whole: std::collections::HashSet::new(),
     };
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         let MirStmtKind::ClosureCreate { dst, func: body, captures, .. } = &stmt.kind else { continue };
@@ -3114,27 +3124,11 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
     if nothing_linear || func.blocks.is_empty() {
         return Vec::new();
     }
-    let frame = move_frame(func, modes);
+    let mut frame = move_frame(func, modes);
     let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let entry = settle_entries(&frame, &index);
 
-    let mut found: Vec<Finding> = ensure_needs(&frame, &index);
-    for (bi, e) in entry.iter().enumerate() {
-        let Some(e) = e else { continue };
-        let mut state = e.clone();
-        run_block(&frame, bi, &mut state, &mut |f| {
-            let dup = found.iter().any(|g| match (g, &f) {
-                (Finding::UseAfterMove(a), Finding::UseAfterMove(b)) => a.name == b.name && a.moved == b.moved,
-                (Finding::MutateLeftEmpty { consumed_at: a, .. }, Finding::MutateLeftEmpty { consumed_at: b, .. }) => a == b,
-                _ => *g == f,
-            });
-            if !dup {
-                found.push(f);
-            }
-        });
-    }
-    found.extend(commit_windows(&frame, &index, &entry));
-    // The edges the walk above found never taken, so the part-by-part
+    // The edges the walk below finds never taken, so the part-by-part
     // debts follow the same paths: a block's copy of `ensure p.a.close()`
     // after `p` went whole isn't run, and paying `p.a` there was a false
     // second close (#2189).
@@ -3155,7 +3149,25 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
             }
         }
     }
-    found.extend(debts::unpaid(&frame, &index, &never, &partly));
+    let (debt_findings, owed_whole) = debts::unpaid(&frame, &index, &never, &partly);
+    frame.owed_whole = owed_whole;
+    let mut found: Vec<Finding> = ensure_needs(&frame, &index);
+    for (bi, e) in entry.iter().enumerate() {
+        let Some(e) = e else { continue };
+        let mut state = e.clone();
+        run_block(&frame, bi, &mut state, &mut |f| {
+            let dup = found.iter().any(|g| match (g, &f) {
+                (Finding::UseAfterMove(a), Finding::UseAfterMove(b)) => a.name == b.name && a.moved == b.moved,
+                (Finding::MutateLeftEmpty { consumed_at: a, .. }, Finding::MutateLeftEmpty { consumed_at: b, .. }) => a == b,
+                _ => *g == f,
+            });
+            if !dup {
+                found.push(f);
+            }
+        });
+    }
+    found.extend(commit_windows(&frame, &index, &entry));
+    found.extend(debt_findings);
     found.extend(overwrites::written_over(&frame, &index, &never, target));
     // `let b = make_body(w)` before `ensure w.destroy()` puts `w`'s cleanup
     // after `b`'s, so it runs first and `b`'s reads a destroyed `w`. That is

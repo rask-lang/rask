@@ -2324,6 +2324,7 @@ fn kept_whole(frame: &Frame, root: LocalId) -> Option<KeptWhole> {
             super::Lender::Param { .. } => KeptWhole::Borrowed,
             super::Lender::Part { from, .. } => KeptWhole::PartOf { from },
             super::Lender::LoopItem { collection, .. } => KeptWhole::LoopItem { collection },
+            super::Lender::With { collection, .. } => KeptWhole::WithItem { collection },
             super::Lender::Capture { .. } => KeptWhole::Capture,
             super::Lender::Const | super::Lender::SequenceItem { .. } => KeptWhole::Other,
         });
@@ -2414,21 +2415,27 @@ fn moved_parts(frame: &Frame, v: LocalId) -> Vec<Region> {
     if !matches!(frame.func.views[&v].kind, ViewKind::Field | ViewKind::Payload) || frame.containers.contains_key(&v) || frame.place(v).through() {
         return Vec::new();
     }
-    if let Some(r) = frame.region(v).filter(|r| owns_parts(frame, r.root)) {
-        return vec![r];
-    }
     // `(o ?? p!).tags` reads a temporary that joins `o`'s payload and
     // `p`'s: it moves that field out of whichever went in, so both must
-    // be the frame's to lose (#2691).
-    let parts: Vec<Region> = handed_parts(frame, v)
-        .into_iter()
+    // be the frame's to lose (#2691). So does a field of an `if` or a
+    // `match`, or of a name one was bound to (#2873).
+    let joined = handed_parts(frame, v);
+    if joined.is_empty() {
+        return frame.region(v).filter(|r| owns_parts(frame, r.root)).into_iter().collect();
+    }
+    let parts: Vec<Region> = joined
+        .iter()
         .filter(|(_, r, through)| !through && owns_parts(frame, r.root))
-        .map(|(_, r, _)| r)
+        .map(|(_, r, _)| *r)
         .collect();
-    if parts.is_empty() || parts.len() != handed_parts(frame, v).len() {
+    if parts.len() != joined.len() {
         return Vec::new();
     }
-    parts
+    // The join leaves the value where it was, so the field goes out of
+    // each side, and out of the view's own place too: after `let x = if k
+    // { h.b } else { h.c }`, taking `x.items` empties `h.b.items` for a
+    // later read of `h`, and `x.items` for a second take through `x`.
+    parts.into_iter().chain(frame.region(v)).collect()
 }
 
 /// `s.chain = Link(v, Heap(s.chain))`: the value built out of the read
@@ -2584,6 +2591,10 @@ pub struct SeqUse {
     /// next pass of a loop that never comes. A take on every path to the
     /// exit is certain there: the body ran.
     outer: Vec<(u64, Vec<SeqPart>)>,
+    /// What it leaves moved by a `return`, which raises the flag to 1. The
+    /// enclosing frame runs its cleanups on the way out, and an `ensure`
+    /// there must not read what the body moved (#2947).
+    returned: Vec<SeqPart>,
     /// What it reads, moves included: the capture's offset and the bytes,
     /// relative to the capture.
     reads: BTreeSet<(u32, Blocks, u32, u32)>,
@@ -2616,35 +2627,45 @@ fn taker(frame: &Frame, modes: &Modes, t: LocalId) -> Option<Owner> {
 /// assigns it: `eat(o ?? mk(0))` hands on `o`'s payload when `o` is
 /// present, `eat(if c { o! } else { p! })` hands on `o`'s or `p`'s. Missing
 /// one let a second `o ?? …` or `p!` read what the first had given away.
-fn handed_parts<'f>(frame: &Frame<'f>, l: LocalId) -> Vec<(&'f crate::Part, Region, bool)> {
+fn handed_parts<'f>(frame: &Frame<'f>, l: LocalId) -> Vec<(Option<&'f crate::Part>, Region, bool)> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     collect_handed_parts(frame, l, &mut seen, &mut out);
     out
 }
 
-fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<LocalId>, out: &mut Vec<(&'f crate::Part, Region, bool)>) {
+fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<LocalId>, out: &mut Vec<(Option<&'f crate::Part>, Region, bool)>) {
     if !seen.insert(l) {
         return;
     }
     let func = frame.func;
     let region_of = |p: Place| p.region();
     let part = func.parts.iter().find(|p| p.local == l).filter(|_| func.moving_locals.contains_key(&l));
-    if let Some(part) = part {
+    let defs: &[&MirRValue] = frame.assigns.get(&l).map_or(&[], |v| v);
+    let named = !func.locals.get(l).is_some_and(|x| x.name.is_none());
+    // A temporary joining several values (`o ?? (q ?? h.b)`) holds
+    // whichever one came in, not just the one its region names.
+    if let Some(part) = part.filter(|_| named || defs.len() < 2) {
         // `match t { (x, n) => … }` reads `t.0` into a temporary and gives
         // `x` a copy of it: `x` holds what the temporary read.
         let held = if frame.region(l).is_some() { l } else { frame.copied_from.get(&l).copied().unwrap_or(l) };
         if let Some(region) = frame.region(held) {
-            out.push((part, region, frame.place(held).through()));
+            out.push((Some(part), region, frame.place(held).through()));
             return;
         }
     }
     // A name given a new value later (`mut x = o!`, then `x = mk(0)`) holds
-    // whichever it was given last, so only a temporary joins its paths.
-    if !func.locals.get(l).is_some_and(|x| x.name.is_none()) {
+    // whichever it was given last, so only a temporary joins its paths. A
+    // name given one value holds what that value holds: `let x = o ?? h.b`
+    // holds `o`'s payload or `h.b` (#2873).
+    if named {
+        if let [MirRValue::Use(MirOperand::Local(s))] = defs[..] {
+            if func.locals.get(*s).is_some_and(|x| x.name.is_none()) {
+                collect_handed_parts(frame, *s, seen, out);
+            }
+        }
         return;
     }
-    let defs: &[&MirRValue] = frame.assigns.get(&l).map_or(&[], |v| v);
     // `(o ?? p!).tags`: a field of a temporary that joins parts is that
     // field of each of them. Without this the take was of a temporary, and
     // `o!.tags` read what had been handed on (#2691).
@@ -2664,13 +2685,18 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
         }
         return;
     }
+    // A copy of a join (`_68 = _67` where `(o ?? (q ?? h.b))` nests one
+    // `??` in another) holds what the join holds.
+    if let [MirRValue::Use(MirOperand::Local(s))] = defs[..] {
+        collect_handed_parts(frame, *s, seen, out);
+        return;
+    }
     if defs.len() < 2 {
         return;
     }
     for &rvalue in defs {
         match rvalue {
             MirRValue::Field { base: MirOperand::Local(b), field_index, byte_offset, access } => {
-                let Some(part) = part else { continue };
                 // `(o ?? p ?? fresh()).tags`: the payload is read out of a
                 // temporary that joins `o` and `p` whole, so the field is
                 // that field of each of them, not of the temporary.
@@ -2689,12 +2715,12 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
                 // the whole optional. A side that reads other storage
                 // (`o ?? h.b`) is a side too: without it, the field of
                 // `h.b` read as `o`'s alone, and handing it on freed what
-                // a borrowed `h` still held.
-                if out.len() == before {
-                    if let Some(part) = part.filter(|p| frame.region(*s).is_some() || frame.place(*s).root == p.root) {
-                        let p = frame.place(*s);
-                        out.push((part, region_of(p), p.through()));
-                    }
+                // a borrowed `h` still held. So is one that reads a field
+                // when the join is an `if` or a `match`, which no pattern
+                // made a part (#2873).
+                if out.len() == before && (frame.region(*s).is_some() || part.is_some_and(|p| frame.place(*s).root == p.root)) {
+                    let p = frame.place(*s);
+                    out.push((part, region_of(p), p.through()));
                 }
             }
             _ => {}
@@ -2806,8 +2832,9 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
                 };
                 for to in cfg::successors(&b.terminator) {
                     let new: Vec<Take> = match cases.iter().find(|(_, t)| *t == to).map(|(k, _)| *k) {
-                        // A `return` leaves the enclosing function too.
-                        Some(1) => continue,
+                        // A `return` leaves the enclosing function too,
+                        // through its cleanups.
+                        Some(1) => body.returned.iter().filter_map(|p| take_of(p, p.take.maybe)).collect(),
                         Some(k) => body.outer.iter().filter(|(o, _)| *o == k).flat_map(|(_, parts)| parts).filter_map(|p| take_of(p, p.take.maybe)).collect(),
                         None => body.done.iter().filter_map(|p| take_of(p, true)).collect(),
                     };
@@ -2862,6 +2889,7 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
                     continue;
                 }
                 for (part, region, through) in handed_parts(frame, l) {
+                    let Some(part) = part else { continue };
                     if region.root != part.root || !owns_parts(frame, region.root) || through {
                         continue;
                     }
@@ -3127,7 +3155,7 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
     // What a sequence loop's body may leave moved of the enclosing frame's
     // variables: the takes out of a capture live where the body hands back
     // to the loop, by the way out. A `return` out of the enclosing function
-    // leaves it, so what that path moved is nobody's concern there.
+    // still runs that function's cleanups, which may read what it moved.
     if let Some(seq) = &func.seq_body {
         let after = |bi: usize, e: &Live| {
             let mut live = e.clone();
@@ -3147,6 +3175,12 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
             }
         }
         summary.done = left.into_iter().filter_map(|t| part(t, true)).collect();
+        if let Some(&ri) = index.get(&seq.returns) {
+            if let Some(e) = &entry[ri] {
+                let live = after(ri, e);
+                summary.returned = live.may.iter().filter_map(|t| part(*t, !live.must.contains(t))).collect();
+            }
+        }
         // A labelled exit raises the flag to its own value and then heads
         // for `seq.outer`, where they all meet: follow each from where it
         // raises the flag, so `break a` and `continue a` keep apart.
@@ -3205,7 +3239,10 @@ fn part_flow(frame: &Frame, modes: &Modes, program: &Program) -> (Vec<Finding>, 
             let take = &takes[t];
             let when = if must {
                 super::error::MovedWhen::Always
-            } else if take.at.start >= at.start {
+            } else if take.at.start >= at.start && super::runs_again(func, func.blocks[bi].id) {
+                // A read written before the move reaches it only by coming
+                // round again, unless it runs on the way out: an `ensure`
+                // sits above what it reads.
                 super::error::MovedWhen::EarlierPass
             } else {
                 super::error::MovedWhen::OnePath

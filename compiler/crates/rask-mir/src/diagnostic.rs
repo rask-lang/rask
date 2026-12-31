@@ -1746,7 +1746,11 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             }
 
             ResourceNotConsumed { name, consume, maybe } => {
+                // A part of a value nobody named (`Two(…).b`): it can't be
+                // reached once the expression ends.
+                let unnamed = name.starts_with('(') || name.contains("(…)");
                 let fix = match consume.as_slice() {
+                    [] if unnamed => "bind the whole value first, `let v = …`, then pass each resource in it to something that takes it".to_string(),
                     [] => format!(
                         "pass `{}` to something that takes it, or `ensure` a call that does",
                         name
@@ -1959,7 +1963,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         "the code that made the closure".to_string(),
                     ),
                     P::Const { root } => (format!("cannot give away `{}` — it's part of const `{}`", path, root), "the const".to_string()),
-                    P::LoopItem { root, collection, .. } => (
+                    P::LoopItem { root, collection, .. } | P::With { root, collection, .. } => (
                         format!("cannot give away `{}` — `{}` is still an element of `{}`", path, root, collection),
                         format!("`{}`", collection),
                     ),
@@ -1999,6 +2003,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     P::LoopItem { root, collection, loop_at } => {
                         d = d.with_secondary(*loop_at, format!("`{}` only lends each element", collection));
                         format!("walk with `{}.consume(|take {}| …)`, which hands each element over, or take it out first with `{}.remove(i)`", collection, root, collection)
+                    }
+                    P::With { root, collection, with_at } => {
+                        d = d.with_secondary(*with_at, format!("`{}` is reached through this, not taken out", root));
+                        format!("change `{}` in place inside the block; to give the value away, take it out of `{}` first", root, collection)
                     }
                     P::Part { root, from, matched_at, is_mutate: false } => {
                         d = d.with_secondary(*matched_at, format!("`{}` comes out of borrowed `{}` here", root, from));
@@ -2907,6 +2915,9 @@ fn kept_whole_note(kept: &crate::check::error::KeptWhole, root: &str, path: &str
         ),
         KeptWhole::LoopItem { collection } => {
             format!("`{root}` is an element `{collection}` still holds: the loop only lends it")
+        }
+        KeptWhole::WithItem { collection } => {
+            format!("`{root}` is an element `{collection}` still holds: `with` only lends it")
         }
         KeptWhole::Capture => format!("`{root}` is a capture: the closure reads it, it doesn't own it"),
         KeptWhole::Resource { ty } => format!(

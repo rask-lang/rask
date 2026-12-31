@@ -556,8 +556,8 @@ pub struct SeqBody {
     /// `return`, `OUTER_EXIT_BASE + i` for the `i`th labelled exit.
     pub flag: Option<LocalId>,
     /// The captures of what the enclosing frame itself only borrows, with
-    /// who lends it there: a `mutate` parameter, a loop item, a capture of
-    /// its own. The body may give one away whole, as that frame could
+    /// who lends it there: a `mutate` parameter, a loop item, a `with`
+    /// binding, a capture of its own. The body may give one away whole, as that frame could
     /// (#2624), but a part bound out of one stays the lender's, as it does
     /// there. A parameter the caller lent is a `BorrowedCapture` instead.
     pub lenders: Vec<(LocalId, crate::check::Lender)>,

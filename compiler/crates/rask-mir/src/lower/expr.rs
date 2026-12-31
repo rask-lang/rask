@@ -3150,6 +3150,26 @@ impl<'a> MirLowerer<'a> {
             Ok((MirOperand::Local(result_local), result_ty))
         }
 
+    /// A block's value is what its last expression gave as the block
+    /// ended, before the block's own `ensure`s run. Read in place after
+    /// them, `{ mut r = f(); ensure { r = g() }; r }` gave `g()`'s value.
+    /// Moved out first, an ensure that writes `r` writes the variable, and
+    /// one that reads it is refused as reading a value given away, as with
+    /// `return r`.
+    pub(super) fn settle_block_value(&mut self, value: TypedOperand, depth: usize, span: Span) -> TypedOperand {
+        let (MirOperand::Local(l), ty) = &value else { return value };
+        if self.ensure_stack.len() <= depth {
+            return value;
+        }
+        let t = self.builder.alloc_temp(ty.clone());
+        self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign { dst: t, rvalue: MirRValue::Use(MirOperand::Local(*l)) }, span));
+        // The temporary takes the value as `return r` would: without this
+        // the variable still looked whole, and an ensure writing `r.a`
+        // freed what the block's value held.
+        self.builder.note_taking_temp(t);
+        (MirOperand::Local(t), ty.clone())
+    }
+
     fn lower_unsafe(&mut self, body: &[Stmt]) -> Result<TypedOperand, LoweringError> {
             self.lower_block(body)
         }
@@ -4584,6 +4604,8 @@ impl<'a> MirLowerer<'a> {
                 };
                 format!("{}[{i}]", Self::place_text(object))
             }
+            ExprKind::If { .. } | ExprKind::IfLet { .. } => "(if …)".to_string(),
+            ExprKind::Match { .. } => "(match …)".to_string(),
             _ => "…".to_string(),
         }
     }
@@ -4674,6 +4696,17 @@ impl<'a> MirLowerer<'a> {
                     through_box = true;
                     base = operand;
                 }
+                // `(if k { h.b } else { h.c }).items` reads `h.b`'s storage
+                // or `h.c`'s. As with `(o ?? p!).tags`, the view is rooted at
+                // the first arm that reads storage and the checker reads
+                // every arm from the join's MIR places. With no view,
+                // `eat((if k { h.b } else { h.c }).items)` on a borrowed `h`
+                // freed the caller's vector (#2873).
+                ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. } | ExprKind::Block(_) => {
+                    let Some(arm) = Self::first_storage_arm(base) else { break };
+                    forced = true;
+                    base = arm;
+                }
                 _ => break,
             }
         }
@@ -4742,6 +4775,25 @@ impl<'a> MirLowerer<'a> {
         };
         self.builder.note_view(*t, view);
         self.expr_views.insert(expr.id, *t);
+    }
+
+    /// The first value an `if`, `match` or block can produce that reads
+    /// part of other storage (`h.b` in `if k { h.b } else { mk() }`). A bare
+    /// name moves whole into the join: the join owns it, nothing views it.
+    fn first_storage_arm(expr: &Expr) -> Option<&Expr> {
+        let arms: Vec<&Expr> = match &expr.kind {
+            ExprKind::If { then_branch, else_branch, .. } | ExprKind::IfLet { then_branch, else_branch, .. } => {
+                std::iter::once(&**then_branch).chain(else_branch.as_deref()).collect()
+            }
+            ExprKind::Match { arms, .. } => arms.iter().map(|a| &*a.body).collect(),
+            ExprKind::Block(stmts) => match stmts.last().map(|s| &s.kind) {
+                Some(StmtKind::Expr(e)) => vec![e],
+                _ => vec![],
+            },
+            ExprKind::Ident(_) => return None,
+            _ => return Self::reads_storage(expr).then_some(expr),
+        };
+        arms.into_iter().find_map(Self::first_storage_arm)
     }
 
     /// `expr` reads a value that already sits somewhere (a name, a field,
@@ -15371,7 +15423,14 @@ impl<'a> MirLowerer<'a> {
         // them `match { Holder.One(Conn(id: 3)) } { … Holder.Empty => {} }`
         // read the empty arm as dropping the value (#2425's review).
         let variants = self.variant_debts(&ty);
-        self.builder.note_linear(*l, crate::Owed { discarded: Some(shown), variants, ..Default::default() });
+        self.builder.note_linear(*l, crate::Owed { discarded: Some(shown.clone()), variants, ..Default::default() });
+        // A struct or tuple holding several resources is owed part by part,
+        // as a named one is: `eat(Two(a: mk(1), b: mk(2)).a)` pays `a` and
+        // leaves `b` owed, where taking `a` once paid for the whole temp
+        // (#2874).
+        let debts = self.field_debts(&ty, 0);
+        let name = if matches!(ty, Type::Tuple(_)) { shown } else { format!("{shown}(…)") };
+        self.note_field_debts(*l, &name, debts);
     }
 
     pub(super) fn lower_block(&mut self, stmts: &[Stmt]) -> Result<TypedOperand, LoweringError> {
@@ -15418,6 +15477,8 @@ impl<'a> MirLowerer<'a> {
         // `continue` drain back to the loop's depth. Only the fall-through
         // exit is left to us.
         if self.builder.current_block_unterminated() {
+            let tail_span = stmts.last().map_or(Span::new(0, 0), |s| s.span);
+            (last_val, last_ty) = self.settle_block_value((last_val, last_ty), ensure_depth, tail_span);
             self.emit_scope_cleanup(ensure_depth);
         }
         self.ensure_stack.truncate(ensure_depth);

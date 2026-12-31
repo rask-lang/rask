@@ -118,6 +118,29 @@ func discard_then_return(s: string) -> usize {
     return n + v.len()
 }
 
+// A part moved just before a `return` from the body, with cleanups on the
+// way out that don't read it: the rest of `t` is still freed (#2947).
+func part_then_return(s: string, mutate log: Vec<i64>) -> usize {
+    let t = Two(a: Vec.from([1]), b: Vec.from([2, 3]))
+    mut out: Vec<Vec<i64>> = Vec.new()
+    ensure log.push(1)
+    for c in s.chars() {
+        out.push(t.a)
+        return out.len() + 10
+    }
+    return t.b.len()
+}
+
+// A `with` binding changed in place inside a sequence loop: it stays in
+// the collection (#2946).
+func with_binding_in_place(s: string, mutate xs: Vec<Two>) {
+    with xs[0] as x {
+        for c in s.chars() {
+            x.a.push(5)
+        }
+    }
+}
+
 // An ordinary closure storing a new value in a variable it holds by
 // reference: the frame released `t` through the literal's temporary, which
 // still held the first value, freed already by the store.
@@ -195,6 +218,20 @@ test "a part moved by a pass that leaves the loop" {
     let w = field_then_break("ab")
     assert w.len() == 2 && w[1].len() == 2
     assert second_loop_reads_the_rest("ab") == 5
+}
+
+test "a part moved before a return, under an ensure that reads something else" {
+    mut log: Vec<i64> = Vec.new()
+    assert part_then_return("ab", mutate log) == 11
+    assert part_then_return("", mutate log) == 2
+    assert log.len() == 2
+}
+
+test "a with binding written in place inside a sequence loop" {
+    mut xs: Vec<Two> = Vec.new()
+    xs.push(Two(a: Vec.from([1]), b: Vec.from([2])))
+    with_binding_in_place("abc", mutate xs)
+    assert xs[0].a.len() == 4
 }
 
 test "a whole value moved by a pass that leaves the loop" {

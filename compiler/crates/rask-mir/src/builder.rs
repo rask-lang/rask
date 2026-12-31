@@ -534,6 +534,10 @@ impl BlockBuilder {
         if let Some(h) = f.loop_items.iter().find(|h| h.local == id) {
             return Some(Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
         }
+        let with = f.holds.iter().filter(|h| h.form == crate::HoldForm::With);
+        if let Some(h) = with.into_iter().find(|h| h.bindings.iter().any(|(b, _)| *b == id)) {
+            return Some(Lender::With { collection: h.collection.clone(), with_at: h.at });
+        }
         if let Some(c) = f.borrowed_captures.iter().find(|c| c.local == id && c.param.is_none()) {
             return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
         }

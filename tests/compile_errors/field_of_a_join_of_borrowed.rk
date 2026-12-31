@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A field read out of a choice between values (`if`, `match`, a nested `??`,
+// or a name bound to one) moves out of whichever value came in. When that is
+// part of a borrowed `h`, the caller still holds it: handing it on freed the
+// caller's vector, and the caller freed it again (#2873).
+struct Bag {
+    items: Vec<i64>
+}
+
+struct Hold {
+    b: Bag
+    c: Bag
+}
+
+func eat_items(take v: Vec<i64>) {
+    println("ate {v.len()}")
+}
+
+func from_if(h: Hold, k: bool) {
+    // ERROR: `(if …).items`, which `h` still holds [E0909]
+    eat_items((if k { h.b } else { h.c }).items)
+}
+
+func from_match(h: Hold, k: bool) {
+    // ERROR: `(match …).items`, which `h` still holds [E0909]
+    eat_items((match k { true => h.b, false => h.c }).items)
+}
+
+func from_coalesce_of_if(h: Hold, k: bool, take o: Bag?) {
+    // ERROR: `(o ?? …).items`, which `h` still holds [E0909]
+    eat_items((o ?? (if k { h.b } else { h.c })).items)
+}
+
+func from_nested_coalesce(h: Hold, take o: Bag?, take q: Bag?) {
+    // ERROR: `(o ?? …).items`, which `h` still holds [E0909]
+    eat_items((o ?? (q ?? h.b)).items)
+}
+
+func from_bound_join(h: Hold, take o: Bag?) {
+    let x = o ?? h.b
+    // ERROR: `x.items`, which `h` still holds [E0909]
+    eat_items(x.items)
+}
+
+// A field taken through a name bound to a join is gone from the name.
+func taken_twice(take h: Hold, k: bool) {
+    let x = if k { h.b } else { h.c }
+    eat_items(x.items)
+    // ERROR: `x.items` was moved out, so there's nothing to read [E0959]
+    eat_items(x.items)
+}
+
+// The join leaves the field where it was, so taking it through `x` takes
+// it out of `h`.
+func taken_then_side(take h: Hold, k: bool) {
+    let x = if k { h.b } else { h.c }
+    eat_items(x.items)
+    // ERROR: part of `h` was moved out, so there's nothing to read [E0959]
+    eat_items(h.b.items)
+}
+
+// Fine: every value that can come in is the frame's own.
+func owned_if(take a: Bag, take b: Bag, k: bool) {
+    eat_items((if k { a } else { b }).items)
+}
+
+func owned_mixed(take a: Bag, take h: Hold, k: bool) {
+    eat_items((if k { a } else { h.b }).items)
+}
+
+func mixed_with_borrowed(take a: Bag, h: Hold, k: bool) {
+    // ERROR: `(if …).items`, which `h` still holds [E0909]
+    eat_items((if k { a } else { h.b }).items)
+}
+
+func owned_nested(take o: Bag?, take q: Bag?, take h: Hold) {
+    eat_items((o ?? (q ?? h.b)).items)
+}
+
+func owned_bound(take o: Bag?, take h: Hold) {
+    let x = o ?? h.b
+    eat_items(x.items)
+}
+
+// Fine: reading the field hands nothing on.
+func read_if(h: Hold, k: bool) -> usize {
+    return (if k { h.b } else { h.c }).items.len()
+}
+
+func main() {
+    owned_if(Bag(items: [1]), Bag(items: [2, 3]), false)
+    owned_mixed(Bag(items: [4]), Hold(b: Bag(items: [1]), c: Bag(items: [])), true)
+    owned_mixed(Bag(items: [4]), Hold(b: Bag(items: [1]), c: Bag(items: [])), false)
+    owned_nested(none, none, Hold(b: Bag(items: [1]), c: Bag(items: [])))
+    owned_bound(none, Hold(b: Bag(items: [1]), c: Bag(items: [])))
+    println("{read_if(Hold(b: Bag(items: [1]), c: Bag(items: [])), true)}")
+}
