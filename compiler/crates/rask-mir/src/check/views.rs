@@ -1079,6 +1079,24 @@ impl<'a> Frame<'a> {
         // A pointer an element access returned points into the container
         // its call was handed; one unwrapped, copied or into a field of it
         // points into the same one.
+        let value_reads: HashSet<LocalId> = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::Call { dst: Some(d), func: f, .. }
+                    if f.shape.and_then(|s| s.viewed_argument()).is_some()
+                        && !func.views.contains_key(d)
+                        && matches!(
+                            func.local_ty(*d),
+                            Some(MirType::Struct(_) | MirType::Enum(_) | MirType::Array { .. } | MirType::Tuple(_))
+                        ) =>
+                {
+                    Some(*d)
+                }
+                _ => None,
+            })
+            .collect();
         for _ in 0..2 {
             for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
                 let (dst, from) = match &stmt.kind {
@@ -1096,6 +1114,13 @@ impl<'a> Frame<'a> {
                         rvalue: MirRValue::Use(MirOperand::Local(u)) | MirRValue::Field { base: MirOperand::Local(u), .. },
                     }
                     | MirStmtKind::BindPlace { dst, addr: u } => match frame.containers.get(u) {
+                        // `mut q = v[0]` of a `@copies` element copies the
+                        // element's bytes into `q`, so a write to `q` stays
+                        // in `q`. An element read whose value isn't a view
+                        // (lowering records none for a `@copies` element)
+                        // is that copy; one that is a view, or a pointer,
+                        // still points into the container.
+                        Some(_) if value_reads.contains(u) && !func.views.contains_key(dst) => continue,
                         Some(r) => (*dst, *r),
                         None => continue,
                     },

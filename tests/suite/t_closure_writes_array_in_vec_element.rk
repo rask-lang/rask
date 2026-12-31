@@ -19,3 +19,29 @@ test "array field of a struct element" {
     bump()
     assert v[0].v[1] == 6
 }
+
+@copies
+struct Pt { a: [i32; 2], x: i32 }
+
+func peek(v: Vec<Pt>) -> i32 {
+    mut q = v[0]
+    q.a[0] = 10
+    q.x = 5
+    return q.a[0] + q.x
+}
+
+test "writing a copy of a @copies element leaves the Vec alone" {
+    let v: Vec<Pt> = Vec.from([Pt(a: [1, 2], x: 0)])
+    mut t = 0
+    for p in v {
+        t += peek(v)
+    }
+    let f = || {
+        mut q = v[0]
+        q.a[1] = 20
+        return q.a[1]
+    }
+    assert f() == 20
+    assert v[0].a[1] == 2
+    assert t == 15
+}
