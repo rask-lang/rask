@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A function, method or closure with no `->` returns what its body says,
+// even when something has already guessed at the shape before the body
+// was checked.
+//
+// - A copy checked per call (an untyped parameter, or a private method
+//   with no `->`) is checked after its call. The call's `catch` or `??`
+//   had shaped the return, and the body then read that shape as settled:
+//   falling off the end didn't make the success side `void` (E0318,
+//   #3098), and `return none` was refused as a `try` into a `T or E`
+//   (E0399, #3099).
+// - A closure's `try` on an operand still open pinned the return to that
+//   one error, so a `return Bad(n: n)` beside it became the success and
+//   `return n * 2` a mismatch (#3100).
+
+struct Bad {
+    n: i64
+}
+
+extend Bad {
+    func message(self) -> string {
+        return "bad {self.n}"
+    }
+}
+
+func only_err(k) {
+    if k < 0 {
+        return Bad(n: k)
+    }
+}
+
+func first(xs) {
+    if xs.len() == 0 {
+        return none
+    }
+    return xs[0]
+}
+
+func countdown(n) {
+    if n < 0 {
+        return Bad(n: n)
+    }
+    if n == 0 {
+        return 0
+    }
+    return countdown(n - 1)
+}
+
+func fact(n) {
+    if n == 0 {
+        return none
+    }
+    if n == 1 {
+        return 1
+    }
+    return n * (fact(n - 1) ?? 1)
+}
+
+struct Bag {
+    items: Vec<string>
+}
+
+extend Bag {
+    func maybe_first(self) {
+        if self.items.len() == 0 {
+            return none
+        }
+        return self.items[0]
+    }
+
+    func only_err(self, k: i64) {
+        if k < 0 {
+            return Bad(n: k)
+        }
+    }
+}
+
+struct Holder<T> {
+    items: Vec<T>
+
+    func maybe_first(self) {
+        if self.items.len() == 0 {
+            return none
+        }
+        return self.items[0]
+    }
+}
+
+test "falling off the end beside an error return is void or E" {
+    mut seen = 0
+    only_err(-2) catch e => {
+        seen = e.n
+    }
+    assert seen == -2
+    only_err(3) catch e => {
+        seen = 99
+    }
+    assert seen == -2
+    let b = Bag(items: Vec<string>.new())
+    b.only_err(-3) catch e => {
+        seen = e.n
+    }
+    assert seen == -3
+}
+
+test "none beside a value is an optional" {
+    assert (first(["a"].to_vec()) ?? "nothing") == "a"
+    assert (first(Vec<string>.new()) ?? "nothing") == "nothing"
+    assert (Bag(items: ["x"].to_vec()).maybe_first() ?? "nothing") == "x"
+    assert (Bag(items: Vec<string>.new()).maybe_first() ?? "nothing") == "nothing"
+    let h = Holder(items: [4, 5].to_vec())
+    assert (h.maybe_first() ?? 0) + 1 == 5
+}
+
+test "recursive copies keep their shape" {
+    assert (countdown(3) catch e => -1) == 0
+    assert (countdown(-1) catch e => -1) == -1
+    assert (fact(4) ?? 0) == 24
+}
+
+test "a closure with try, an error return and a value" {
+    let f = |s: string| {
+        let n = try s.parse<i64>()
+        if n < 0 {
+            return Bad(n: n)
+        }
+        return n * 2
+    }
+    assert (f("4") catch e => -1) == 8
+    assert (f("-3") catch e => -1) == -1
+    assert (f("x") catch e => -1) == -1
+}
+
+test "a closure with try and an error return that falls off the end" {
+    mut total = 0
+    let g = |s: string| {
+        let n = try s.parse<i64>()
+        if n < 0 {
+            return Bad(n: n)
+        }
+        println("{n}")
+    }
+    g("4") catch e => {
+        total += 100
+    }
+    g("-1") catch e => {
+        total += 1
+    }
+    g("y") catch e => {
+        total += 10
+    }
+    assert total == 11
+}
+
+test "a closure that tries an optional, then returns a value, is optional" {
+    let v = [1, 2].to_vec()
+    let b = |i: i64| {
+        let x = try v.get(i)
+        return x * 2
+    }
+    assert (b(1) ?? -1) == 4
+    assert (b(9) ?? -1) == -1
+    mut m = Map<string, i64>.new()
+    m.insert("a", 3)
+    let c = |k: string| {
+        let x = try m.get(k)
+        return x + 1
+    }
+    assert (c("a") ?? -1) == 4
+    assert (c("z") ?? -1) == -1
+}

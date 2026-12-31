@@ -466,10 +466,19 @@ impl Program {
             }
             capture_writes = next;
         }
-        let link_kills = frames
-            .iter()
-            .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges, &capture_writes)?)))
-            .collect();
+        // A closure deletes what a closure it makes and calls deletes: grow
+        // to a fixpoint. A closure can't call itself, so nesting depth bounds it.
+        let mut link_kills: HashMap<FuncId, dead_links::Kill> = HashMap::new();
+        loop {
+            let next: HashMap<FuncId, dead_links::Kill> = frames
+                .iter()
+                .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges, &capture_writes, &link_kills)?)))
+                .collect();
+            if next == link_kills {
+                break;
+            }
+            link_kills = next;
+        }
         let call_flows = dead_links::call_flows_of(&frames);
         let (fresh_closures, opaque_fn_use) = tasks::fresh_and_opaque(fns);
         let mut program = Program {
@@ -651,12 +660,18 @@ struct Frame<'a> {
     /// that the enclosing frame can't take apart, and why
     /// (`Program::seq_kept`). The body may move a part out of any other.
     seq_kept: HashMap<u32, KeptWhole>,
+    /// Every value each local is assigned, in statement order.
+    assigns: HashMap<LocalId, Vec<&'a MirRValue>>,
 }
 
 impl<'a> Frame<'a> {
     fn new(func: &'a MirFunction, target: Target) -> Self {
         let mut defs: HashMap<LocalId, usize> = HashMap::new();
+        let mut assigns: HashMap<LocalId, Vec<&'a MirRValue>> = HashMap::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            if let MirStmtKind::Assign { dst, rvalue } = &stmt.kind {
+                assigns.entry(*dst).or_default().push(rvalue);
+            }
             if let Some(d) = uses::stmt_def(stmt) {
                 *defs.entry(d).or_default() += 1;
             }
@@ -669,9 +684,9 @@ impl<'a> Frame<'a> {
             }
         }
         let once = |l: LocalId| defs.get(&l) == Some(&1);
-        let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
+        let named = |l: LocalId| func.locals.get(l).is_some_and(|x| x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), fn_choices: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), view_ptr: HashMap::new(), view_copy: HashMap::new(), copied_from: HashMap::new(), copy_read: HashMap::new(), copied_through: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new(), in_place_read: HashMap::new(), seq_kept: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), fn_choices: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), view_ptr: HashMap::new(), view_copy: HashMap::new(), copied_from: HashMap::new(), copy_read: HashMap::new(), copied_through: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new(), in_place_read: HashMap::new(), seq_kept: HashMap::new(), assigns };
         // Locals read out of a struct field, as opposed to an element.
         let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -870,6 +885,15 @@ impl<'a> Frame<'a> {
                                 if !frame.places.contains_key(dst) {
                                     frame.places.insert(*dst, Place { len: 8, loaded: true, ..p });
                                 }
+                            }
+                            // `_v = *hv` of a `Heap<Vec<T>>` is the box's
+                            // payload, read once per use: `hv[0]` and
+                            // `(*hv).clear()` each load their own copy. Both
+                            // are the same bytes of the block, so the clear
+                            // reaches the view the first one gave.
+                            else if matches!(frame.ty_of(*s), Some(MirType::Heap(_))) && !frame.places.contains_key(dst) {
+                                let p = frame.past(*s, frame.place(*s));
+                                frame.places.insert(*dst, Place { loaded: true, ..p });
                             }
                         }
                         if matches!(rvalue, MirRValue::Field { .. }) {
@@ -1366,6 +1390,25 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// `r` as bytes of what its root is bound to, when the root is a name
+    /// bound to a place: `with arr[1] as e` and `for mutate e in arr` on a
+    /// fixed array bind `e` to the element where it sits, so `e.v = …`
+    /// writes `arr`'s bytes and a view of `arr[1].v` taken before the block
+    /// sees it (#3049). The place can be inside another binding (`with
+    /// arr[1] as o { with o.bs[0] as e { … } }`), so this follows each
+    /// binding out to a root that isn't one. Anything else is `r` itself.
+    fn unbound(&self, r: Region) -> Region {
+        let mut r = r;
+        let mut seen = HashSet::new();
+        while let Some(&a) = self.place_bound.get(&r.root).filter(|a| self.places.contains_key(a)) {
+            if !seen.insert(r.root) {
+                break;
+            }
+            r = self.handed(a, r.block, r.off, r.len);
+        }
+        r
+    }
+
     /// `pointee`, when `reach` allows it, as `written_if`.
     fn pointee_if(&self, reach: Reach, addr: LocalId, off: u32, len: u32) -> Option<Region> {
         let p = self.past(addr, self.place(addr));
@@ -1396,7 +1439,7 @@ impl<'a> Frame<'a> {
                     out.extend(self.pointee_if(reach, *a, 0, len));
                 }
             }
-            MirStmtKind::Call { args, .. } | MirStmtKind::ClosureCall { args, .. } => {
+            MirStmtKind::Call { args, .. } | MirStmtKind::ClosureCall { args, .. } | MirStmtKind::InterfaceCall { args, .. } => {
                 let wrote = match reach {
                     Reach::May => Wrote::Bytes,
                     Reach::Sure => Wrote::Fills,
@@ -1474,7 +1517,7 @@ impl<'a> Frame<'a> {
                 args.iter().zip(m).filter(|(_, m)| **m == ParamMode::Take).map(|(a, _)| a).collect()
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) }
-                if self.func.locals.iter().any(|x| x.id == *dst && x.name.is_some()) && !self.places.contains_key(dst) =>
+                if self.func.locals.get(*dst).is_some_and(|x| x.name.is_some()) && !self.places.contains_key(dst) =>
             {
                 vec![op]
             }
@@ -1523,7 +1566,7 @@ impl<'a> Frame<'a> {
                 out.push(p.root);
                 continue;
             }
-            if self.func.locals.iter().any(|x| x.id == l && x.name.is_some()) {
+            if self.func.locals.get(l).is_some_and(|x| x.name.is_some()) {
                 out.push(l);
                 continue;
             }
@@ -1579,7 +1622,7 @@ impl<'a> Frame<'a> {
                 out.extend(self.view_target(*v));
             }
             MirStmtKind::Assign { dst, .. }
-                if self.place_bound.contains_key(dst) || self.func.locals.iter().any(|x| x.id == *dst && x.name.is_some()) =>
+                if self.place_bound.contains_key(dst) || self.func.locals.get(*dst).is_some_and(|x| x.name.is_some()) =>
             {
                 out.push(Region::new(*dst, 0, u32::MAX));
             }
@@ -1661,9 +1704,11 @@ impl<'a> Frame<'a> {
                     MirOperand::Constant(MirConst::Int(i)) => u32::try_from(*i).ok().and_then(|i| i.checked_mul(*elem_size)),
                     _ => None,
                 };
+                // Through a `Heap` the elements are in its block, where a
+                // read of `hb[i]` placed them (#3143).
                 out.push(match at {
-                    Some(at) => self.written(*base, at, *elem_size),
-                    None => self.written(*base, 0, u32::MAX),
+                    Some(at) => self.pointee(*base, at, *elem_size),
+                    None => self.pointee(*base, 0, u32::MAX),
                 });
             }
             _ => {}
@@ -1702,17 +1747,37 @@ impl<'a> Frame<'a> {
     /// What `replaces` says the function a call runs writes over, what it
     /// changes there, and the function's name. A closure's first parameter
     /// is its environment; a write through one of its by-reference captures
-    /// lands in the variable captured.
+    /// lands in the variable captured. A closure handed to the call as an
+    /// argument may be run by the callee (`run(|| s.a = …)` with `run`
+    /// calling its `f: func()`), so its writes count too, except that
+    /// nothing says it surely runs: it fills nothing.
     fn through_call<'s>(&'s self, replaces: &'s Replaces, stmt: &'s MirStmt) -> impl Iterator<Item = (Region, Wrote, FuncId)> + 's {
         let (body, args, first, captures): (Option<FuncId>, &[MirOperand], usize, &[ClosureCapture]) = match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => (func.func_id(), args, 0, &[]),
             MirStmtKind::ClosureCall { closure, args, .. } => match self.closure_fn.get(closure) {
                 Some((f, caps)) => (Some(*f), args, 1, caps),
-                None => (None, &[], 0, &[]),
+                None => (None, args, 0, &[]),
             },
+            // `r.run(|| …)` on an `any Runner`: which body runs isn't known,
+            // but the closure handed to it may run there.
+            MirStmtKind::InterfaceCall { args, .. } => (None, args, 0, &[]),
             _ => (None, &[], 0, &[]),
         };
-        body.and_then(|b| Some((b, replaces.get(&b)?))).into_iter().flat_map(|(b, w)| w.iter().map(move |e| (b, e))).filter_map(move |(name, &(via, block, off, len, w))| {
+        let handed = self.handed_closures(args).flat_map(move |(f, caps)| {
+            self.through_body(replaces, f, &[], 1, caps).filter(|(_, w, _)| *w != Wrote::Fills)
+        });
+        body.into_iter().flat_map(move |b| self.through_body(replaces, b, args, first, captures)).chain(handed)
+    }
+
+    /// The closures with a body this frame knows among `args`.
+    fn handed_closures<'s>(&'s self, args: &'s [MirOperand]) -> impl Iterator<Item = (FuncId, &'a [ClosureCapture])> + 's {
+        args.iter().filter_map(uses::operand_local).filter_map(|a| self.closure_fn.get(&a).copied())
+    }
+
+    /// `through_call` for one body `b` run with `args`, the first
+    /// `first` of its parameters not among them.
+    fn through_body<'s>(&'s self, replaces: &'s Replaces, b: FuncId, args: &'s [MirOperand], first: usize, captures: &'s [ClosureCapture]) -> impl Iterator<Item = (Region, Wrote, FuncId)> + 's {
+        replaces.get(&b).into_iter().flatten().filter_map(move |&(via, block, off, len, w)| {
             let a = match via {
                 Through::Param(i) => match i.checked_sub(first).and_then(|j| args.get(j)) {
                     Some(MirOperand::Local(a)) => *a,
@@ -1728,7 +1793,7 @@ impl<'a> Frame<'a> {
             }
             // Bytes the callee writes through a `[T]` are the source's
             // elements, wherever in the view they fall.
-            Some((self.view_target(a).unwrap_or_else(|| self.handed(a, block, off, len)), w, name))
+            Some((self.view_target(a).unwrap_or_else(|| self.handed(a, block, off, len)), w, b))
         })
     }
 
@@ -2536,18 +2601,10 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
     }
     // A name given a new value later (`mut x = o!`, then `x = mk(0)`) holds
     // whichever it was given last, so only a temporary joins its paths.
-    if !func.locals.iter().any(|x| x.id == l && x.name.is_none()) {
+    if !func.locals.get(l).is_some_and(|x| x.name.is_none()) {
         return;
     }
-    let defs: Vec<&MirRValue> = func
-        .blocks
-        .iter()
-        .flat_map(|b| &b.statements)
-        .filter_map(|s| match &s.kind {
-            MirStmtKind::Assign { dst, rvalue } if *dst == l => Some(rvalue),
-            _ => None,
-        })
-        .collect();
+    let defs: &[&MirRValue] = frame.assigns.get(&l).map_or(&[], |v| v);
     // `(o ?? p!).tags`: a field of a temporary that joins parts is that
     // field of each of them. Without this the take was of a temporary, and
     // `o!.tags` read what had been handed on (#2691).
@@ -2570,7 +2627,7 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
     if defs.len() < 2 {
         return;
     }
-    for rvalue in defs {
+    for &rvalue in defs {
         match rvalue {
             MirRValue::Field { base: MirOperand::Local(b), field_index, byte_offset, access } => {
                 let Some(part) = part else { continue };
@@ -2610,23 +2667,15 @@ fn collect_handed_parts<'f>(frame: &Frame<'f>, l: LocalId, seen: &mut HashSet<Lo
 /// for anything else.
 fn join_sources(frame: &Frame, l: LocalId, seen: &mut HashSet<LocalId>) -> Option<Vec<LocalId>> {
     let func = frame.func;
-    if !seen.insert(l) || !func.locals.iter().any(|x| x.id == l && x.name.is_none()) {
+    if !seen.insert(l) || !func.locals.get(l).is_some_and(|x| x.name.is_none()) {
         return None;
     }
-    let defs: Vec<&MirRValue> = func
-        .blocks
-        .iter()
-        .flat_map(|b| &b.statements)
-        .filter_map(|s| match &s.kind {
-            MirStmtKind::Assign { dst, rvalue } if *dst == l => Some(rvalue),
-            _ => None,
-        })
-        .collect();
+    let defs: &[&MirRValue] = frame.assigns.get(&l).map_or(&[], |v| v);
     if defs.len() < 2 {
         return None;
     }
     let mut out = Vec::new();
-    for d in defs {
+    for &d in defs {
         let MirRValue::Use(MirOperand::Local(s)) = d else { return None };
         match join_sources(frame, *s, seen) {
             Some(more) => out.extend(more),
@@ -3790,7 +3839,7 @@ fn run_block(
         for l in used {
             read(l, stmt.span, state, report);
         }
-        for w in frame.refills(stmt, replaces, Reach::May) {
+        for w in frame.refills(stmt, replaces, Reach::May).into_iter().map(|w| frame.unbound(w)) {
             for &v in frame.func.views.keys() {
                 if frame.region(v).is_some_and(|r| r.overlaps(w))
                     || frame.slot_region(v).is_some_and(|r| r.overlaps(w))

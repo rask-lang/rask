@@ -404,8 +404,7 @@ fn declared_types<'a>(decls: &[Decl], types: &'a rask_check::TypeTable) -> Vec<D
             let id = types.declared_type(decl.id)?;
             let def = types.get(id)?;
             let laid_out = match def {
-                TypeDef::Struct { .. } | TypeDef::Enum { .. } | TypeDef::Union { .. } => true,
-                TypeDef::NominalAlias { type_params, .. } => type_params.is_empty(),
+                TypeDef::Struct { .. } | TypeDef::Enum { .. } | TypeDef::Union { .. } | TypeDef::NominalAlias { .. } => true,
                 TypeDef::Interface { .. } | TypeDef::Primitive { .. } => false,
             };
             laid_out.then(|| Declared { id, def, in_stdlib: is_stdlib_span(decl.span) })
@@ -526,6 +525,14 @@ fn compute_layouts(
             // fields typed by it get the right size. Without this a
             // `type Name = string` field was sized 8 instead of 16 and the
             // struct's later fields overlapped it (#445).
+            // A generic one's shared size, for a field of a generic struct's
+            // shared layout: what it wraps with a word per parameter, as the
+            // struct's own are. Each instance gets its own above.
+            TypeDef::NominalAlias { underlying, type_params, .. } if generic => {
+                let word = Type::I64;
+                let subst: HashMap<&str, &Type> = type_params.iter().map(|p| (p.as_str(), &word)).collect();
+                type_size_align(&rask_layout::substitute_inside(underlying, &subst), &layout_cache)
+            }
             TypeDef::NominalAlias { underlying, .. } => {
                 // A field of one is a float to the C ABI when what it wraps is.
                 layout_cache.note_nominal(id, underlying);
@@ -639,6 +646,15 @@ fn lay_out_instance(
             layout.key = Some(key);
             enum_layouts.push(layout);
         }
+        // As big as what it wraps at these arguments: with `type Named<T> =
+        // Pair<T>`, a `Named<string>` is a `Pair<string>`, laid out before it.
+        // Without an entry a field of one got a word.
+        TypeDef::NominalAlias { type_params, underlying, .. } => {
+            let subst: HashMap<&str, &Type> = type_params.iter().map(String::as_str).zip(args.iter()).collect();
+            let wraps = rask_layout::substitute_inside(underlying, &subst);
+            let size_align = rask_layout::type_size_align(&wraps, layout_cache);
+            layout_cache.insert(key, size_align);
+        }
         _ => {}
     }
 }
@@ -660,7 +676,8 @@ fn instance_steps(
         .iter()
         .enumerate()
         .filter(|(_, d)| {
-            matches!(d.def, TypeDef::Struct { .. } | TypeDef::Enum { .. }) && !d.def.type_params().is_empty()
+            matches!(d.def, TypeDef::Struct { .. } | TypeDef::Enum { .. } | TypeDef::NominalAlias { .. })
+                && !d.def.type_params().is_empty()
         })
         .map(|(i, d)| (d.id, i))
         .collect();
@@ -1473,6 +1490,7 @@ mod tests {
             copied_clones: std::collections::HashSet::new(),
             copied_reads: std::collections::HashSet::new(),
             sequence_coercions: std::collections::HashMap::new(),
+            heap_index_derefs: std::collections::HashMap::new(),
             reads_as: Default::default(),
             filed_methods: Default::default(),
             wrapper_fns: Vec::new(),

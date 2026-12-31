@@ -1207,6 +1207,16 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// MN2 against the methods a `@binary` struct is given (type.binary/G1–G3):
+    /// a block writing `build` or `build_into` again.
+    #[error("`{ty}` is `@binary`, so it already has `{method}`")]
+    BinaryMethodClash {
+        ty: String,
+        method: String,
+        first: Span,
+        span: Span,
+    },
+
     /// MN2 across the stdlib boundary: a program conformance writes a method
     /// the stdlib already gives the type.
     #[error("`{ty}` already has `{method}` from the standard library")]
@@ -1250,6 +1260,20 @@ pub enum TypeError {
         found: usize,
         /// The fix differs by where it was written.
         site: TypeArgSite,
+        span: Span,
+    },
+
+    /// A number where a type parameter wants a type, `Bag<4>`, or a type where
+    /// a `comptime` parameter wants a length, `Buf<i64>` (#3021).
+    #[error("`{name}`'s `{param}` takes a {}, found `{found}`", if *wants_length { "length" } else { "type" })]
+    TypeArgKind {
+        /// The generic type or function the argument is written for.
+        name: String,
+        /// Empty for a compiler-provided type, which declares no names.
+        param: String,
+        /// The parameter is `comptime N: usize`.
+        wants_length: bool,
+        found: String,
         span: Span,
     },
 
@@ -2957,8 +2981,10 @@ impl TypeError {
             | MethodOutsideInterface { .. }
             | StaticCallOnInterface { .. }
             | DuplicateMethod { .. }
+            | BinaryMethodClash { .. }
             | BuiltinMethodClash { .. }
             | TypeArgCount { .. }
+            | TypeArgKind { .. }
             | MissingAssocType { .. }
             | UnknownAssocType { .. }
             | InherentMethodOnPrimitive { .. }

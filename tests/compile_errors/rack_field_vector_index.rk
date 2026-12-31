@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A field vector's length is counted from the struct literal only when the
+// vector was fresh and nothing else wrote it (E0328).
+import memory.Rack
+
+struct Conn {
+    fd: i64
+}
+
+struct Pool {
+    n: i64
+    racks: Vec<Rack<Conn>>
+}
+
+func fill(mutate p: Pool) {
+    p.racks.push(Rack.new())
+}
+
+func filled_before_the_literal() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(Rack.new())
+    mut p = Pool(n: 0, racks: w)
+    p.racks.push(r)
+    p.racks.remove(1)
+    // ERROR: `w` already held a rack, so `r` is at index 1 [E0328]
+    println("{a.fd}")
+}
+
+func filled_by_a_call() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new())
+    fill(mutate p)
+    p.racks.push(r)
+    p.racks.remove(1)
+    // ERROR: `fill` may have pushed, so `r` may be at index 1 [E0328]
+    println("{a.fd}")
+}
+
+func removed_at_its_index() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new())
+    p.racks.push(Rack.new())
+    p.racks.push(r)
+    p.racks.remove(1)
+    // ERROR: `r` was at index 1 [E0328]
+    println("{a.fd}")
+}
+
+func main() {
+    filled_before_the_literal()
+    filled_by_a_call()
+    removed_at_its_index()
+}

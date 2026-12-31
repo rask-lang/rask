@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A vector of racks frees its racks when it is dropped or written over,
+// wherever it went first: into another container, a struct a function
+// built, another struct's field, or out of a struct by destructuring.
+
+import memory.Rack
+
+struct Conn {
+    fd: i64
+}
+
+struct Pool {
+    n: i64
+    racks: Vec<Rack<Conn>>
+    spare: Vec<Rack<Conn>>
+}
+
+struct Outer {
+    n: i64
+    p: Pool
+}
+
+func make(take w: Vec<Rack<Conn>>) -> Pool {
+    return Pool(n: 0, racks: w, spare: Vec.new())
+}
+
+func make_via(take w: Vec<Rack<Conn>>) -> Pool {
+    return make(w)
+}
+
+func keepit(take v: Vec<Rack<Conn>>) -> Vec<Rack<Conn>> {
+    return v
+}
+
+func swapped(take p: Pool) -> Pool {
+    let t = p.racks
+    p.racks = p.spare
+    p.spare = t
+    return p
+}
+
+func swap_fields(mutate p: Pool) {
+    let t = p.racks
+    p.racks = p.spare
+    p.spare = t
+}
+
+func swapped_by_call(take p: Pool) -> Pool {
+    swap_fields(mutate p)
+    return p
+}
+
+// The swap runs inside a closure that holds `p`'s address.
+func swapped_in_closure(take p: Pool) -> Pool {
+    let f = || { swap_fields(mutate p) }
+    f()
+    return p
+}
+
+func make_outer(take w: Vec<Rack<Conn>>) -> Outer {
+    return Outer(n: 0, p: Pool(n: 0, racks: w, spare: Vec.new()))
+}
+
+func popped_from_outer() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    outer.push(w)
+    let got = outer.pop()!
+    discard got
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func removed_from_map() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut m: Map<i64, Vec<Rack<Conn>>> = Map.new()
+    m.insert(1, w)
+    let got = m.remove(1)!
+    discard got
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func field_of_returned_struct() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = make(w)
+    p.racks = Vec.new()
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func copied_to_sibling_field() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = make(w)
+    p.spare = p.racks
+    p.spare = Vec.new()
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func struct_stored_in_struct() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    let p = Pool(n: 0, racks: w, spare: Vec.new())
+    mut o = Outer(n: 0, p: Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    o.p = p
+    o = Outer(n: 1, p: Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func returned_struct_stored_in_struct() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    let p = make(w)
+    mut o = Outer(n: 0, p: Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    o.p = p
+    o = Outer(n: 1, p: Pool(n: 0, racks: Vec.new(), spare: Vec.new()))
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func destructured_returned_struct() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    let p = make(w)
+    let Pool(n, racks, spare) = p
+    discard racks
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func matched_literal() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    let p = Pool(n: 0, racks: w, spare: Vec.new())
+    match p {
+        Pool(n, racks, spare) => {
+            discard racks
+        }
+    }
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+// Writing over the field `make` left empty frees nothing.
+func other_field_written_over() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = make(w)
+    p.spare = Vec.new()
+    return a.fd
+}
+
+// Dropping the other field moved out frees nothing.
+func other_field_dropped() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    let p = make(w)
+    let Pool(n, racks, spare) = p
+    discard spare
+    return a.fd
+}
+
+// Reading the field without taking it leaves the racks there.
+func borrowed_then_written_over() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = make(w)
+    let n = p.racks.len()
+    p.racks = Vec.new()
+    println("{n}")
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+// A constructor that hands off to another puts the racks where it does.
+func delegated_other_field() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = make_via(w)
+    p.spare = Vec.new()
+    return a.fd
+}
+
+// The racks sit at `p.racks` inside `o`, not at `o.p.spare`.
+func nested_other_field() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut o = make_outer(w)
+    o.p.spare = Vec.new()
+    return a.fd
+}
+
+// Moved out, then put back before the field is written over.
+func handed_back_then_written_over() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = make(w)
+    p.racks = keepit(p.racks)
+    p.racks = Vec.new()
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func popped_back_then_written_over() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = make(w)
+    mut keep: Vec<Vec<Rack<Conn>>> = Vec.new()
+    keep.push(p.racks)
+    p.racks = keep.pop()!
+    p.racks = Vec.new()
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+// A function that rearranges the fields of the struct it hands back.
+func swapped_then_spare_written_over() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = swapped(make(w))
+    p.spare = Vec.new()
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func swapped_by_call_then_spare_written_over() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = swapped_by_call(make(w))
+    p.spare = Vec.new()
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func main() {
+    println("{popped_from_outer()}")
+}
+
+func swapped_in_closure_then_spare_written_over() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = swapped_in_closure(make(w))
+    p.spare = Vec.new()
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}

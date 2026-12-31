@@ -238,8 +238,9 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer, &[Site])] = &[
     ("releases", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // Stdlib declarations: a one-word value the runtime owns the storage of
     ("handle", ArgForm::Exprs, Writer::Stdlib, STRUCT),
-    // Stdlib declarations: a value the runtime holds as this scalar, with no
-    // fields for the compiler to lay out (`Duration` is an `i64` of nanoseconds)
+    // Stdlib declarations: a value the runtime holds as this integer, with no
+    // fields for the compiler to lay out (`Duration` is a `u64` of nanoseconds),
+    // whose `@builtin` operators wrap
     ("runtime_scalar", ArgForm::Exprs, Writer::Stdlib, STRUCT),
     // Stdlib declarations: one the compiler needs by identity (`LangItem`)
     ("lang", ArgForm::Exprs, Writer::Stdlib, TYPE),

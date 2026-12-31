@@ -205,10 +205,13 @@ fn decode(p: &Program, func: &ir::Function) -> Result<Decoded, String> {
 }
 
 /// A panic leaving function `idx` through its call at `loc` goes in a
-/// comptime run's trace.
+/// comptime run's trace. One raised while an earlier panic unwinds (in an
+/// `ensure`) is contained by the runtime and isn't the one that stopped the
+/// run, so its frames stay out.
 #[cold]
 fn unwinding(e: &Trap, idx: usize, loc: u32) {
-    if matches!(e, Trap::Panic { .. }) {
+    // SAFETY: reads the runtime's thread-local unwind depth.
+    if matches!(e, Trap::Panic { .. }) && unsafe { ffi::rask_panic_unwinding() } == 0 {
         ct::unwound(idx, loc);
     }
 }

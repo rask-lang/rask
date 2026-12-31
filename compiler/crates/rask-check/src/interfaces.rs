@@ -189,11 +189,17 @@ pub struct InterfaceChecker<'a> {
     decoding: bool,
     /// Answering `Encode`: the same for a type with its own `encode`.
     encoding: bool,
+    /// The newtypes being checked against an interface, with its name.
+    /// `type Tree = Vec<Tree> implements Cloneable` is Cloneable when
+    /// `Vec<Tree>` is, which asks `Tree` again; asked a second time, it
+    /// counts, the same as a recursive struct's derive (#3119). Ends at
+    /// `INSTANTIATION_LIMIT` for one that grows instead.
+    newtypes_asked: Vec<(Type, String)>,
 }
 
 impl<'a> InterfaceChecker<'a> {
     pub fn new(types: &'a TypeTable) -> Self {
-        Self { types, errors: Vec::new(), claim_input: false, decoding: false, encoding: false }
+        Self { types, errors: Vec::new(), claim_input: false, decoding: false, encoding: false, newtypes_asked: Vec::new() }
     }
 
     /// A checker that answers the `Decode` questions, for the diagnostics that
@@ -565,7 +571,25 @@ impl<'a> InterfaceChecker<'a> {
                 if inner.contains(&|t| matches!(t, Type::UnresolvedNamed(n) if type_params.contains(n))) {
                     return Ok(());
                 }
-                return self.check_satisfies(&inner, listed, span).map_err(|_| InterfaceError::NotSatisfied {
+                let key = (ty.clone(), base_interface.to_string());
+                if self.newtypes_asked.contains(&key) {
+                    return Ok(());
+                }
+                // A newtype that grows at every level (`type Gx<T> =
+                // Vec<Gx<Vec<T>>>`) never repeats. Past the instantiation
+                // limit the answer is no, the same as `clone_rule` gives:
+                // no program can build a copy of it per level.
+                if self.newtypes_asked.len() > rask_types::INSTANTIATION_LIMIT || rask_types::past_size_limit(ty) {
+                    return Err(InterfaceError::NotSatisfied {
+                        ty: self.type_name(ty),
+                        interface_name: interface_name.clone(),
+                        span,
+                    });
+                }
+                self.newtypes_asked.push(key);
+                let wrapped = self.check_satisfies(&inner, listed, span);
+                self.newtypes_asked.pop();
+                return wrapped.map_err(|_| InterfaceError::NotSatisfied {
                     ty: self.type_name(ty),
                     interface_name: interface_name.clone(),
                     span,
@@ -924,8 +948,9 @@ impl<'a> InterfaceChecker<'a> {
                             .find_map(|p| self.find_wire_type(&Self::apply_subst(p, &subst), visited, pick))
                     })
                 }
-                Some(TypeDef::NominalAlias { underlying, .. }) => {
-                    self.find_wire_type(&underlying.clone(), visited, pick)
+                Some(TypeDef::NominalAlias { underlying, type_params, .. }) => {
+                    let subst = Self::build_subst(type_params, targs);
+                    self.find_wire_type(&Self::apply_subst(underlying, &subst), visited, pick)
                 }
                 _ => None,
             },
@@ -1083,8 +1108,9 @@ impl<'a> InterfaceChecker<'a> {
                         .all(|pty| self.type_is_encodable(&Self::apply_subst(pty, &subst), visited))
                 })
             }
-            Some(TypeDef::NominalAlias { underlying, .. }) => {
-                self.type_is_encodable(&underlying.clone(), visited)
+            Some(TypeDef::NominalAlias { underlying, type_params, .. }) => {
+                let subst = Self::build_subst(type_params, targs);
+                self.type_is_encodable(&Self::apply_subst(underlying, &subst), visited)
             }
             _ => false,
         };
@@ -2127,6 +2153,7 @@ mod tests {
             owner_patterns: Vec::new(),
             header_params: Vec::new(),
             owner_bounds: Vec::new(),
+            lengths: Vec::new(),
             type_params: Vec::new(),
             name: "show".to_string(),
             self_param: SelfParam::Value,
@@ -2245,6 +2272,7 @@ pub fn substitute_signature(m: &MethodSig, map: &HashMap<String, Type>) -> Metho
         owner_patterns: m.owner_patterns.clone(),
         header_params: m.header_params.clone(),
         owner_bounds: m.owner_bounds.clone(),
+        lengths: m.lengths.clone(),
         type_params: m.type_params.clone(),
         name: m.name.clone(),
         self_param: m.self_param,

@@ -577,18 +577,21 @@ impl BlockBuilder {
         }
     }
 
-    /// Does `local` read what one of the call's arguments still holds: made
-    /// by a call that hands back a view, in the current block, or an answer
-    /// noted as lent?
+    /// Does `local` read what one of the call's arguments still holds: last
+    /// made, in the current block, by a call that hands back a view, or an
+    /// answer noted as lent?
     pub fn reads_in_place(&self, local: LocalId) -> bool {
         if self.lent_answers.contains(&local) {
             return true;
         }
+        // Stops at the latest statement that makes `local`, usually the one
+        // just pushed: scanning past a definition that isn't a call made
+        // every read of a non-call temporary walk the whole block, which is
+        // quadratic in a long straight-line function (#2982).
         let block = &self.function.blocks[self.current_block.0 as usize];
-        block.statements.iter().rev().find_map(|s| match &s.kind {
-            crate::MirStmtKind::Call { dst: Some(d), func, .. } if *d == local => Some(func.returns_a_view()),
-            _ => None,
-        }) == Some(true)
+        block.statements.iter().rev().find(|s| crate::analysis::uses::stmt_def(s) == Some(local)).is_some_and(|s| {
+            matches!(&s.kind, crate::MirStmtKind::Call { func, .. } if func.returns_a_view())
+        })
     }
 
     /// Building `local` copies what goes into it and hands nothing on.
@@ -767,7 +770,7 @@ impl BlockBuilder {
         if depth == 0 || self.lent(id) || f.views.contains_key(&id) || self.lent_answers.contains(&id) {
             return true;
         }
-        if f.locals.iter().chain(&f.params).any(|l| l.id == id && matches!(l.ty, MirType::Ptr)) {
+        if f.local(id).is_some_and(|l| matches!(l.ty, MirType::Ptr)) {
             return true;
         }
         if let Some(p) = f.parts.iter().find(|p| p.local == id && p.root != id) {
@@ -800,7 +803,7 @@ impl BlockBuilder {
     /// hands back a value of its own, not a view.
     fn made_by_call(&self, t: LocalId) -> bool {
         let f = &self.function;
-        if f.locals.iter().any(|l| l.id == t && l.name.is_some()) || f.views.contains_key(&t) {
+        if f.locals.get(t).is_some_and(|l| l.name.is_some()) || f.views.contains_key(&t) {
             return false;
         }
         let mut defs = f.blocks.iter().flat_map(|b| &b.statements).filter(|s| crate::analysis::uses::stmt_def(s) == Some(t));
@@ -837,7 +840,7 @@ impl BlockBuilder {
     /// Is this local one of the function's parameters?
     /// A local lowering made, not one the program named.
     pub fn is_temp(&self, id: LocalId) -> bool {
-        self.function.locals.iter().any(|l| l.id == id && l.name.is_none())
+        self.function.locals.get(id).is_some_and(|l| l.name.is_none())
     }
 
     pub fn is_param(&self, id: LocalId) -> bool {

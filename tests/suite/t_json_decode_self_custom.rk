@@ -30,20 +30,14 @@ Node implements Decode {
     }
 }
 
-type Tree = Vec<Tree>
+type Tree = Vec<Tree> implements Cloneable
 
 Tree implements Decode {
     func decode(raw: Vec<Tree>) -> Tree or TooWide {
         if raw.len() > 2 {
             return TooWide(reason: "too wide")
         }
-        // As wide as the input, without its insides: a newtype that holds
-        // itself can't be Cloneable yet (#3119).
-        mut kids: Vec<Tree> = Vec.new()
-        for _ in 0..raw.len() {
-            kids.push(Tree(Vec.new()))
-        }
-        return Tree(kids)
+        return Tree(raw.clone())
     }
 }
 
@@ -56,6 +50,7 @@ test "a struct whose wire type holds it" {
 test "a newtype whose wire type holds it" {
     let t = try json.decode<Tree>("[[],[[]]]")
     assert t.value.len() == 2
+    assert t.value[1].value.len() == 1
 }
 
 test "its own decode refuses deep inside" {

@@ -177,7 +177,7 @@ impl LayoutCache {
     /// (`@runtime_scalar(i64)`). Returns whether `def` was one, in which case
     /// there is nothing to lay out.
     pub fn note_declared_size(&mut self, id: TypeId, def: &TypeDef) -> bool {
-        let TypeDef::Struct { attrs, .. } = def else { return false };
+        let TypeDef::Struct { .. } = def else { return false };
         if let Some(handle) = def.runtime_handle() {
             if handle.niche {
                 self.niches.insert(id);
@@ -193,11 +193,7 @@ impl LayoutCache {
             self.insert(LayoutKey::of(id), (w, w));
             return true;
         }
-        let scalar = attrs
-            .iter()
-            .find(|a| a.is("runtime_scalar"))
-            .and_then(|a| a.positional()?.ident().map(primitive_or_named));
-        match scalar.and_then(|t| t.scalar_bytes()) {
+        match def.runtime_scalar().and_then(|t| t.scalar_bytes()) {
             Some(n) => {
                 self.insert(LayoutKey::of(id), (n, n));
                 true
@@ -679,29 +675,6 @@ fn align_up_u64(val: u64, align: u64) -> u64 {
     val.div_ceil(align) * align
 }
 
-fn primitive_or_named(name: &str) -> Type {
-    match name {
-        "bool" => Type::Bool,
-        "i8" => Type::I8,
-        "i16" => Type::I16,
-        "i32" => Type::I32,
-        "i64" => Type::I64,
-        "isize" => Type::Isize,
-        "i128" => Type::I128,
-        "u8" => Type::U8,
-        "u16" => Type::U16,
-        "u32" => Type::U32,
-        "u64" => Type::U64,
-        "usize" => Type::Usize,
-        "u128" => Type::U128,
-        "f32" => Type::F32,
-        "f64" => Type::F64,
-        "char" => Type::Char,
-        "string" => Type::String,
-        "bytes" => Type::Bytes,
-        name => Type::UnresolvedNamed(name.to_string()),
-    }
-}
 
 
 /// Build a substitution map from type param names to concrete types.
@@ -1430,6 +1403,31 @@ mod tests {
     use super::*;
     use rask_ast::ty::TypeExpr;
     use rask_types::FnParam;
+
+    fn primitive_or_named(name: &str) -> Type {
+        match name {
+            "bool" => Type::Bool,
+            "i8" => Type::I8,
+            "i16" => Type::I16,
+            "i32" => Type::I32,
+            "i64" => Type::I64,
+            "isize" => Type::Isize,
+            "i128" => Type::I128,
+            "u8" => Type::U8,
+            "u16" => Type::U16,
+            "u32" => Type::U32,
+            "u64" => Type::U64,
+            "usize" => Type::Usize,
+            "u128" => Type::U128,
+            "f32" => Type::F32,
+            "f64" => Type::F64,
+            "char" => Type::Char,
+            "string" => Type::String,
+            "bytes" => Type::Bytes,
+            name => Type::UnresolvedNamed(name.to_string()),
+        }
+    }
+
     /// The user types these tests declare, each with a fixed id, as the
     /// checker would hand them over.
     const USER_TYPES: &[&str] = &["Wide", "Color", "Inner", "Small", "Medium", "Large", "Big"];

@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A vector a struct literal starts empty keeps count of its pushes, so a
+// remove at another index leaves a pushed rack's links alive (#3111).
+import memory.Rack
+
+struct Conn {
+    fd: i64
+}
+
+struct Pool {
+    n: i64
+    racks: Vec<Rack<Conn>>
+}
+
+test "removing another index from a field vector keeps the rack" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(n: 0, racks: Vec.new())
+    p.racks.push(r)
+    p.racks.push(Rack.new())
+    p.racks.remove(1)
+    assert a.fd == 1
+    assert p.racks.len() == 1
+}
+
+test "the count follows the struct through copies of its name" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 2))
+    let p = Pool(n: 0, racks: Vec.new())
+    mut q = p
+    q.racks.push(r)
+    q.racks.push(Rack.new())
+    q.racks.remove(1)
+    assert a.fd == 2
+}

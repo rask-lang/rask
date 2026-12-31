@@ -1508,8 +1508,13 @@ impl<'a> MirContext<'a> {
     }
 
     fn struct_or_handle(&self, idx: u32, sl: &StructLayout) -> MirType {
-        if sl.fields.is_empty() && sl.key.as_ref().is_some_and(|k| self.type_defs.declared_by_stdlib(k.id)) {
-            return MirType::I64;
+        if let Some(key) = sl.key.as_ref().filter(|k| sl.fields.is_empty() && self.type_defs.declared_by_stdlib(k.id)) {
+            // `@runtime_scalar(u64)` says which integer; a stub with no
+            // fields and no scalar named is a word.
+            return match self.type_defs.get(key.id).and_then(|d| d.runtime_scalar()) {
+                Some(scalar) => self.type_to_mir(&scalar),
+                None => MirType::I64,
+            };
         }
         MirType::Struct(StructLayoutId::new(idx, sl.size, sl.align))
     }
@@ -1727,13 +1732,14 @@ impl<'a> MirContext<'a> {
             _ => return None,
         };
         let value = self.container_value(ty)?;
-        // A key holding a link — the link itself, or a tuple or struct with one
-        // inside — names its node as a link value does: the delete drops the
-        // entry either way.
+        // A key holding a link — the link itself, a tuple or struct with one
+        // inside, or a vector of them — names its node as a link value does:
+        // the delete drops the entry either way. The map records a key
+        // vector's links itself, so a delete can't change the key (#3066).
         let key_is_link = register == "rask_link_register_map"
             && self.lang_args(ty, rask_types::LangItem::Map).and_then(|a| a.first()).is_some_and(|k| {
                 let rask_types::GenericArg::Type(k) = k;
-                self.type_holds_link_directly(k, 0)
+                self.type_holds_link(k, 0)
             });
         // `Vec<Link<T>?>` holds edges the same as `Vec<Link<T>>`; its `none`
         // entries are skipped by the registration. So does a `Vec<Cursor>`,

@@ -60,6 +60,21 @@ impl<'a> MirLowerer<'a> {
         pair.unwrap_or_else(|| vec![MirType::I64, MirType::I64])
     }
 
+    /// Whether a delete can drop entries of the map being walked: its key or
+    /// value reaches a link (mem.racks/RK15). Unresolved types count as yes.
+    fn map_entries_can_drop(&self, iter_expr: &Expr) -> bool {
+        use rask_types::{GenericArg, Type};
+        let Some(ty) = self.ctx.lookup_raw_type(iter_expr.id) else { return true };
+        let args = match &*ty {
+            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args,
+            _ => return true,
+        };
+        args.iter().take(2).any(|a| match a {
+            GenericArg::Type(t) => self.ctx.type_holds_link(t, 0),
+            _ => true,
+        })
+    }
+
     /// OPT6/#380: wrap a value stored into an optional place in the layers the
     /// place has and the value doesn't. Returns the value unchanged when no
     /// wrap applies.
@@ -3785,6 +3800,7 @@ impl<'a> MirLowerer<'a> {
         // snapshot of its entries. `for mutate` writes back into the map, not
         // into the snapshot, so `Map_set` needs this one and not `collection`.
         let mut map_local = None;
+        let mut map_walk: Option<(crate::LocalId, usize)> = None;
 
         let (iter_op, iter_ty) = if is_map {
             // LP13: a map iterates over its entries. Without this the loop ran
@@ -3800,6 +3816,20 @@ impl<'a> MirLowerer<'a> {
             map_local = Some(map_tmp);
             let pair = self.map_entry_pair_types(iter_expr);
             let entries_vec = self.emit_map_entries(MirOperand::Local(map_tmp), &pair[0], &pair[1]);
+            // A delete in the body can drop entries the snapshot still points
+            // into (mem.racks/RK15). The walk keeps what they own alive until
+            // the loop ends and tells the loop which ones to skip.
+            if self.map_entries_can_drop(iter_expr) {
+                let walk = self.builder.alloc_temp(MirType::Ptr);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(walk),
+                    func: FunctionRef::runtime("rask_map_walk_open".to_string()),
+                    args: vec![MirOperand::Local(map_tmp)],
+                }));
+                let depth = self.ensure_stack.len();
+                self.push_map_walk_cleanup(walk);
+                map_walk = Some((walk, depth));
+            }
             (MirOperand::Local(entries_vec), MirType::Container(crate::types::ContainerKind::Vec))
         } else {
             (iter_op, iter_ty)
@@ -3871,6 +3901,22 @@ impl<'a> MirLowerer<'a> {
 
         // body: item = collection[_i]
         self.builder.switch_to_block(body_block);
+        if let Some((walk, _)) = map_walk {
+            // An entry a delete dropped earlier in the loop is skipped.
+            let gone = self.builder.alloc_temp(MirType::Bool);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(gone),
+                func: FunctionRef::runtime("rask_map_walk_gone".to_string()),
+                args: vec![MirOperand::Local(walk), MirOperand::Local(idx)],
+            }));
+            let live_block = self.builder.create_block();
+            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                cond: MirOperand::Local(gone),
+                then_block: inc_block,
+                else_block: live_block,
+            }));
+            self.builder.switch_to_block(live_block);
+        }
         let elem_ty = if is_map {
             // A map entry is a (key, value) pair, laid out like a tuple. Typed
             // as a bare i64 the element load came back as just the key, and
@@ -3986,6 +4032,12 @@ impl<'a> MirLowerer<'a> {
         self.loop_stack.pop();
         self.ensure_stack.truncate(ensure_depth);
         self.builder.switch_to_block(exit_block);
+        // Off the end or a `break`: the walk ends here, releasing what the
+        // body's deletes dropped.
+        if let Some((_, depth)) = map_walk {
+            self.emit_scope_cleanup(depth);
+            self.ensure_stack.truncate(depth);
+        }
         Ok(())
     }
 
