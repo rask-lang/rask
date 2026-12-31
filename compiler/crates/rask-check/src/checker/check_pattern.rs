@@ -57,6 +57,7 @@ pub(super) fn normalize_type(ty: &Type, types: &TypeTable) -> Type {
                 GenericArg::Type(t) => GenericArg::Type(Box::new(normalize_type(t, types))),
             }).collect(),
         },
+        Type::Heap(inner) => Type::Heap(Box::new(normalize_type(inner, types))),
         Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| normalize_type(e, types)).collect()),
         Type::Array { elem, len } => Type::Array {
             elem: Box::new(normalize_type(elem, types)),

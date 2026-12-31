@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// #2889: a package named like a stdlib module is that package once
+// imported. Building its struct or variant with named fields used to read
+// the head as the stdlib module: `undefined name`, or a MIR crash for the
+// variant.
+
+import json
+
+func main() {
+    let i = json.Item(v: 3)
+    println("{i.v}")
+    println("{json.size(json.Change.Add(at: 1, item: json.Item(v: 2)))}")
+}

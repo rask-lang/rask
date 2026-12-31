@@ -59,7 +59,15 @@ impl TypeChecker {
             // type of that name: `import time.Duration as Span` beside a
             // program `struct Duration` made `Span.millis(1)` a call on the
             // program's struct (#2640).
-            let target = match target.bare_name().and_then(|n| self.types.stdlib_type(n).map(|id| (n.to_string(), id))) {
+            //
+            // A compiler-provided type comes qualified, `sync.Shared`: the
+            // stdlib declaration of its last name, where there is one. `Heap`
+            // has none and stays `memory.Heap` (#3089).
+            let leaf = match &target {
+                TypeExpr::Named { path, args, .. } if args.is_empty() => path.last().map(String::as_str),
+                _ => None,
+            };
+            let target = match leaf.and_then(|n| self.types.stdlib_type(n).map(|id| (n.to_string(), id))) {
                 Some((n, id)) => TypeExpr::Declared { id: id.0, name: n, args: Vec::new() },
                 None => target,
             };
@@ -274,26 +282,49 @@ impl TypeChecker {
         // the one the backends use for `comptime if`.
         //
         // Folded per package: a name in an initializer is the declaring
-        // package's const, and liba's `LIMIT` is not the program's.
+        // package's const, and liba's `LIMIT` is not the program's. Stdlib
+        // code folds per file, over its own consts and the stdlib's public
+        // ones: hex.rk's private `BUF` is not base64.rk's (#2944).
+        fn const_decl<'a>(d: &&'a Decl) -> Option<&'a rask_ast::decl::ConstDecl> {
+            match &d.kind {
+                DeclKind::Const(c) => Some(c),
+                _ => None,
+            }
+        }
         let mut by_package: std::collections::HashMap<Option<rask_resolve::PackageId>, Vec<&Decl>> =
             std::collections::HashMap::new();
+        let mut by_stdlib_file: std::collections::BTreeMap<u16, Vec<&Decl>> = std::collections::BTreeMap::new();
         for d in decls.iter().filter(|d| matches!(d.kind, DeclKind::Const(_))) {
-            let package = if rask_stdlib::is_stdlib_span(d.span) {
-                None
+            if rask_stdlib::is_stdlib_span(d.span) {
+                by_stdlib_file.entry(d.span.file_id).or_default().push(d);
             } else {
-                self.resolved.file_packages.get(&d.span.file_id).copied()
-            };
-            by_package.entry(package).or_default().push(d);
+                let package = self.resolved.file_packages.get(&d.span.file_id).copied();
+                by_package.entry(package).or_default().push(d);
+            }
         }
-        for (package, group) in by_package {
-            let consts = group.iter().filter_map(|d| match &d.kind {
-                DeclKind::Const(c) => Some((c.name.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
-                _ => None,
-            });
+        let stdlib_public: Vec<&Decl> = by_stdlib_file
+            .values()
+            .flatten()
+            .copied()
+            .filter(|d| const_decl(d).is_some_and(|c| c.is_pub))
+            .collect();
+        let groups = by_package.into_iter().map(|(package, group)| (package, group.clone(), group)).chain(
+            by_stdlib_file.into_iter().map(|(file, own)| {
+                let seen: Vec<&Decl> = stdlib_public
+                    .iter()
+                    .copied()
+                    .filter(|d| d.span.file_id != file)
+                    .chain(own.iter().copied())
+                    .collect();
+                (None, seen, own)
+            }),
+        );
+        for (package, seen, own) in groups {
+            let consts = seen.iter().filter_map(const_decl).map(|c| (c.name.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name())));
             let facts = rask_ast::comptime_if::const_facts(consts);
-            for d in group {
+            for d in own {
                 if let (DeclKind::Const(c), Some(rask_ast::comptime_if::Fact::Int(n, _))) = (&d.kind, facts.get(d.name().unwrap_or_default())) {
-                    self.types.register_const_int(package, d.id, c.name.clone(), *n);
+                    self.types.register_const_int(package, d.span.file_id, d.id, c.name.clone(), *n);
                 }
             }
         }
@@ -4062,6 +4093,13 @@ impl TypeChecker {
             }
             // Tuples: all elements must have the method
             Type::Tuple(elems) => elems.iter().all(|e| self.type_has_method_in(e, method, params)),
+            // A link compares, hashes and copies as the word naming its node,
+            // whatever the node holds (mem.racks/RK2). Its declaration has no
+            // methods to find, so asked like any other generic it had none,
+            // and a tuple or struct holding one derived no `eq` or `hash`: a
+            // map keyed by `(string, Link<T>)` hashed the string's pointer
+            // and missed equal keys (#3068).
+            t if self.types.is_lang(t, rask_types::LangItem::Link) => self.has_by_shape(t, method, params),
             // `Vec<T>` is Equal and Hashable when `T` is (EQ1/HA1), compared
             // and hashed element by element. Not Comparable: no order is
             // defined on it. A fixed array borrows `Vec`'s methods, so it
@@ -4138,11 +4176,16 @@ impl TypeChecker {
             // error union derived no `clone` though the field met `T:
             // Cloneable`, and its `.clone()` copied the struct's other fields
             // in place, sharing their heap blocks (#2563, #2616).
-            _ => crate::interfaces::shape_of(&self.types, ty).is_some_and(|shape| {
-                shape.conformances.iter().any(|i| crate::interfaces::interface_requires(i, method))
-                    && shape.parts.iter().all(|p| self.type_has_method_in(p, method, params))
-            }),
+            _ => self.has_by_shape(ty, method, params),
         }
+    }
+
+    /// Whether `ty` has `method` from its shape alone (`interfaces::shape_of`).
+    fn has_by_shape(&self, ty: &Type, method: &str, params: &[String]) -> bool {
+        crate::interfaces::shape_of(&self.types, ty).is_some_and(|shape| {
+            shape.conformances.iter().any(|i| crate::interfaces::interface_requires(i, method))
+                && shape.parts.iter().all(|p| self.type_has_method_in(p, method, params))
+        })
     }
 
     /// Whether `base<args>` has `method`. A written one is there when the
@@ -5018,7 +5061,7 @@ pub(super) fn for_each_bare_name(ty: &Type, types: &crate::TypeTable, f: &mut dy
             for_each_bare_name(err, types, f);
         }
         Type::Tuple(elems) | Type::Union(elems) => elems.iter().for_each(|t| for_each_bare_name(t, types, f)),
-        Type::RawPtr(inner) => for_each_bare_name(inner, types, f),
+        Type::RawPtr(inner) | Type::Heap(inner) => for_each_bare_name(inner, types, f),
         Type::ArrayView(inner) => for_each_bare_name(inner, types, f),
         Type::Fn { params, ret } => {
             params.iter().for_each(|p| for_each_bare_name(&p.ty, types, f));
@@ -5059,6 +5102,7 @@ pub(super) fn for_each_unresolved_name(ty: &Type, f: &mut impl FnMut(&str)) {
         }
         Type::Array { elem, .. }
         | Type::RawPtr(elem)
+        | Type::Heap(elem)
         | Type::ArrayView(elem)
         | Type::SimdVector { elem, .. } => for_each_unresolved_name(elem, f),
         Type::Fn { params, ret } => {

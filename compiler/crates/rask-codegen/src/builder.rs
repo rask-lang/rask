@@ -5418,8 +5418,8 @@ impl<'a> FunctionBuilder<'a> {
         let ret_plan = call_plan.map(|p| &p.ret);
         if let Some(rask_mir::c_call::CRet::Unsupported) = ret_plan {
             return Err(CodegenError::UnsupportedFeature(format!(
-                "`{}` returns a C struct by value, and how one comes back isn't \
-                 worked out for this target yet",
+                "`{}` returns a C struct by value, and Rask doesn't know this target's \
+                 C convention for that",
                 name,
             )));
         }
@@ -5443,7 +5443,7 @@ impl<'a> FunctionBuilder<'a> {
         let identity: Vec<rask_mir::c_call::Slot> = (0..args.len()).map(rask_mir::c_call::Slot::Arg).collect();
         let slots = call_plan.map_or(&identity[..], |p| &p.slots[..]);
         let params_of = |i: usize| match abi_plan.and_then(|p| p.get(i)) {
-            Some(rask_mir::c_call::CArg::Registers(pieces)) => pieces.len(),
+            Some(rask_mir::c_call::CArg::Registers { pieces, .. }) => pieces.len(),
             _ => 1,
         };
         let mut first_param = vec![0; args.len()];
@@ -5461,7 +5461,7 @@ impl<'a> FunctionBuilder<'a> {
         let mut lowered: Vec<Vec<Value>> = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
             match abi_plan.and_then(|p| p.get(i)) {
-                Some(rask_mir::c_call::CArg::Registers(pieces)) => {
+                Some(rask_mir::c_call::CArg::Registers { pieces, .. }) => {
                     let addr = Self::lower_operand_typed(builder, a, Some(types::I64), ctx)?;
                     lowered.push(
                         pieces
@@ -5502,12 +5502,13 @@ impl<'a> FunctionBuilder<'a> {
                 }
                 Some(rask_mir::c_call::CArg::Unsupported) => {
                     return Err(CodegenError::UnsupportedFeature(format!(
-                        "`{}` takes a C struct by value, and how one is passed isn't \
-                         worked out for this target yet",
+                        "`{}` takes a C struct by value that Rask can't pass: one aligned past \
+                         16 bytes, where compilers disagree, or any on a target whose C \
+                         convention Rask doesn't know",
                         name,
                     )));
                 }
-                Some(rask_mir::c_call::CArg::StackCopy(_)) => {
+                Some(rask_mir::c_call::CArg::StackCopy { .. }) => {
                     // Cranelift copies it onto the stack from this address.
                     lowered.push(vec![Self::lower_operand_typed(builder, a, Some(types::I64), ctx)?]);
                     continue;
