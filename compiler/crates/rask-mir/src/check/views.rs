@@ -589,6 +589,9 @@ struct Frame<'a> {
     /// between two closures, `mut f` reassigned), mapped to every closure
     /// it may hold, when each one assigned is known.
     fn_choices: HashMap<LocalId, Vec<LocalId>>,
+    /// A struct, tuple or optional built here with closures stored in it,
+    /// directly or inside another such value, mapped to those closures.
+    held_closures: HashMap<LocalId, Vec<LocalId>>,
     /// A closure body's by-reference capture, mapped to its offset in the
     /// environment.
     borrowed_captures: HashMap<LocalId, u32>,
@@ -686,7 +689,7 @@ impl<'a> Frame<'a> {
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.get(l).is_some_and(|x| x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), fn_choices: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), view_ptr: HashMap::new(), view_copy: HashMap::new(), copied_from: HashMap::new(), copy_read: HashMap::new(), copied_through: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new(), in_place_read: HashMap::new(), seq_kept: HashMap::new(), assigns };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), fn_choices: HashMap::new(), held_closures: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), view_ptr: HashMap::new(), view_copy: HashMap::new(), copied_from: HashMap::new(), copy_read: HashMap::new(), copied_through: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new(), in_place_read: HashMap::new(), seq_kept: HashMap::new(), assigns };
         // Locals read out of a struct field, as opposed to an element.
         let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -1070,6 +1073,34 @@ impl<'a> Frame<'a> {
                 break;
             }
         }
+        // A closure stored into a value built here goes wherever that value
+        // goes: `run(Job(f: || …))` hands the closure to `run` inside the
+        // struct, as `run(f)` with `f: (func())?` does inside the `Some`.
+        loop {
+            let mut changed = false;
+            for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+                let (into, from) = match &stmt.kind {
+                    MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => (frame.place(*addr).root, *v),
+                    MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => (*dst, *v),
+                    _ => continue,
+                };
+                let mut carried: Vec<LocalId> = frame.held_closures.get(&from).cloned().unwrap_or_default();
+                if frame.closure_fn.contains_key(&from) && !matches!(stmt.kind, MirStmtKind::Assign { .. }) {
+                    carried.push(from);
+                }
+                let held = frame.held_closures.entry(into).or_default();
+                for c in carried {
+                    if !held.contains(&c) {
+                        held.push(c);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        frame.held_closures.retain(|_, v| !v.is_empty());
         // A payload read out of `o?.tags` is the field it wraps: `let t =
         // h.o?.tags ?? Vec.new()` views `h.o?.tags` on its present path.
         let built: Vec<LocalId> = frame.wraps_field.keys().copied().collect();
@@ -1610,8 +1641,22 @@ impl<'a> Frame<'a> {
             let whole = len == 0 || p.root == l;
             if whole { Region::new(p.root, 0, u32::MAX) } else { Region { len, ..p.region() } }
         };
+        // A `mutate` argument changes what it names, the cut it was made
+        // from for a cut (`mutate v[1..]`).
+        let mutated = |args: &[MirOperand], m: &[ParamMode], out: &mut Vec<Region>| {
+            for (a, _) in args.iter().zip(m).filter(|(_, m)| **m == ParamMode::Mutate) {
+                out.extend(uses::operand_local(a).map(|a| self.view_target(a).unwrap_or_else(|| part(a))));
+            }
+        };
         match &stmt.kind {
-            MirStmtKind::ClosureCall { .. } => return out,
+            // What the closure's body writes is the caller's to count
+            // (`limits`); what the call hands as `mutate` changes here, as
+            // it does for a function: `run(f, mutate v)` with `run` a
+            // closure changes `v` (#3169).
+            MirStmtKind::ClosureCall { args, modes, .. } => {
+                mutated(args, modes, &mut out);
+                return out;
+            }
             MirStmtKind::ArrayStore { base, .. } => out.push(part(*base)),
             // Opening `with v[a..b] as part` lends those elements out for
             // writing, as `mutate v[a..b]` does: a closure still reading `v`
@@ -1628,10 +1673,7 @@ impl<'a> Frame<'a> {
             }
             MirStmtKind::Call { func, args, .. } => {
                 if let Some(m) = modes.of(func) {
-                    // A `mutate` cut changes the elements it was cut from.
-                    for (a, _) in args.iter().zip(m).filter(|(_, m)| **m == ParamMode::Mutate) {
-                        out.extend(uses::operand_local(a).map(|a| self.view_target(a).unwrap_or_else(|| part(a))));
-                    }
+                    mutated(args, m, &mut out);
                 }
             }
             _ => {}
@@ -1769,9 +1811,13 @@ impl<'a> Frame<'a> {
         body.into_iter().flat_map(move |b| self.through_body(replaces, b, args, first, captures)).chain(handed)
     }
 
-    /// The closures with a body this frame knows among `args`.
+    /// The closures with a body this frame knows among `args`, and those
+    /// held inside a struct, tuple or optional among them.
     fn handed_closures<'s>(&'s self, args: &'s [MirOperand]) -> impl Iterator<Item = (FuncId, &'a [ClosureCapture])> + 's {
-        args.iter().filter_map(uses::operand_local).filter_map(|a| self.closure_fn.get(&a).copied())
+        args.iter()
+            .filter_map(uses::operand_local)
+            .flat_map(|a| std::iter::once(a).chain(self.held_closures.get(&a).into_iter().flatten().copied()))
+            .filter_map(|a| self.closure_fn.get(&a).copied())
     }
 
     /// `through_call` for one body `b` run with `args`, the first

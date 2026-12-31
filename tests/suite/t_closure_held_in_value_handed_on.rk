@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A closure wrapped in an optional or a struct and handed to a function writes
+// there, and nothing else reads what it writes, so these pass (#3169).
+
+struct Pair { a: Vec<i64>, b: Vec<i64> }
+struct Job { f: func() }
+
+func run(f: (func())?) {
+    if f? as g {
+        g()
+    }
+}
+
+func run_job(j: Job) {
+    let f = j.f
+    f()
+}
+
+func optional_mutate(mutate s: Pair) {
+    run(|| { s.a = Vec.from([9, 9, 9]) })
+}
+
+func struct_mutate(mutate s: Pair) {
+    run_job(Job(f: || { s.a.push(4) }))
+}
+
+func optional_binding_reads_copy() -> i64 {
+    let n = 4
+    let f: (func() -> i64)? = || n + 1
+    if f? as g {
+        return g() + n
+    }
+    return 0
+}
+
+func optional_none() -> usize {
+    mut s = Pair(a: Vec.from([1]), b: Vec.from([2]))
+    let x = s.a
+    run(none)
+    return x.len() + s.b.len()
+}
+
+test "a closure in an optional writes through a mutate parameter" {
+    mut s = Pair(a: Vec.from([1]), b: Vec.from([2]))
+    optional_mutate(mutate s)
+    assert s.a.len() == 3
+    struct_mutate(mutate s)
+    assert s.a.len() == 4
+    assert s.b[0] == 2
+}
+
+test "a closure in an optional reading a copyable capture" {
+    assert optional_binding_reads_copy() == 9
+}
+
+test "no closure at all" {
+    assert optional_none() == 2
+}

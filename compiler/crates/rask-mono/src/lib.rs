@@ -1451,6 +1451,7 @@ mod tests {
             erased_try_errors: HashMap::new(),
             catch_block_errors: HashMap::new(),
             arm_widenings: std::collections::HashMap::new(),
+            optional_wraps: std::collections::HashSet::new(),
             link_symbols: std::collections::HashMap::new(),
             gradual: Default::default(),
             lock_withs: std::collections::HashSet::new(),

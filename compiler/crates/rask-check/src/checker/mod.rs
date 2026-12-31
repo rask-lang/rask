@@ -571,6 +571,8 @@ pub struct TypeChecker {
     pub(super) catch_block_errors: HashMap<NodeId, Type>,
     /// See `TypedProgram::arm_widenings`.
     pub(super) arm_widenings: HashMap<NodeId, Type>,
+    /// See `TypedProgram::optional_wraps`.
+    pub(super) optional_wraps: std::collections::HashSet<NodeId>,
     /// CB1/CB2: function values coerced to a C function pointer, and where.
     pub(super) c_fn_pointers: HashMap<NodeId, rask_ast::Span>,
     /// CB3: externs whose callback takes a closure through a context pointer.
@@ -1068,6 +1070,7 @@ impl TypeChecker {
             erased_try_errors: HashMap::new(),
             catch_block_errors: HashMap::new(),
             arm_widenings: HashMap::new(),
+            optional_wraps: std::collections::HashSet::new(),
             c_fn_pointers: HashMap::new(),
             extern_c_fns: std::collections::HashSet::new(),
             c_contexts: HashMap::new(),
@@ -1793,6 +1796,7 @@ impl TypeChecker {
                 .map(|(id, t)| (id, self.ctx.apply(&t)))
                 .collect(),
             arm_widenings,
+            optional_wraps: std::mem::take(&mut self.optional_wraps),
             c_fn_pointers: std::mem::take(&mut self.c_fn_pointers).into_keys().collect(),
             blanked_comptime_ifs: std::mem::take(&mut self.blanked_branches),
             c_contexts: std::mem::take(&mut self.c_contexts),

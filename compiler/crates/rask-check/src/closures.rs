@@ -623,89 +623,100 @@ impl Escapes<'_, '_, '_> {
     }
 
     fn expr(&mut self, expr: &Expr, named: &mut Named) {
-        visit::walk_expr_pruned(expr, &mut |e| match &e.kind {
-            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
-                for (i, arg) in args.iter().enumerate() {
-                    if self.takes(e.id, i) {
-                        self.mark(&arg.expr, named);
-                    }
-                }
-                true
+        visit::walk_expr_pruned(expr, &mut |e| {
+            // A value given where a `T?` is wanted is wrapped in a `Some`, and
+            // a closure inside one is held by it the way a struct field holds
+            // it: `run(|| { s.a = … })` with `run(f: (func())?)`, or `let f:
+            // (func())? = || …`. Left pointing, the closure was copied after
+            // lowering instead, so its write went to a copy of `s` and freed
+            // the vector `s` still held (#3169).
+            if self.frame.typed.optional_wraps.contains(&e.id) {
+                self.mark(e, named);
             }
-            ExprKind::StructLit { fields, .. } => {
-                for field in fields {
-                    self.mark(&field.value, named);
-                }
-                true
-            }
-            // Statement order decides what a name stands for, and the
-            // expression walk has none, so the statement walker takes these.
-            ExprKind::Block(body)
-            | ExprKind::Unsafe { body }
-            | ExprKind::Comptime { body }
-            | ExprKind::Loop { body, .. } => {
-                self.stmts(body, named);
-                false
-            }
-            ExprKind::UsingBlock { args, body, .. } => {
-                for a in args {
-                    self.expr(&a.expr, named);
-                }
-                self.stmts(body, named);
-                false
-            }
-            ExprKind::WithAs { bindings, body } => {
-                for b in bindings {
-                    self.expr(&b.source, named);
-                }
-                let saved = self.places.clone();
-                self.places.extend(bindings.iter().map(|b| b.name.clone()));
-                self.stmts(body, named);
-                self.places = saved;
-                false
-            }
-            // A task joined in this block before anything else touches its
-            // handle can't outlive the frame, so it points at what it names
-            // like a closure that stays (conc.async/S5).
-            ExprKind::Spawn { body, .. } if self.borrowing.contains_key(&e.id) => {
-                self.expr(body, named);
-                false
-            }
-            // Any other task keeps its body, so the body outlives this frame
-            // and carries what it captures. A closure value the block names
-            // goes into the task with it: pointing, it would write into this
-            // frame from another task.
-            ExprKind::Spawn { body, .. } => {
-                self.escaping.insert(body.id);
-                self.task_bodies.insert(body.id);
-                visit::walk_expr(body, &mut |x| {
-                    if let Some(ids) = self.symbol(x).and_then(|s| named.get(&s)) {
-                        self.escaping.extend(ids.iter().copied());
-                    }
-                });
-                true
-            }
-            // A closure body is its own frame. What it stores or returns
-            // escapes *its* frame, and the names out here mean nothing in it.
-            ExprKind::Closure { body, .. } => {
-                if self.assigns_capture(e, body) {
-                    self.writes_capture.insert(e.id);
-                }
-                let mut inner = HashMap::new();
-                self.expr(body, &mut inner);
-                // The body's value leaves it the way a `return` does: a
-                // closure that ends `{ let f = || …; f }` hands `f` out.
-                match &body.kind {
-                    ExprKind::Block(stmts) => {
-                        if let Some(Stmt { kind: StmtKind::Expr(v), .. }) = stmts.last() {
-                            self.mark(v, &inner);
+            match &e.kind {
+                ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
+                    for (i, arg) in args.iter().enumerate() {
+                        if self.takes(e.id, i) {
+                            self.mark(&arg.expr, named);
                         }
                     }
-                    _ => self.mark(body, &inner),
+                    true
                 }
-                false
-            }
-            _ => true,
+                ExprKind::StructLit { fields, .. } => {
+                    for field in fields {
+                        self.mark(&field.value, named);
+                    }
+                    true
+                }
+                // Statement order decides what a name stands for, and the
+                // expression walk has none, so the statement walker takes these.
+                ExprKind::Block(body)
+                | ExprKind::Unsafe { body }
+                | ExprKind::Comptime { body }
+                | ExprKind::Loop { body, .. } => {
+                    self.stmts(body, named);
+                    false
+                }
+                ExprKind::UsingBlock { args, body, .. } => {
+                    for a in args {
+                        self.expr(&a.expr, named);
+                    }
+                    self.stmts(body, named);
+                    false
+                }
+                ExprKind::WithAs { bindings, body } => {
+                    for b in bindings {
+                        self.expr(&b.source, named);
+                    }
+                    let saved = self.places.clone();
+                    self.places.extend(bindings.iter().map(|b| b.name.clone()));
+                    self.stmts(body, named);
+                    self.places = saved;
+                    false
+                }
+                // A task joined in this block before anything else touches its
+                // handle can't outlive the frame, so it points at what it names
+                // like a closure that stays (conc.async/S5).
+                ExprKind::Spawn { body, .. } if self.borrowing.contains_key(&e.id) => {
+                    self.expr(body, named);
+                    false
+                }
+                // Any other task keeps its body, so the body outlives this frame
+                // and carries what it captures. A closure value the block names
+                // goes into the task with it: pointing, it would write into this
+                // frame from another task.
+                ExprKind::Spawn { body, .. } => {
+                    self.escaping.insert(body.id);
+                    self.task_bodies.insert(body.id);
+                    visit::walk_expr(body, &mut |x| {
+                        if let Some(ids) = self.symbol(x).and_then(|s| named.get(&s)) {
+                            self.escaping.extend(ids.iter().copied());
+                        }
+                    });
+                    true
+                }
+                // A closure body is its own frame. What it stores or returns
+                // escapes *its* frame, and the names out here mean nothing in it.
+                ExprKind::Closure { body, .. } => {
+                    if self.assigns_capture(e, body) {
+                        self.writes_capture.insert(e.id);
+                    }
+                    let mut inner = HashMap::new();
+                    self.expr(body, &mut inner);
+                    // The body's value leaves it the way a `return` does: a
+                    // closure that ends `{ let f = || …; f }` hands `f` out.
+                    match &body.kind {
+                        ExprKind::Block(stmts) => {
+                            if let Some(Stmt { kind: StmtKind::Expr(v), .. }) = stmts.last() {
+                                self.mark(v, &inner);
+                            }
+                        }
+                        _ => self.mark(body, &inner),
+                    }
+                    false
+                }
+                _ => true,
+        }
         });
     }
 

@@ -718,6 +718,11 @@ pub struct TypedProgram {
     /// `T?` (`CoercionSite::Branch`): the arm's node → the whole expression's
     /// type. Lowering wraps the arm's value there.
     pub arm_widenings: HashMap<NodeId, Type>,
+    /// Values a bare `T` was accepted for where a `T?` is wanted: an
+    /// argument, a binding, an assignment or an arm. Lowering builds a
+    /// `Some` around each, so the value lands in an aggregate there, the
+    /// way a struct field does.
+    pub optional_wraps: std::collections::HashSet<NodeId>,
     /// CB1/CB2: a function value handed where C wants a function pointer. MIR
     /// passes its code address instead of a closure (struct.c-interop).
     pub c_fn_pointers: std::collections::HashSet<NodeId>,

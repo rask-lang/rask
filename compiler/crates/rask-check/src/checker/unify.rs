@@ -2334,6 +2334,9 @@ impl TypeChecker {
                         // (#383, #2064).
                         return self.resolve_coercion(ret_ty, *ok.clone(), site, value_node, span);
                     } else {
+                        if let (true, Some(node)) = (err_is_none, value_node) {
+                            self.optional_wraps.insert(node);
+                        }
                         Type::Result {
                             ok: Box::new(ret_ty),
                             err: err.clone(),
@@ -2341,40 +2344,6 @@ impl TypeChecker {
                     };
                     self.unify(&expected, &wrapped, span)
                 }
-            }
-        } else if resolved_expected.is_option() {
-            let resolved_ret = self.ctx.apply(&ret_ty);
-            // Named(option_type_id) is Option-shaped (e.g. bare `None` or Option<T> reference).
-            let is_option_shaped = resolved_ret.is_option()
-                || matches!(&resolved_ret, Type::Named(id) if Some(*id) == self.types.get_option_type_id());
-            match &resolved_ret {
-                _ if is_option_shaped => self.unify(&expected, &ret_ty, span),
-                Type::Var(_) => {
-                    self.ctx.add_constraint(TypeConstraint::Coerce {
-                        value: ret_ty,
-                        target: expected,
-                        site,
-                        value_node,
-                        span,
-                    });
-                    Ok(false)
-                }
-                _ => match resolved_expected.as_option().map(|inner| self.resolve_named(&self.ctx.apply(inner))) {
-                    // Boxed first, then wrapped: the box is a coercion of
-                    // its own (TR5).
-                    Some(inner @ Type::InterfaceObject { .. }) => {
-                        self.resolve_coercion(ret_ty, inner, site, value_node, span)
-                    }
-                    Some(inner) if self.converts_at_node(&inner)
-                        || Self::other_integer(&self.ctx.apply(&ret_ty), &inner) =>
-                    {
-                        self.resolve_coercion(ret_ty, inner, site, value_node, span)
-                    }
-                    _ => {
-                        let wrapped = Type::option(ret_ty);
-                        self.unify(&expected, &wrapped, span)
-                    }
-                },
             }
         } else if matches!(self.resolve_named(&resolved_expected), Type::InterfaceObject { .. })
             && matches!(self.ctx.apply(&ret_ty), Type::Var(_))

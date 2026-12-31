@@ -552,15 +552,23 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                             parts.extend(wrote.into_iter().map(|r| (r, (c != *closure).then_some(*closure))));
                         }
                     }
+                    parts.extend(frame.changes(stmt, replaces, modes).into_iter().map(|r| (r, None)));
                     parts
                 }
                 // A closure handed to a function may run there
                 // (`run(|| s.a = …)`): it writes, it doesn't read.
+                // So does one inside a struct or optional handed there
+                // (`run(Job(f: || s.a = …))`); the value holding it is a
+                // writer too.
                 MirStmtKind::Call { args, .. } | MirStmtKind::InterfaceCall { args, .. } => {
-                    for c in args.iter().filter_map(crate::analysis::uses::operand_local).filter(|c| frame.closure_fn.contains_key(c)) {
-                        if !footprint(c).0.is_empty() {
-                            for h in super::exclusive::holders_of(frame, program, modes, c) {
-                                writers.entry(h).or_default().push(c);
+                    for a in args.iter().filter_map(crate::analysis::uses::operand_local) {
+                        let held = frame.held_closures.get(&a).into_iter().flatten().copied();
+                        for c in std::iter::once(a).chain(held).filter(|c| frame.closure_fn.contains_key(c)) {
+                            if !footprint(c).0.is_empty() {
+                                for h in super::exclusive::holders_of(frame, program, modes, c) {
+                                    writers.entry(h).or_default().push(c);
+                                }
+                                writers.entry(a).or_default().push(c);
                             }
                         }
                     }

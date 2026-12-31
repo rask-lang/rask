@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure handed to a function counts its writes at the call (#3048), and
+// so does one wrapped first: in the `Some` a `(func())?` parameter gets, or in
+// a struct literal. Missed, the closure freed what a view still read (#3169).
+// A closure in an optional also outlives its frame the way one in a struct
+// field does, so it carries what it captures.
+
+struct Pair { a: Vec<i64>, b: Vec<i64> }
+struct Job { f: func() }
+
+func run(f: (func())?) {
+    if f? as g {
+        g()
+    }
+}
+
+func run_job(j: Job) {
+    let f = j.f
+    f()
+}
+
+func optional_mutate(mutate s: Pair) {
+    let x = s.a
+    // ERROR: `s.a` written over while `x` views it [E0958]
+    run(|| { s.a = Vec.from([9, 9, 9, 9, 9, 9, 9]) })
+    println("{x[0]} {x.len()}")
+}
+
+func struct_mutate(mutate s: Pair) {
+    let x = s.a
+    // ERROR: `s.a` written over while `x` views it [E0958]
+    run_job(Job(f: || { s.a = Vec.from([9, 9, 9, 9, 9, 9]) }))
+    println("{x[0]} {x.len()}")
+}
+
+func optional_local() {
+    mut s = Pair(a: Vec.from([1]), b: Vec.from([2]))
+    let x = s.a
+    // ERROR: `s` given away while `x` views `s.a` [E0958]
+    run(|| { s.a = Vec.from([9, 9, 9, 9, 9, 9, 9]) })
+    println("{x[0]} {x.len()}")
+}
+
+func optional_argument_carries() {
+    mut s = Pair(a: Vec.from([1]), b: Vec.from([2]))
+    run(|| { s.a = Vec.from([9, 9, 9]) })
+    // ERROR: use of moved value: `s` [E0800]
+    println("{s.a.len()}")
+}
+
+func optional_binding_carries() {
+    mut s = Pair(a: Vec.from([1]), b: Vec.from([2]))
+    let f: (func())? = || { s.a = Vec.from([9, 9, 9]) }
+    if f? as g {
+        g()
+    }
+    // ERROR: use of moved value: `s` [E0800]
+    println("{s.a.len()}")
+}
+
+// A `mutate` argument of a closure call changes what it names, as one of a
+// function call does.
+func closure_call_mutates() {
+    mut v = Vec.from([1, 2])
+    mut w = 0
+    let f = || { w = v.len() }
+    let run2 = |g: func(), mutate u: Vec<i64>| { u.push(1) }
+    // ERROR: `v` changed while `f` still reads it [E0868]
+    run2(f, mutate v)
+    f()
+    println("{w}")
+}
+
+func main() {}
