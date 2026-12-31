@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that writes an array element inside a Vec element holds the Vec
+// until its last call: reading or passing it in between is a second name
+// (#3140).
+import memory.Heap
+
+struct Leaf { v: [i64; 2], w: i64 }
+struct Holder { items: Vec<Leaf> }
+
+func show(v: Vec<[i64; 2]>) { println("{v.len()}") }
+func show_leaves(v: Vec<Leaf>) { println("{v.len()}") }
+
+func array_in_vec() {
+    mut v: Vec<[i64; 2]> = Vec.from([[0, 0]])
+    let bump = || { v[0][1] += 1 }
+    bump()
+    // ERROR: `v` is already captured for writing by `bump` [E0878]
+    show(v)
+    bump()
+}
+
+func plain_store() {
+    mut v: Vec<[i64; 2]> = Vec.from([[0, 0]])
+    let set = || { v[0][1] = 5 }
+    set()
+    // ERROR: `v` is already captured for writing by `set` [E0878]
+    println("{v[0][1]}")
+    set()
+}
+
+func array_field_of_element() {
+    mut v: Vec<Leaf> = Vec.from([Leaf(v: [0, 0], w: 0)])
+    let bump = || { v[0].v[1] += 1 }
+    bump()
+    // ERROR: `v` is already captured for writing by `bump` [E0878]
+    show_leaves(v)
+    bump()
+}
+
+func boxed_element() {
+    mut v: Vec<Heap<Leaf>> = Vec.new()
+    ensure v.consume(|take h| drop(h))
+    let bump = || { v[0].v[1] += 1 }
+    bump()
+    // ERROR: `v` is already captured for writing by `bump` [E0878]
+    println("{v.len()}")
+    bump()
+}
+
+func vec_in_box() {
+    mut h = Heap(Holder(items: Vec.from([Leaf(v: [0, 0], w: 0)])))
+    ensure drop(h)
+    let bump = || { h.items[0].v[1] += 1 }
+    bump()
+    // ERROR: `h` is already captured for writing by `bump` [E0878]
+    println("{h.items.len()}")
+    bump()
+}
+
+func main() {
+    array_in_vec()
+    plain_store()
+    array_field_of_element()
+    boxed_element()
+    vec_in_box()
+}
