@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A module const of optional type holds what its declared type says, the way
+// a `let` with that annotation does.
+//
+// `const OPT: i64? = 45` was rejected (#3078). Filled by a call, the read
+// wrapped the slot's address in a fresh optional and printed it (#3077). A
+// `i64??` const built one layer where the type has two.
+
+struct Pt {
+    x: i64
+    y: i64
+}
+
+func pick() -> i64? {
+    return 45
+}
+
+func id(x: i64) -> i64 {
+    return x
+}
+
+func corner() -> Pt? {
+    return Pt(x: 3, y: 4)
+}
+
+func greeting() -> string? {
+    return "hi"
+}
+
+const OPT: i64? = 45
+const EMPTY: i64? = none
+const PICKED: i64? = pick()
+const SUM: i64? = 3 + 4
+const CALLED: i64? = id(5)
+const CORNER: Pt? = corner()
+const NO_PT: Pt? = none
+const WORD: string? = greeting()
+const TWICE: i64?? = 7
+const TWICE_CALLED: i64?? = id(5)
+const TWICE_PICKED: i64?? = pick()
+
+test "a plain value wraps into an optional const" {
+    assert (OPT ?? -1) == 45
+    assert (SUM ?? -1) == 7
+    assert (CALLED ?? -1) == 5
+}
+
+test "an absent optional const" {
+    assert EMPTY is none
+    assert NO_PT is none
+}
+
+test "an optional const filled by a call" {
+    assert (PICKED ?? -1) == 45
+    assert (WORD ?? "none") == "hi"
+    if CORNER? as p {
+        assert p.x + p.y == 7
+    } else {
+        assert false
+    }
+}
+
+test "a two-layer optional const" {
+    if TWICE? as t {
+        assert (t ?? -1) == 7
+    } else {
+        assert false
+    }
+    if TWICE_CALLED? as t {
+        assert (t ?? -1) == 5
+    } else {
+        assert false
+    }
+    if TWICE_PICKED? as t {
+        assert (t ?? -1) == 45
+    } else {
+        assert false
+    }
+}

@@ -37,6 +37,8 @@ links and then prints the wrong number.
 | `package-field-extend/` | the app's own `extend` block on a dependency's type reading its `private` field, rejected with E0396 | green (#2372) |
 | `default-features/` | `default: true` features reaching `cfg.features`, and a dependency's own `comptime if` | green (#1420) |
 | `dependency-heap-beside-builtin-heap/` | the library declares `struct Heap<T>`; the app's `Heap` stays the built-in one in a struct field, a local and `clone`, and `libpkg.Heap` is still the library's | green (#2945) |
+| `dependency-lanes-beside-builtin-lanes/` | the library declares `struct Lanes<T>`; the stdlib's `Lanes<T, N>` and the app's `f32x4` stay the built-in SIMD type, and the library's methods still work | green (#3046) |
+| `dependency-qualified-length-type/` | the program spells the library's `Buf<comptime N: usize>` as `libpkg.Buf<3>`, `libpkg.Buf<5>.new()` and `libpkg.Buf.new<7>()`; each keeps its length | green (#3129) |
 | `variant-named-like-type/` | a variant spelled like the library's own struct, matched as `Circle(r)` on the enum and on the struct | green (#2119) |
 | `reflected-construction/` | a library's `T(comptime for …)` building the app's type: package-visible fields written from outside the package, `private` and `@no_serialize` ones left to their defaults; then a library generic reading them back with `v.(f.name)`, package-visible ones included | green |
 | `embed-file/` | `@embed_file` in the app and in a dependency, each relative to its own package root | green (#1890) |

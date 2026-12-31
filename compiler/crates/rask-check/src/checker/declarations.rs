@@ -4891,11 +4891,15 @@ impl TypeChecker {
                     (self.infer_expr(&c.init), None)
                 };
                 if let Some(declared) = declared_ty {
-                    self.ctx.add_constraint(TypeConstraint::Equal(
-                        declared.clone(),
+                    // The declared type is the target, as a `let` annotation
+                    // is: `const OPT: i64? = 45` wraps the 45.
+                    self.coerce_into(
+                        rask_ast::coercion::CoercionSite::AnnotatedBinding,
                         init_ty,
+                        declared.clone(),
+                        Some(c.init.id),
                         decl.span,
-                    ));
+                    );
                     self.const_types.insert(decl.id, declared.clone());
                     self.define_local_module_const(c.name.clone(), declared);
                 } else {

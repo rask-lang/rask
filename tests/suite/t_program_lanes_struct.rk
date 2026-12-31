@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program's own `struct Lanes<T>` is its own type, and the stdlib's
+// `Lanes<T, N>` stays the built-in SIMD type. The stdlib read the program's
+// struct for its own `Lanes<T, N>` and refused it as one type argument too
+// many, so the program didn't compile at all (#3046).
+import math.f32x4
+import math.splat
+
+struct Lanes<T> {
+    items: Vec<T>
+}
+
+extend Lanes<T> {
+    func count(self) -> usize {
+        return self.items.len()
+    }
+}
+
+func make() -> Lanes<i64> {
+    return Lanes(items: [1, 2, 3])
+}
+
+test "the program's Lanes is its own struct" {
+    let l: Lanes<i64> = make()
+    assert l.count() == 3
+}
+
+test "SIMD lanes still work beside it" {
+    let a: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    let c = a + splat<f32, 4>(5.0)
+    assert c[0] == 6.0
+    assert c[3] == 9.0
+}

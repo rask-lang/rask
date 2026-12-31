@@ -1245,6 +1245,55 @@ impl TypeChecker {
         order
     }
 
+    /// `decls` in source order, except that a module const comes after the
+    /// consts its initializer reads. `const A = B + 1` written above
+    /// `const B = 4` left `A` an inference variable when it was checked, and
+    /// `comptime A * 2` then refused it as holding a pointer (#3065). The
+    /// resolver says which const each name reads, so two packages' `LIMIT`s
+    /// don't mix. A cycle is checked in source order; E1037 reports it later.
+    fn consts_after_their_reads<'d>(&self, decls: &[&'d Decl]) -> Vec<&'d Decl> {
+        use rask_ast::decl::DeclKind;
+        let index: HashMap<rask_ast::NodeId, usize> = decls
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| matches!(d.kind, DeclKind::Const(_)))
+            .map(|(i, d)| (d.id, i))
+            .collect();
+        let reads = |d: &Decl| -> Vec<usize> {
+            let mut out = Vec::new();
+            if let DeclKind::Const(c) = &d.kind {
+                rask_ast::visit::walk_expr(&c.init, &mut |e| {
+                    if let Some(j) = self.module_const_decl(e.id).and_then(|id| index.get(&id)) {
+                        out.push(*j);
+                    }
+                });
+            }
+            out
+        };
+        fn place<'d>(
+            i: usize,
+            decls: &[&'d Decl],
+            reads: &dyn Fn(&Decl) -> Vec<usize>,
+            placed: &mut [bool],
+            order: &mut Vec<&'d Decl>,
+        ) {
+            if placed[i] {
+                return;
+            }
+            placed[i] = true;
+            for j in reads(decls[i]) {
+                place(j, decls, reads, placed, order);
+            }
+            order.push(decls[i]);
+        }
+        let mut placed = vec![false; decls.len()];
+        let mut order = Vec::with_capacity(decls.len());
+        for i in 0..decls.len() {
+            place(i, decls, &reads, &mut placed, &mut order);
+        }
+        order
+    }
+
     fn is_body_decl(decl: &Decl) -> bool {
         use rask_ast::decl::DeclKind;
         matches!(
@@ -1328,10 +1377,9 @@ impl TypeChecker {
         // result type was lost — silently, and only for consts without an
         // annotation (#566, #569). Imports keep their place ahead of the consts
         // that use them (`const started = time.Instant.now()`).
-        for decl in decls {
-            if !Self::is_body_decl(decl) {
-                self.in_code_at(decl.span, |this| this.check_decl(decl));
-            }
+        let heads: Vec<&Decl> = decls.iter().filter(|d| !Self::is_body_decl(d)).collect();
+        for decl in self.consts_after_their_reads(&heads) {
+            self.in_code_at(decl.span, |this| this.check_decl(decl));
         }
         let bodies: Vec<&Decl> =
             decls.iter().filter(|d| Self::is_body_decl(d) && !self.is_gradual_original(d)).collect();

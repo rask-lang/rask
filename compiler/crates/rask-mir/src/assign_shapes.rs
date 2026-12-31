@@ -145,6 +145,11 @@ fn wraps(rvalue: &MirRValue, dst: &MirType, types: &HashMap<LocalId, MirType>) -
             // type. Read as a wrap, `let c = *hb` came back present with the
             // block's address as its payload (#2432).
             Some(MirType::Heap(payload)) => **payload != *dst,
+            // A pointer into a non-pointer optional is the address of a whole
+            // optional, as for any aggregate (`copies_into`): a module const's
+            // slot hands its value over this way. Wrapped, `const P: i64? =
+            // pick()` read back `Some(<address>)` (#3077).
+            Some(MirType::Ptr) => matches!(dst, MirType::Option(p) if **p == MirType::Ptr),
             _ => true,
         },
         MirRValue::Use(MirOperand::Constant(_)) => true,

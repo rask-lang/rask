@@ -82,6 +82,22 @@ func by_length<comptime N: usize>() -> usize {
     return b.items.len() + t.len()
 }
 
+interface Sizer {
+    func sz<comptime M: usize>(self) -> usize
+}
+
+Pt implements Sizer {
+    func sz<comptime M: usize>(self) -> usize {
+        return M + self.x as usize
+    }
+}
+
+// Through a bound the kind went unchecked as well (#3127).
+func through_bound<T: Sizer>(x: T) -> usize {
+    // ERROR: `sz`'s `M` is a `comptime` length, and `i64` is a type [E1038]
+    return x.sz<i64>()
+}
+
 func main() {
     // ERROR: `Bag`'s `T` is a type, and `4` is a number [E1038]
     let a = Bag<4>.new()
@@ -93,4 +109,5 @@ func main() {
     let d: Buf<i64> = Buf.new()
     println("{a.items.len()} {b.items.len()} {c.n} {d.n} {by_type<i64>()} {by_length<3>()}")
     methods_and_variants()
+    println("{through_bound(Pt(x: 1))}")
 }
