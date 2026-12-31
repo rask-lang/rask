@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Popping a field frees a rack that reached the field by a whole-vector
+// store: `p.spare = p.racks` or `p.spare = v` moves the vector the rack
+// was pushed into (#3174). A rack pushed after the store sits on top, so
+// popping it leaves the older one alone.
+import memory.Rack
+
+struct Conn { fd: i64 }
+struct Pool { racks: Vec<Rack<Conn>>, spare: Vec<Rack<Conn>> }
+
+func tru() -> bool { return true }
+
+func from_field() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p.spare = p.racks
+    p.racks = Vec.new()
+    if tru() { p.spare.pop() }
+    println("{a.fd}")           // ERROR: E0328 — the pop freed `a`'s rack
+}
+
+func from_local() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    p.spare = v
+    if tru() { p.spare.pop() }
+    println("{a.fd}")           // ERROR: E0328 — the pop freed `a`'s rack
+}
+
+func newer_on_top() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut p = Pool(racks: Vec.new(), spare: Vec.new())
+    p.racks.push(r)
+    p.spare = p.racks
+    p.racks = Vec.new()
+    p.spare.push(Rack.new())
+    if tru() { p.spare.pop() }
+    println("{a.fd}")
+}
+
+func main() {
+    from_field()
+    from_local()
+    newer_on_top()
+}

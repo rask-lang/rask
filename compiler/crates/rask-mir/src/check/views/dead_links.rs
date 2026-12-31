@@ -892,10 +892,14 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
         }
     };
-    let held_from = |l: LocalId, at: (usize, usize)| -> Vec<(Origin, (usize, usize))> {
+    let held_from = |start: Origin, at: (usize, usize)| -> Vec<(Origin, (usize, usize))> {
         let mut out = Vec::new();
         let mut seen: HashSet<(LocalId, (usize, usize))> = HashSet::new();
-        let mut todo = vec![(l, at)];
+        let mut todo = Vec::new();
+        match start {
+            Origin::Var(l) => todo.push((l, at)),
+            Origin::Bytes(r) => from_bytes(r, at, &mut out, &mut todo),
+        }
         while let Some((l, at)) = todo.pop() {
             if seen.len() > 64 || !seen.insert((l, at)) {
                 continue;
@@ -1263,6 +1267,16 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                             let p = frame.place(*addr);
                             uses::operand_local(value).is_some_and(rooted) && (p.dynamic || p.through())
                         }
+                        // A field take reaches only the bytes it empties: taking
+                        // `p.racks` leaves `p.spare` alone, though the field's
+                        // address reads as running to the end of `p`.
+                        MirStmtKind::Call { func: f, args, .. } if f.is_native(crate::runtime_ops::FIELD_TAKE) => match args.as_slice() {
+                            [MirOperand::Local(a), MirOperand::Constant(MirConst::Int(n))] => {
+                                let r = super::taken_from(frame, *a, *n);
+                                Region { root: known.root(r.root), ..r }.overlaps(on.at)
+                            }
+                            _ => true,
+                        },
                         MirStmtKind::Call { func: f, args, .. } => {
                             if vec_calls.iter().any(|&(c, p, _)| c.same(on) && p == (bi, si)) {
                                 args.iter().skip(1).filter_map(uses::operand_local).any(rooted)
@@ -1554,14 +1568,37 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // The vectors the one taken from may be through copies the spot
         // doesn't follow: a rack put in one of them before it was copied
         // out may be the element taken.
-        let recv_var = match &func.blocks[taken.0].statements[taken.1].kind {
-            MirStmtKind::Call { args, .. } if recv.exact() => match args.first().and_then(uses::operand_local).map(|r| frame.place(r)) {
-                Some(p) if !p.dynamic => Some(p.root),
-                _ => None,
+        let recv_place = match &func.blocks[taken.0].statements[taken.1].kind {
+            MirStmtKind::Call { args, .. } if recv.exact() => match args.first().and_then(uses::operand_local) {
+                Some(r) => Some((r, frame.place(r))).filter(|(_, p)| !p.dynamic),
+                None => None,
             },
             _ => None,
         };
-        let copied: Vec<(Origin, (usize, usize))> = recv_var.map_or_else(Vec::new, |v| held_from(v, taken));
+        let recv_var = recv_place.map(|(_, p)| p.root);
+        // Where each of those vectors sits, and where it was read. The
+        // variable's whole value came from another variable or from bytes
+        // a field take emptied, and the receiver sits at its offset in it.
+        let mut copied: Vec<(Region, (usize, usize))> = match recv_place {
+            Some((_, p)) => held_from(Origin::Var(p.root), taken)
+                .into_iter()
+                .map(|(from, read)| match from {
+                    Origin::Var(u) => (Region { root: known.root(u), ..recv.at }, read),
+                    Origin::Bytes(r) => (Region { off: r.off.saturating_add(p.off), len: recv.at.len, ..r }, read),
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        // A receiver in a field (`p.spare.pop()`) is also whatever vector
+        // was stored in those bytes: `p.spare = p.racks` moves the vector
+        // a rack was pushed into there (#3174).
+        if let Some((_, p)) = recv_place.filter(|&(r, p)| p.root != r) {
+            let here = Region { root: known.root(p.root), ..p.region() };
+            copied.extend(held_from(Origin::Bytes(here), taken).into_iter().map(|(from, read)| match from {
+                Origin::Var(u) => (Region::new(known.root(u), 0, recv.at.len), read),
+                Origin::Bytes(r) => (r, read),
+            }));
+        }
         // Where the receiver's own variable got the vector it holds, when
         // one write surely did: what ran on the variable before that ran
         // on another vector (`cur = spare`, then `spare = tmp`).
@@ -1583,14 +1620,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
             copied
                 .iter()
-                .find(|&&(from, read)| {
-                    let at = match from {
-                        Origin::Var(u) => Region { root: known.root(u), ..recv.at },
-                        Origin::Bytes(r) if recv.at.off == 0 => r,
-                        Origin::Bytes(_) => return false,
-                    };
-                    c.same(Spot { at, ..recv }) && reaches(put, read)
-                })
+                .find(|&&(at, read)| c.same(Spot { at, ..recv }) && reaches(put, read))
                 .map(|&(_, read)| read)
         };
         let through_copy = |c: Spot, put: (usize, usize)| copy_read(c, put).is_some();
