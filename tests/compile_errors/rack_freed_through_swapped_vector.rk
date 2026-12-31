@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A variable given several values is followed to the vector it holds where
+// it is moved or captured (#3054). After a swap, `spare` holds the vector the
+// rack went into, so freeing what `spare` moved into, or what a closure pops
+// from it, frees the rack.
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+func cond() -> bool {
+    return true
+}
+
+func swap_then_push() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut cur = v
+    mut spare: Vec<Rack<Conn>> = Vec.new()
+    let tmp = cur
+    cur = spare
+    spare = tmp
+    mut o: Vec<Vec<Rack<Conn>>> = Vec.new()
+    o.push(spare)
+    if cond() {
+        o.pop()
+    }
+    // ERROR: `o.pop()` freed the vector `spare` moved in, and `r` with it [E0328]
+    println("{a.fd} {cur.len()}")
+}
+
+func swap_then_index_pop() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 2))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut cur = v
+    mut spare: Vec<Rack<Conn>> = Vec.new()
+    let tmp = cur
+    cur = spare
+    spare = tmp
+    mut o: Vec<Vec<Rack<Conn>>> = Vec.new()
+    o.push(spare)
+    if cond() {
+        o[0].pop()
+    }
+    // ERROR: `o[0].pop()` may free `r` [E0328]
+    println("{a.fd} {cur.len()}")
+}
+
+func swap_then_closure() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut cur = v
+    mut spare: Vec<Rack<Conn>> = Vec.new()
+    let tmp = cur
+    cur = spare
+    spare = tmp
+    let f = || {
+        let _ = spare.pop()
+    }
+    f()
+    // ERROR: the closure popped `r` out of `spare` and dropped it [E0328]
+    println("{a.fd} {cur.len()}")
+}
+
+func swap_on_one_branch() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 4))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    let tmp = v
+    mut spare: Vec<Rack<Conn>> = Vec.new()
+    mut other: Vec<Rack<Conn>> = Vec.new()
+    if cond() {
+        other = spare
+        spare = tmp
+    } else {
+        other = tmp
+    }
+    mut o: Vec<Vec<Rack<Conn>>> = Vec.new()
+    o.push(spare)
+    o.pop()
+    // ERROR: on the first branch `spare` held `r`, and popping it dropped `r` [E0328]
+    println("{a.fd} {other.len()}")
+}
+
+func main() {
+    swap_then_push()
+    swap_then_index_pop()
+    swap_then_closure()
+    swap_on_one_branch()
+}

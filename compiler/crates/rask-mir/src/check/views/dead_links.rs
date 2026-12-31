@@ -930,6 +930,30 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         out
     };
+    // The roots of the vectors `l` may hold at `at`, each with where it
+    // was read: its own at `at`, and those of the variables it was given
+    // its value from, where it was given. A variable given several values
+    // goes by the ones that reach `at`: after `tmp = cur`, `cur = spare`,
+    // `spare = tmp`, a move or capture of `spare` is of what `cur` held at
+    // `tmp = cur` (#3054). What `cur` gets pushed after that is in
+    // another vector.
+    let roots_at = |l: LocalId, at: (usize, usize)| -> Vec<(LocalId, (usize, usize))> {
+        let mut out = vec![(known.root(l), at)];
+        // A variable in `l`'s own root is `l` under another name: its read
+        // at `at` already covers it. Listed again with the earlier point, the
+        // same push showed up twice, and the checks that want exactly one
+        // push of a rack into a vector (`outer[0].pop()` after
+        // `outer.push(inner)`) gave up and refused.
+        for (from, d) in held_from(l, at) {
+            if let Origin::Var(u) = from {
+                let r = (known.root(u), d);
+                if r.0 != out[0].0 && !out.contains(&r) {
+                    out.push(r);
+                }
+            }
+        }
+        out
+    };
 
     // The element a call took out of a container (`v[0] = r2` hands back
     // the old `v[0]`), with the index or key it was taken at, if the call
@@ -942,9 +966,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let mut read_at: HashMap<LocalId, (Spot, Option<&MirOperand>)> = HashMap::new();
     // What a call moved into a container: the value's root, the
     // container's, where, the index or key when the call names one
-    // (`v[0] = r`, `m.insert(1, r)`; a push names none), and the element
-    // for a container inside one.
-    let mut put_in: Vec<(LocalId, Spot, (usize, usize), Option<&MirOperand>, Option<&MirOperand>)> = Vec::new();
+    // (`v[0] = r`, `m.insert(1, r)`; a push names none), the element for
+    // a container inside one, and where the value was read from that
+    // root: only what went into the root before then went along.
+    let mut put_in: Vec<(LocalId, Spot, (usize, usize), Option<&MirOperand>, Option<&MirOperand>, (usize, usize))> = Vec::new();
     // Every call on a vector, by the vector's root, with what it does to
     // where elements sit: one may move them to other indexes
     // (`insert(0, x)`, `remove(0)`, `swap`).
@@ -1087,7 +1112,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 let index = index.filter(|_| f.moves_out());
                 for (i, a) in args.iter().enumerate().skip(if index.is_some() { 2 } else { 1 }) {
                     if let (true, Some(v)) = (gives(i), uses::operand_local(a)) {
-                        put_in.push((known.root(v), container, (bi, si), index, elem));
+                        for (r, read) in roots_at(v, (bi, si)) {
+                            put_in.push((r, container, (bi, si), index, elem, read));
+                        }
                     }
                 }
             }
@@ -1481,8 +1508,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     };
     let inner_take = |r: LocalId, inner: LocalId, outer: Spot, put: (usize, usize), j: &MirOperand, taken: (usize, usize)| -> Option<Option<LinkLoss>> {
         let inner = came_from(inner);
-        let mut into = put_in.iter().filter(|&&(v, c, p, _, _)| c.exact() && c.at.root == inner && came_from(v) == r && comes_before(p, put));
-        let (&(_, c, p, _, _), None) = (into.next()?, into.next()) else { return None };
+        let mut into = put_in.iter().filter(|&&(v, c, p, _, _, _)| c.exact() && c.at.root == inner && came_from(v) == r && comes_before(p, put));
+        let (&(_, c, p, _, _, _), None) = (into.next()?, into.next()) else { return None };
         // The steps on `outer[j]` are matched by index, so every element
         // must keep its index across them, and each must run once.
         if reaches(put, put) || reaches(taken, taken) || !kept_order(outer, put, taken) {
@@ -1648,6 +1675,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let sits = |r: LocalId| -> Option<LinkLoss> {
             let mut holders: HashMap<LocalId, LinkLoss> = HashMap::from([(r, LinkLoss::RackFreed)]);
             holders.extend(took.iter().filter_map(|(&t, of)| of.get(&r).map(|&how| (t, how))));
+            // Where each holder was handed what it holds: a vector read
+            // out of a variable before that holds none of it (#3054).
+            let mut filled: HashMap<LocalId, Vec<(usize, usize)>> = HashMap::new();
             let mut todo: Vec<LocalId> = holders.keys().copied().collect();
             while let Some(v) = todo.pop() {
                 let how = holders[&v];
@@ -1655,7 +1685,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 // (`Box1(r: v.pop()!)` keeps the payload, not the pop's
                 // result), so what keeps the payload holds it too.
                 let payloads = frame.payload_of.iter().filter(|&(_, &w)| known.root(w) == v).map(|(&p, _)| p);
-                for h in std::iter::once(v).chain(payloads.collect::<Vec<_>>()).flat_map(|u| known.kept_from(u).map(|(_, h)| h).collect::<Vec<_>>()) {
+                for (at, h) in std::iter::once(v).chain(payloads.collect::<Vec<_>>()).flat_map(|u| known.kept_from(u).collect::<Vec<_>>()) {
+                    filled.entry(h).or_default().push(at);
                     if holders.get(&h).map_or(true, |&had| had != LinkLoss::RackFreed && how == LinkLoss::RackFreed) {
                         holders.insert(h, how);
                         todo.push(h);
@@ -1664,14 +1695,18 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
             put_in
                 .iter()
-                .filter(|&&(_, c, put, _, _)| {
+                .filter(|&&(_, c, put, _, _, _)| {
                     (c.same(recv) || through_copy(c, put))
                         && comes_before(put, taken)
                         && renewed_between(put, taken) != Some(true)
                         && !(c.same(recv) && emptied_between(c, put, taken))
                 })
-                .filter_map(|&(v, c, put, index, put_elem)| {
-                    let held = holders.get(&v).or_else(|| holders.get(&came_from(v))).copied()?;
+                .filter_map(|&(v, c, put, index, put_elem, read)| {
+                    let v = if holders.contains_key(&v) { v } else { came_from(v) };
+                    let held = holders.get(&v).copied()?;
+                    if filled.get(&v).is_some_and(|at| !at.iter().any(|&p| reaches(p, read))) {
+                        return None;
+                    }
                     // Which vector a copy holds isn't followed: the rack may be taken.
                     if !c.same(recv) {
                         let how = match copy_read(c, put) {
@@ -1786,8 +1821,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             followed_whole(outer, None)
                 && put_in
                     .iter()
-                    .filter(|&&(_, c, _, _, _)| !c.nested && c.same(outer))
-                    .all(|&(v, _, put, _, _)| followed_whole(spot(came_from(v)), Some(put)))
+                    .filter(|&&(_, c, _, _, _, _)| !c.nested && c.same(outer))
+                    .all(|&(v, _, put, _, _, _)| followed_whole(spot(came_from(v)), Some(put)))
         };
         match taken {
             Some((&d, &(recv, ..))) if whole(recv) => element_freed(d),
@@ -1869,27 +1904,30 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             }
         };
         // Moved in by a container call, with the container's spot, or
-        // stored in place.
+        // stored in place, and where what was moved was read.
         let moves_in = put_in
             .iter()
-            .map(|&(v, c, put, _, _)| (v, c.at, put, Some(c)))
-            .chain(stored.iter().map(|&(v, at, put)| (v, at, put, None)));
+            .map(|&(v, c, put, _, _, read)| (v, c.at, put, Some(c), read))
+            .chain(stored.iter().map(|&(v, at, put)| (v, at, put, None, put)));
         let moves_in: Vec<_> = moves_in.collect();
         // With how surely what reaches a region is still there: a value
         // moved into a struct that is then changed in ways not followed
         // (`p.racks = Vec.new()` after `Pool(racks: w)`) may still be.
         // Bytes a field take emptied (`p.racks = p.spare`) held what was
         // moved in before that take, and only takes before it count.
-        let mut todo = seeds;
-        let mut seen: Vec<(Region, LinkLoss, Option<(usize, usize)>)> = Vec::new();
-        while let Some((h, sure, until)) = todo.pop() {
-            if seen.contains(&(h, sure, until)) || sure != LinkLoss::RackFreed && seen.contains(&(h, LinkLoss::RackFreed, until)) {
+        // A vector moved on from a variable holds what went into the
+        // variable before it was read (`filled`), not what went in after.
+        let mut todo: Vec<_> = seeds.into_iter().map(|(h, sure, until)| (h, sure, until, None)).collect();
+        let mut seen: Vec<(Region, LinkLoss, Option<(usize, usize)>, Option<(usize, usize)>)> = Vec::new();
+        while let Some((h, sure, until, filled)) = todo.pop() {
+            if seen.contains(&(h, sure, until, filled)) || sure != LinkLoss::RackFreed && seen.contains(&(h, LinkLoss::RackFreed, until, filled)) {
                 continue;
             }
-            seen.push((h, sure, until));
+            seen.push((h, sure, until, filled));
             let before_take = |p: (usize, usize)| until.map_or(true, |t| comes_before(p, t));
-            for &(v, at, put, c) in &moves_in {
-                if at.root != h.root || !at.overlaps(h) || !put_before(put) || !before_take(put) {
+            let before_read = |p: (usize, usize)| filled.map_or(true, |f| reaches(p, f));
+            for &(v, at, put, c, read) in &moves_in {
+                if at.root != h.root || !at.overlaps(h) || !put_before(put) || !before_take(put) || !before_read(put) {
                     continue;
                 }
                 // `m.insert(k, v)` hands back the value it replaced, never `v`.
@@ -1912,6 +1950,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 let sure = if lost { LinkLoss::ElementFreed } else { sure };
                 let cap = |how: LinkLoss| if sure == LinkLoss::RackFreed { how } else { LinkLoss::ElementFreed };
                 let v = came_from(v);
+                let read = (read != put).then_some(read);
                 let mut inside = vec![v];
                 let mut i = 0;
                 while i < inside.len() {
@@ -1930,8 +1969,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     for (&r, &how) in took.get(&u).into_iter().flatten() {
                         keep(&mut held, r, cap(how));
                     }
-                    todo.push((spot(u).at, sure, None));
-                    todo.extend(field_taken(u).map(|(r, t)| (r, sure, Some(t))));
+                    todo.push((spot(u).at, sure, None, if u == v { read } else { None }));
+                    todo.extend(field_taken(u).map(|(r, t)| (r, sure, Some(t), None)));
                 }
             }
         }
@@ -2156,7 +2195,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         };
         let outer = Spot { nested: false, ..outer };
         let mut gone = Vec::new();
-        for &(v, c, put, _, put_elem) in &put_in {
+        for &(v, c, put, _, put_elem, read) in &put_in {
             if c.at.root != outer.at.root || !reaches(put, at) {
                 continue;
             }
@@ -2173,7 +2212,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             if !may_be {
                 continue;
             }
-            gone.extend(element_racks(v, put, at));
+            gone.extend(element_racks(v, read, at));
         }
         gone
     };
@@ -2220,9 +2259,17 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 let p = frame.place(c.local_id);
                 let (off, len) = if p.dynamic { (0, u32::MAX) } else { (p.off.saturating_add(off), len) };
                 let here = Region { root: known.root(p.root), block: p.block, off, len };
-                for &(v, c, put, _, _) in &put_in {
-                    if c.at.root == here.root && c.at.overlaps(here) && reaches(put, at) {
-                        gone.extend(element_racks(v, put, at));
+                // A captured variable given several values empties the
+                // vector it holds when the closure runs (#3054).
+                // Only what went in before the variable got the vector
+                // from that root.
+                let held: Vec<(Region, (usize, usize))> = match (p.dynamic, off) {
+                    (false, 0) => roots_at(p.root, at).into_iter().map(|(root, read)| (Region { root, ..here }, read)).collect(),
+                    _ => vec![(here, at)],
+                };
+                for &(v, c, put, _, _, read) in &put_in {
+                    if held.iter().any(|&(h, upto)| c.at.root == h.root && c.at.overlaps(h) && reaches(put, upto)) {
+                        gone.extend(element_racks(v, read, at));
                     }
                 }
                 gone.extend(links.iter().filter_map(|&l| {
