@@ -1870,13 +1870,14 @@ impl TypeChecker {
     }
 
     /// mem.heap/HP5: a `Heap<T>` going where a `T` goes is read as its
-    /// payload. Only a whole value meets a box this way, at a position with a
+    /// payload, and a `T` going where a `Heap<T>` goes is boxed by the slot.
+    /// Only a whole value meets a box this way, at a position with a
     /// direction. Inside a type nothing converts: a `Vec<Heap<i64>>` holds
     /// pointers, and read as a `Vec<i64>` it handed out addresses and freed
     /// them twice (#3088).
     ///
-    /// The payload read is recorded on the value's node, and MIR reads the
-    /// payload out exactly there. Lowering used to guess from the types at
+    /// The payload read or the boxing is recorded on the value's node, and
+    /// MIR does it exactly there. Lowering used to guess from the types at
     /// the few places it looked, and every place it didn't look (an
     /// assignment, an array element) used the box's address as the value.
     fn heap_payload_coercion(
@@ -1912,9 +1913,19 @@ impl TypeChecker {
             }
             return Ok(None);
         }
-        // Nothing goes the other way: a box is made only by `Heap(…)`
-        // (HP5a). A plain `5` given to a `Heap<i64>` slot was never boxed by
-        // lowering, so the number was used as the block's address.
+        // A `T` going where a `Heap<T>` goes is boxed by the slot, recorded
+        // on the value's node so lowering allocates there whatever the site.
+        // Boxing only at struct fields and enum payloads left an annotated
+        // `let`, an argument and a `return` using the number as the block's
+        // address. A literal never has a box type of its own: `1 + h` is not
+        // box plus box.
+        if let Type::Heap(inner) = self.ctx.apply(expected) {
+            let Some(node) = value_node else { return Ok(None) };
+            if concrete(&value_now) || literal(&value_now) {
+                self.heap_slot_boxes.insert(node);
+                return self.resolve_coercion(value_now, *inner, site, value_node, span).map(Some);
+            }
+        }
         Ok(None)
     }
 

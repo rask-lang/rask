@@ -2130,6 +2130,10 @@ impl<'a> MirLowerer<'a> {
         // payload, read here at the value so every position is covered.
         let (op, ty) = if self.ctx.heap_payload_reads.contains(&expr.id) {
             self.peel_heap_value(op, ty)
+        } else if self.ctx.heap_slot_boxes.contains(&expr.id) && !matches!(ty, MirType::Heap(_)) {
+            // A `T` the checker saw go where a `Heap<T>` goes: the slot boxes it.
+            let op = self.box_into_owned(op, &ty);
+            (op, MirType::Heap(Box::new(ty)))
         } else {
             (op, ty)
         };
@@ -5768,12 +5772,6 @@ impl<'a> MirLowerer<'a> {
                 let val_op = self.wrap_sum_field_value(
                     Some(&field_mir_ty), field_niche, &val_ty, val_op,
                 );
-                // A field declared `Owned<T>` given a `T` goes on the heap —
-                // same boundary as an enum payload declared `Owned<T>` (#705).
-                let val_op = match self.owned_payload(&fl.ty) {
-                    Some(_) => self.box_into_owned_slot(val_op, &val_ty),
-                    None => val_op,
-                };
                 self.start_at_linear_field(expr, &mut lit, &field.value);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
                     addr: lit.local,
@@ -5947,16 +5945,6 @@ impl<'a> MirLowerer<'a> {
                 let niche = self.ctx.niche_option_sentinel(&f.ty);
                 self.wrap_sum_field_value(Some(&field_ty), niche, val_ty, val)
             }
-            None => val,
-        };
-        // A payload declared `Owned<T>` is a pointer slot, and the value
-        // arriving is a `T` — OW5 lets a `T` stand where `Owned<T>` is asked
-        // for. Put it on the heap and store the pointer. Storing the value
-        // instead wrote 16 bytes of enum into an 8-byte slot, clobbering the
-        // next payload, and the recursive read came back as a tag used for an
-        // address (#705).
-        let val = match fields.get(i).and_then(|f| self.owned_payload(&f.ty)) {
-            Some(_) => self.box_into_owned_slot(val, val_ty),
             None => val,
         };
         // The field's own width: an aggregate (a string's 16 bytes, an

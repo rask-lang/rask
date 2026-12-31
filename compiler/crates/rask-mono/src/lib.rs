@@ -1429,6 +1429,7 @@ mod tests {
             extern_sigs: HashMap::new(),
             c_fn_pointers: std::collections::HashSet::new(),
             heap_payload_reads: std::collections::HashSet::new(),
+            heap_slot_boxes: std::collections::HashSet::new(),
             blanked_comptime_ifs: std::collections::HashSet::new(),
             c_contexts: std::collections::HashMap::new(),
             c_macro_calls: std::collections::HashMap::new(),

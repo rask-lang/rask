@@ -109,3 +109,25 @@ test "a pattern sees through the box" {
     let (c, d) = pair
     assert c + d == 10
 }
+
+func boxed_plus_one(x: Heap<i64>) -> i64 {
+    return *x + 1
+}
+
+func boxed(n: i64) -> Heap<i64> {
+    return n
+}
+
+// The slot boxes a plain value at every site, as `Heap(…)` would there. Only
+// struct fields and enum payloads used to, and elsewhere the number was used
+// as the block's address.
+test "a plain value given to a box slot is boxed there" {
+    let b: Heap<i64> = 5
+    ensure drop(b)
+    assert *b == 5
+    let n = 7
+    assert boxed_plus_one(n) == 8
+    let r = boxed(41)
+    ensure drop(r)
+    assert *r + 1 == 42
+}
