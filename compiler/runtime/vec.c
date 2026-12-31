@@ -40,6 +40,10 @@ struct RaskVec {
     // Whether elements hold links inside them (`Vec<Cursor>`): 0 not asked
     // yet, 1 no, 2 yes. Asked of the element map once.
     int32_t links;
+    // Held inside a map key: the map's records cover its links and nothing
+    // registers the vector itself, or a delete would change the key in place
+    // (#3066).
+    int32_t in_key;
 };
 
 static void vec_check_no_borrows(const RaskVec *v, const char *op);
@@ -683,9 +687,18 @@ static void clone_step(void) {
             return;
         }
         case RASK_CLONE_MAP: {
-            int64_t at = rask_map_retain_from((RaskMap *)w.copy, w.next);
+            RaskMap *m = (RaskMap *)w.copy;
+            int64_t at = rask_map_retain_from(m, w.next);
             if (at < 0) {
                 clone_len--;
+                // The copy holds the source's links, and the rack has to hear
+                // about it or a delete leaves the copy naming a freed node
+                // (#1972). Recorded once the entries are the copy's own: before
+                // that a key still holds the source's vectors, whose copies
+                // record themselves as they are made and are taken over here.
+                if (rask_map_values_are_links(m) || rask_map_keys_hold_links(m)) {
+                    rask_link_register_map(m);
+                }
                 return;
             }
             clone_work[top].next = at + 1;
@@ -1521,6 +1534,14 @@ void rask_vec_iter_end(RaskVec *v, RaskVecCursor *c, int64_t forget) {
             return;
         }
     }
+}
+
+void rask_vec_set_in_key(RaskVec *v, int32_t on) {
+    if (v) v->in_key = on;
+}
+
+int32_t rask_vec_in_key(const RaskVec *v) {
+    return v ? v->in_key : 0;
 }
 
 // clone: a copy of the Vec. Nested containers and closures are copied too;
