@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import libpkg
+
+struct Pen {
+    n: i64
+}
+
+Pen implements libpkg.Writer {
+    func put(self) -> i64 {
+        return self.n
+    }
+}
+
+func boxw<T: libpkg.Writer>(take t: T) -> any libpkg.Writer {
+    return t as any libpkg.Writer
+}
+
+func main() {
+    let w = boxw(Pen(n: 7))
+    println("{w.put()}")
+}

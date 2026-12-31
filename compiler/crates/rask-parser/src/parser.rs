@@ -1636,7 +1636,7 @@ impl Parser {
             // `[T]`: a run of elements with its length known at run time
             // (type.arrays/AR1).
             if self.match_token(&TokenKind::RBracket) {
-                return Ok(TypeExpr::ArrayView(Box::new(elem_ty)));
+                return Ok(self.parse_optional_suffix(TypeExpr::ArrayView(Box::new(elem_ty))));
             }
             self.expect(&TokenKind::Semi)?;
             let size = match self.current_kind().clone() {
@@ -1655,7 +1655,9 @@ impl Parser {
                 )),
             };
             self.expect(&TokenKind::RBracket)?;
-            return Ok(TypeExpr::Array { elem: Box::new(elem_ty), len: size });
+            // `[T; N]?` is an optional array, as `(A, B)?` is an optional
+            // tuple (#3139).
+            return Ok(self.parse_optional_suffix(TypeExpr::Array { elem: Box::new(elem_ty), len: size }));
         }
 
         if let TokenKind::Int(n, _) = self.current_kind().clone() {

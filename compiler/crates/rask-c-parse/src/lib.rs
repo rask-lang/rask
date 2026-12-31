@@ -101,6 +101,9 @@ pub struct CField {
     /// C wrote no name; `name` is made up (`anon2`, `pad3`), and C reaches
     /// the member's own fields directly.
     pub unnamed: bool,
+    /// `aligned(N)` on the member, when it moves it: past its type's own
+    /// alignment, or any in a packed record. Rask's field `@align(N)`.
+    pub align: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

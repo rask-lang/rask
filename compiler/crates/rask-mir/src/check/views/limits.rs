@@ -15,12 +15,12 @@
 //! - a value handed to a receiver that keeps it (`v.push(n)`) limits the
 //!   receiver.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rask_ast::ty::ParamMode;
 
 use super::Frame;
-use crate::check::error::Limiter;
+use crate::check::error::{ClosureEscape, Limiter};
 use crate::check::{keeps_arg, Finding, Modes};
 use crate::{LocalId, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind, MirType};
 
@@ -198,12 +198,13 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         if callee.shape.is_some() {
             j == 0 && !keeps_arg(modes, callee, 0)
         } else {
-            modes.of(callee).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate))
+            modes.of(callee).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate)) && modes.holds_frame_pointer(callee, j)
         }
     };
     // `(container, value)` for each kept argument a call may store in each
     // container it was lent.
-    let call_stores = |callee: &crate::FunctionRef, args: &[MirOperand]| -> Vec<(LocalId, LocalId)> {
+    // (variable stored into, the place named at the call, value kept)
+    let call_stores = |callee: &crate::FunctionRef, args: &[MirOperand]| -> Vec<(LocalId, LocalId, LocalId)> {
         let local = |a: &MirOperand| match a {
             MirOperand::Local(a) => Some(*a),
             _ => None,
@@ -217,7 +218,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 args.iter()
                     .enumerate()
                     .filter(move |(j, _)| *j != t && keeps_arg(modes, callee, *j))
-                    .filter_map(move |(_, a)| local(a).map(|a| (to, a)))
+                    .filter_map(move |(_, a)| local(a).map(|a| (to, recv, a)))
             })
             .collect()
     };
@@ -430,7 +431,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 }
                 // `v.push(n)`: the receiver keeps what it was handed.
                 if link.is_none() {
-                    for (to, a) in call_stores(callee, args) {
+                    for (to, _, a) in call_stores(callee, args) {
                         let kept = of(limits, a);
                         if !kept.is_empty() {
                             limits.entry(to).or_default().extend(kept);
@@ -486,6 +487,36 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
         }
         inner != outer
     };
+    // What reaches a sync box's payload: the payload address a box call
+    // hands back, a `with` binding over that, and what's read or reached
+    // through those. A value loaded out (`get`) is the frame's own. Every copy of the handle reaches what's
+    // stored there, past this frame however the handle came in.
+    let handle = |l: LocalId| matches!(ty_of(l), Some(MirType::Container(crate::ContainerKind::Handle(_))));
+    let boxed: BTreeSet<LocalId> = {
+        let mut set = BTreeSet::new();
+        loop {
+            let before = set.len();
+            for s in func.blocks.iter().flat_map(|b| &b.statements) {
+                let into = match &s.kind {
+                    MirStmtKind::Call { dst: Some(d), func: f, .. } if f.payload => Some(*d),
+                    MirStmtKind::BindPlace { dst, addr } if set.contains(addr) => Some(*dst),
+                    MirStmtKind::Assign {
+                        dst,
+                        rvalue:
+                            MirRValue::Use(MirOperand::Local(b))
+                            | MirRValue::Deref(MirOperand::Local(b))
+                            | MirRValue::Ref(b)
+                            | MirRValue::Field { base: MirOperand::Local(b), .. },
+                    } if set.contains(b) => Some(*dst),
+                    _ => None,
+                };
+                set.extend(into);
+            }
+            if set.len() == before {
+                break set;
+            }
+        }
+    };
     let carrying: BTreeSet<LocalId> = func.carrying_tasks.iter().map(|t| t.closure).collect();
     // What each task names; a lent one of these is E0982's to report.
     let named_by_task: BTreeSet<LocalId> = func.carrying_tasks.iter().flat_map(|t| t.sources.iter().map(|&(_, s)| s)).collect();
@@ -534,8 +565,10 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             // doesn't change while the borrow lasts.
             // A closure call changes what the closure, or one it's handed
             // (a `for` body run by a sequence), writes. Those closures and
-            // whatever carries them are the writers, not readers.
-            let mut writers: HashSet<LocalId> = HashSet::new();
+            // whatever carries them are writers of those parts, not readers
+            // of them; of any other part the call changes they are still
+            // readers (`run(f, mutate v)` with `f` reading `v`).
+            let mut writers: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
             let called_closure = matches!(stmt.kind, MirStmtKind::ClosureCall { .. });
             let parts = match &stmt.kind {
                 MirStmtKind::ClosureCall { closure, args, .. } => {
@@ -544,11 +577,25 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                     for c in called.filter(|c| frame.closure_fn.contains_key(c)) {
                         let wrote = footprint(c).0;
                         if !wrote.is_empty() {
-                            writers.extend(super::exclusive::holders_of(frame, program, modes, c));
+                            for h in super::exclusive::holders_of(frame, program, modes, c) {
+                                writers.entry(h).or_default().push(c);
+                            }
                             parts.extend(wrote.into_iter().map(|r| (r, (c != *closure).then_some(*closure))));
                         }
                     }
                     parts
+                }
+                // A closure handed to a function may run there
+                // (`run(|| s.a = …)`): it writes, it doesn't read.
+                MirStmtKind::Call { args, .. } | MirStmtKind::InterfaceCall { args, .. } => {
+                    for c in args.iter().filter_map(crate::analysis::uses::operand_local).filter(|c| frame.closure_fn.contains_key(c)) {
+                        if !footprint(c).0.is_empty() {
+                            for h in super::exclusive::holders_of(frame, program, modes, c) {
+                                writers.entry(h).or_default().push(c);
+                            }
+                        }
+                    }
+                    frame.changes(stmt, replaces, modes).into_iter().map(|r| (r, None)).collect()
                 }
                 _ => frame.changes(stmt, replaces, modes).into_iter().map(|r| (r, None)).collect(),
             };
@@ -560,7 +607,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 let here = crate::analysis::uses::stmt_uses(stmt);
                 let mut holders: Vec<_> = state.limits.iter().filter(|(h, lims)| {
                     **h != changed
-                        && !writers.contains(h)
+                        && !writers.get(h).is_some_and(|cs| cs.iter().any(|c| writes(*c, part)))
                         && !(called_closure && writes(**h, part))
                         && (live.contains(h) || here.contains(h))
                         && lims.iter().any(|lim| lim.0 == changed && !lim.1 && reaches(lim, part))
@@ -587,62 +634,30 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 }
                 found.push(Finding::PointedAtChanged { changed: frame.name_of(changed).unwrap_or_default(), holder, in_body, at: stmt.span });
             }
-            // A closure that goes to another task, carried by a task that
-            // leaves its block or sent on a channel, may run after anything
-            // this frame or its caller holds is gone, so it can't point at
-            // any of it (mem.closures/CV3, conc.async/S5). `g` moved in
-            // carries what it captured; `g.clone()` points where `g` does.
-            let crossing: Vec<LocalId> = match &stmt.kind {
-                MirStmtKind::ClosureCreate { dst, captures, .. } if carrying.contains(dst) => {
-                    captures.iter().map(|c| c.local_id).collect()
-                }
-                MirStmtKind::Call { func: callee, args, .. } if callee.effects().crosses_task => args
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, _)| keeps_arg(modes, callee, *j))
-                    .filter_map(|(_, a)| crate::analysis::uses::operand_local(a))
-                    .collect(),
-                _ => Vec::new(),
-            };
-            for value in crossing {
-                let named_as = root(value);
-                for (limit, link, _, _) in of(&state.limits, value) {
-                    // A lent value the task names is E0982's; a Copy value
-                    // captured is the closure's own copy.
-                    if link || named_as == Some(limit) || named_by_task.contains(&limit) || copied.contains(&limit) || !seen.insert((stmt.span.start, limit, None)) {
-                        continue;
-                    }
-                    found.push(Finding::OutlivesLimit {
-                        value: named_as.and_then(|r| frame.name_of(r)),
-                        limit: frame.name_of(limit).unwrap_or_default(),
-                        limiter: limiter(limit),
-                        into: None,
-                        caller: false,
-                        task: true,
-                        link: false,
-                        carried: false,
-                        at: stmt.span,
-                    });
-                }
-            }
-            let stored: Vec<(LocalId, LocalId)> = match &stmt.kind {
-                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => vec![(*dst, *v)],
-                MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => vec![(frame.place(*addr).root, *v)],
+            // (variable stored into, the place named, value)
+            let stored: Vec<(LocalId, LocalId, LocalId)> = match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => vec![(*dst, *dst, *v)],
+                MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => vec![(frame.place(*addr).root, *addr, *v)],
                 // `v.push(g)` stores `g` in `v` as much as `v[0] = g` does.
-                MirStmtKind::Call { dst, func: callee, args } if dst.and_then(ty_of).and_then(can_hold).is_none() => {
+                MirStmtKind::Call { func: callee, args, .. } => {
                     call_stores(callee, args)
                 }
                 _ => Vec::new(),
             };
-            for (target, value) in stored {
+            for (target, through, value) in stored {
                 let outer = captured.contains(&target);
                 let lent = lent_out(target);
-                if named(target) || outer {
+                // The target is the variable the place roots in, so a box
+                // reached through a field (`app.s.set(..)`, or a `with` over
+                // it) shows only in the place named at the store.
+                let in_box = boxed.contains(&target) || boxed.contains(&through) || handle(target) || handle(through);
+                if named(target) || outer || in_box {
                     for (limit, link, via, _) in of(&state.limits, value) {
-                        // A `mutate` parameter is the caller's variable: a
-                        // closure stored in it outlives everything this frame
-                        // can name but the parameter itself.
-                        let ends_first = if lent && !link {
+                        // A `mutate` parameter is the caller's variable, and a
+                        // box's payload is every handle's: a closure stored in
+                        // either outlives everything this frame can name but
+                        // the target itself.
+                        let ends_first = if (lent || in_box) && !link {
                             limit != target && !copied.contains(&limit)
                         } else if outer {
                             dies(limit)
@@ -659,12 +674,66 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                             limiter: limiter(limit),
                             into: frame.name_of(target),
                             caller: lent && !link,
-                            task: false,
+                            away: (in_box && !lent && !link).then_some(ClosureEscape::Boxed),
                             link,
                             carried: link && ty_of(value).and_then(can_hold) != Some(true),
                             at: stmt.span,
                         });
                     }
+                }
+            }
+            // A closure that goes to another task, carried by a task that
+            // leaves its block or sent on a channel, may run after anything
+            // this frame or its caller holds is gone, so it can't point at
+            // any of it (mem.closures/CV3, conc.async/S5). `g` moved in
+            // carries what it captured; `g.clone()` points where `g` does.
+            // A declared function that takes an argument may do the same with
+            // it, whatever else it does with it: store it in a `mutate`
+            // argument or hand it back as well. Only the signature speaks for
+            // the callee, so a pointing value can't be taken at all. A taken
+            // `Sequence` is the chain the callee drives, limited to what it
+            // walks (type.sequence/SEQ12). Runs after the store check, whose
+            // wording names where the value went.
+            let crossing: Vec<(LocalId, ClosureEscape)> = match &stmt.kind {
+                MirStmtKind::ClosureCreate { dst, captures, .. } if carrying.contains(dst) => {
+                    captures.iter().map(|c| (c.local_id, ClosureEscape::Task)).collect()
+                }
+                MirStmtKind::Call { func: callee, args, .. } if callee.effects().crosses_task => args
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| keeps_arg(modes, callee, *j))
+                    .filter_map(|(_, a)| crate::analysis::uses::operand_local(a))
+                    .map(|a| (a, ClosureEscape::Task))
+                    .collect(),
+                MirStmtKind::Call { func: callee, args, .. } if callee.shape.is_none() => args
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| modes.of(callee).is_some_and(|m| m.get(*j) == Some(&ParamMode::Take)))
+                    .filter(|(j, _)| !modes.sequence(callee, *j))
+                    .filter_map(|(_, a)| crate::analysis::uses::operand_local(a))
+                    .map(|a| (a, ClosureEscape::Taken))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for (value, away) in crossing {
+                let named_as = root(value);
+                for (limit, link, _, _) in of(&state.limits, value) {
+                    // A lent value the task names is E0982's; a Copy value
+                    // captured is the closure's own copy.
+                    if link || named_as == Some(limit) || named_by_task.contains(&limit) || copied.contains(&limit) || !seen.insert((stmt.span.start, limit, None)) {
+                        continue;
+                    }
+                    found.push(Finding::OutlivesLimit {
+                        value: named_as.and_then(|r| frame.name_of(r)),
+                        limit: frame.name_of(limit).unwrap_or_default(),
+                        limiter: limiter(limit),
+                        into: None,
+                        caller: false,
+                        away: Some(away),
+                        link: false,
+                        carried: false,
+                        at: stmt.span,
+                    });
                 }
             }
             step(&mut state.limits, &stmt.kind);
@@ -688,7 +757,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                 limiter: limiter(limit),
                 into: None,
                 caller: false,
-                task: false,
+                away: None,
                 link,
                 carried: link && ty_of(*v).and_then(can_hold) != Some(true),
                 at: b.terminator.span,

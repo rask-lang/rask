@@ -9,10 +9,10 @@
 use rask_ast::decl::DeclKind;
 use rask_types::RuntimeHandle;
 
-/// The compiler-provided types (mem.shared-rack-heap, BX1–BX4). They have no
-/// declaration, so no `TypeId`: the checker can only spell them.
+/// The compiler-provided types the checker can only spell (mem.shared-rack-heap,
+/// BX1–BX4): no declaration, so no `TypeId`. `Heap<T>` is not here; it is a
+/// `Type::Heap` of its own, so a program's own `Heap` can't be taken for it.
 const COMPILER_PROVIDED: &[(&str, RuntimeHandle<'static>)] = &[
-    ("Heap", RuntimeHandle { release: None, niche: false }),
     // Only ever named to make a pair of ends; the ends are the values.
     ("Channel", RuntimeHandle { release: None, niche: false }),
 ];
@@ -79,7 +79,6 @@ mod tests {
 
     #[test]
     fn compiler_provided_types_are_handles() {
-        assert!(spelled_handle("Heap").is_some());
         assert!(spelled_handle("Channel").is_some());
     }
 

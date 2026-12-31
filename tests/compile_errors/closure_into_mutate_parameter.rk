@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
+import sync.Shared
+import sync.Local
+
 // A closure pointing at a borrowed parameter, stored in a `mutate` parameter
 // (E0862, SL4, SL5).
 //
@@ -65,6 +68,92 @@ func keep_taken(take f: func() -> i64, mutate v: Vec<func() -> i64>) {
     v.push(|| f())
 }
 
+// A `Shared` is the caller's too, even when only lent: every handle to it
+// reads what was pushed, after `f` or `w` is gone (#3058).
+func stash(s: Shared<Vec<func() -> i64>>, f: func() -> i64) {
+    with s.write() as v {
+        // ERROR: E0862 — a closure over the lent `f` stored in a `Shared`
+        v.push(|| f() + 0)
+    }
+}
+
+func stash_clone(s: Shared<Vec<func() -> i64>>, f: func() -> i64) {
+    with s.write() as v {
+        // ERROR: E0862 — a clone of the lent `f`, the same
+        v.push(f.clone())
+    }
+}
+
+func stash_local(s: Shared<Vec<func() -> i64>>) {
+    let w = Vec.from([1])
+    let g = || w[0]
+    with s.write() as v {
+        // ERROR: E0862 — a clone of a closure over the local `w`
+        v.push(g.clone())
+    }
+}
+
+// These compile: the stored closure owns what it reaches.
+func stash_taken(s: Shared<Vec<func() -> i64>>, take f: func() -> i64, n: i64) {
+    with s.write() as v {
+        v.push(f)
+        v.push(|| n + 1)
+    }
+}
+
+struct App {
+    s: Shared<Vec<func() -> i64>>,
+}
+
+func stash_field(app: App) {
+    let w = Vec.from([1])
+    let g = || w[0]
+    with app.s.write() as v {
+        // ERROR: E0862 — the same, with the box reached through a field
+        v.push(g.clone())
+    }
+}
+
+func replace_local(mutate out: Vec<func() -> i64>) {
+    let w = Vec.from([1])
+    let g = || w[0]
+    // ERROR: E0862 — an index assignment stores as much as a push
+    out[0] = g.clone()
+}
+
+func insert_local(mutate out: Map<i64, func() -> i64>) {
+    let w = Vec.from([1])
+    let g = || w[0]
+    // ERROR: E0862 — and so does a map insert
+    out.insert(1, g.clone())
+}
+
+func replace_boxed(s: Shared<Vec<func() -> i64>>) {
+    let w = Vec.from([1])
+    let g = || w[0]
+    with s.write() as v {
+        // ERROR: E0862 — an index assignment into a box's payload
+        v[0] = g.clone()
+    }
+}
+
+struct Slot {
+    s: Shared<func() -> i64, Local>,
+}
+
+func set_field(slot: Slot) {
+    let w = Vec.from([1])
+    let g = || w[0]
+    // ERROR: E0862 — `set` on a box reached through a field
+    slot.s.set(g.clone())
+}
+
+// A closure loaded out of a box is the frame's own copy.
+func call_boxed(s: Shared<func() -> i64, Local>) -> i64 {
+    let f = s.get()
+    return f()
+}
+
 func main() {
     mut v: Vec<func() -> i64> = Vec.new()
     keep(|| 3, mutate v)
@@ -80,4 +169,17 @@ func main() {
     println("{clone_locally(|| w.len().to<i64>()!)}")
     let back = clone_back(|| w.len().to<i64>()!)
     println("{v[0]()} {g()} {(h.cb)()} {back()}")
+    let s: Shared<Vec<func() -> i64>> = Shared.new(Vec.new())
+    stash(s.clone(), || w.len().to<i64>()!)
+    stash_clone(s.clone(), || 1)
+    stash_local(s.clone())
+    stash_field(App(s: s.clone()))
+    replace_local(mutate v)
+    mut m: Map<i64, func() -> i64> = Map.new()
+    insert_local(mutate m)
+    replace_boxed(s.clone())
+    stash_taken(s, || 2, 3)
+    let one: Shared<func() -> i64, Local> = Shared.local(|| 1)
+    println("{call_boxed(one.clone())}")
+    set_field(Slot(s: one))
 }

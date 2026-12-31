@@ -398,6 +398,8 @@ impl TypeChecker {
             // UnresolvedGeneric: resolve element field access through first
             // type arg. Handles vec[i].field where vec type wasn't fully
             // resolved during inference.
+            // A block's field is its payload's (mem.shared-rack-heap/HP5).
+            Type::Heap(inner) => self.resolve_field((**inner).clone(), field, expected, span, self_type),
             Type::UnresolvedGeneric { args, .. } => {
                 if let Some(GenericArg::Type(elem)) = args.first() {
                     let elem_ty = self.resolve_named(elem);
@@ -774,7 +776,7 @@ impl TypeChecker {
         }
         match ty {
             Type::Tuple(parts) => parts.iter().for_each(|t| self.clone_walk_key(t, out)),
-            Type::Array { elem, .. } => self.clone_walk_key(elem, out),
+            Type::Array { elem, .. } | Type::Heap(elem) => self.clone_walk_key(elem, out),
             Type::Result { ok, err } => {
                 self.clone_walk_key(ok, out);
                 self.clone_walk_key(err, out);
@@ -800,7 +802,7 @@ impl TypeChecker {
         }
         match ty {
             Type::Tuple(parts) => parts.iter().find_map(|t| self.uncloneable_newtype_part_in(t, seen)),
-            Type::Array { elem, .. } => self.uncloneable_newtype_part_in(elem, seen),
+            Type::Array { elem, .. } | Type::Heap(elem) => self.uncloneable_newtype_part_in(elem, seen),
             Type::Result { ok, err } => {
                 self.uncloneable_newtype_part_in(ok, seen).or_else(|| self.uncloneable_newtype_part_in(err, seen))
             }
@@ -896,6 +898,7 @@ impl TypeChecker {
             Type::Tuple(_) | Type::Array { .. } | Type::SimdVector { .. } => false,
             // Bytes aren't text (std.bytes/BY6).
             Type::Bytes => false,
+            Type::Heap(inner) => self.is_displayable(inner),
             Type::UnresolvedGeneric { name, .. } => !matches!(
                 name.as_str(),
                 "Vec" | "Map" | "Set" | "Rack"
@@ -4625,6 +4628,7 @@ impl TypeChecker {
         };
         match (&a, &b) {
             (Type::Generic { base: b1, args: x }, Type::Generic { base: b2, args: y }) => b1 == b2 && generic_args(x, y, bound),
+            (Type::Heap(x), Type::Heap(y)) => self.could_coincide(x, y, params, bound),
             (Type::UnresolvedGeneric { name: n1, args: x }, Type::UnresolvedGeneric { name: n2, args: y }) => {
                 n1 == n2 && generic_args(x, y, bound)
             }
@@ -4696,6 +4700,7 @@ impl TypeChecker {
             (Type::Generic { base: b1, args: x }, Type::Generic { base: b2, args: y }) => {
                 if b1 != b2 { Some(false) } else { generic_args(x, y) }
             }
+            (Type::Heap(x), Type::Heap(y)) => self.shape_fits(x, y, own),
             (Type::UnresolvedGeneric { name: n1, args: x }, Type::UnresolvedGeneric { name: n2, args: y }) => {
                 if n1 != n2 { Some(false) } else { generic_args(x, y) }
             }

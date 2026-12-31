@@ -71,3 +71,56 @@ test "align raises the alignment and pads the size to it" {
     let raw: [u8; 16] = unsafe { transmute(line) }
     assert raw[0] == 3
 }
+
+// A field's `@align(N)` is C's `aligned(N)` on a member: in C order, the
+// field starts at a multiple of N and the struct is aligned to N.
+@layout(C)
+struct Request {
+    tag: u8
+    @align(16) payload: u64
+    tail: u8
+}
+
+// In a packed struct it can lower a field's alignment as well as raise it.
+@layout(C)
+@packed
+struct Header {
+    kind: u8
+    @align(2) len: u32
+    crc: u64
+}
+
+test "a field's @align places it and aligns the struct" {
+    let fields = reflect.fields<Request>()
+    assert fields[1].offset == 16
+    assert fields[2].offset == 24
+    assert reflect.size_of<Request>() == 32
+    assert reflect.align_of<Request>() == 16
+    let r = Request(tag: 1, payload: 77, tail: 2)
+    assert r.payload + r.tail as u64 == 79
+}
+
+test "a field's @align in a packed struct sets its alignment" {
+    let fields = reflect.fields<Header>()
+    assert fields[1].offset == 2
+    assert fields[2].offset == 6
+    assert reflect.size_of<Header>() == 14
+    assert reflect.align_of<Header>() == 2
+}
+
+// `@packed @align(N)` is C's `packed, aligned(N)`: the fields stay back to
+// back, and the struct is aligned to N with its size rounded up to it.
+@layout(C)
+@packed
+@align(8)
+struct Frame {
+    kind: u8
+    len: u32
+}
+
+test "a packed struct can still be aligned" {
+    let fields = reflect.fields<Frame>()
+    assert fields[1].offset == 1
+    assert reflect.size_of<Frame>() == 8
+    assert reflect.align_of<Frame>() == 8
+}

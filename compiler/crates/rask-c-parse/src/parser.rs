@@ -43,12 +43,15 @@ fn pointer_depth(ty: &CType) -> usize {
 /// fields, which a field's attribute can't see from here. `long` has none:
 /// it's 4 bytes on Windows and 8 elsewhere, and bindc's output is the same
 /// for both.
-fn natural_align(ty: &CType) -> Option<u64> {
+pub(crate) fn natural_align(ty: &CType) -> Option<u64> {
     Some(match ty {
         CType::Char | CType::SignedChar | CType::UnsignedChar | CType::Bool => 1,
         CType::Short | CType::UnsignedShort => 2,
-        CType::Int | CType::UnsignedInt | CType::Float | CType::EnumTag(_) => 4,
-        CType::LongLong | CType::UnsignedLongLong | CType::Double => 8,
+        // Not an enum: a packed or wide one isn't 4 bytes, and only the
+        // translation knows which it is.
+        CType::Int | CType::UnsignedInt | CType::Float => 4,
+        // `long` is 8 bytes on the LP64 targets Rask builds for, as `c_long` is.
+        CType::Long | CType::UnsignedLong | CType::LongLong | CType::UnsignedLongLong | CType::Double => 8,
         CType::SizeT | CType::SSizeT | CType::IntPtr { .. } | CType::Pointer(_) | CType::FuncPtr { .. } => 8,
         CType::FixedInt { bits, .. } => (*bits as u64 / 8).max(1),
         CType::Const(inner) | CType::Array(inner, _) => return natural_align(inner),
@@ -60,35 +63,49 @@ fn natural_align(ty: &CType) -> Option<u64> {
 /// declared.
 struct FieldAttr {
     attr: LayoutAttr,
-    types: Vec<CType>,
+    /// The fields its declaration declared: `fields[first..end]`.
+    first: usize,
+    end: usize,
 }
 
 /// What a record's own attributes and its fields' ask of its layout, and
 /// whether Rask can say it (TM9). Rask has `@align(N)` and `@packed` on a
-/// struct, not both, not on a union, and nothing on a field.
-fn record_layout(attr: LayoutAttr, fields: &[FieldAttr], has_bits: bool, is_struct: bool) -> CLayout {
+/// struct and `@align(N)` on a field of one. A field's alignment that
+/// changes nothing is dropped from it, so the binding says only what
+/// matters.
+fn record_layout(attr: LayoutAttr, attrs: &[FieldAttr], fields: &mut [CField], is_struct: bool) -> CLayout {
     let mut layout = CLayout { align: attr.align, packed: attr.packed, unsupported: None };
     let why = if attr.unknown_align {
         Some("its alignment isn't a plain number of bytes".to_string())
-    } else if attr.packed && has_bits {
+    } else if attr.packed && has_bits(fields) {
         // A packed record's bitfields share bytes with their neighbours
         // across type boundaries; Rask lays bitfields out in whole units.
         Some("it's packed and has bitfields, which Rask can't lay out the way C does".to_string())
-    } else if attr.packed && attr.align.is_some() {
-        Some("it's packed and aligned at once, which Rask's `@packed` and `@align` can't both say".to_string())
     } else if !is_struct && !attr.is_none() {
         Some("a union with its own alignment, which Rask can't give one".to_string())
     } else {
-        fields.iter().find_map(|f| {
+        attrs.iter().find_map(|f| {
+            let declared = &mut fields[f.first..f.end];
             if f.attr.unknown_align {
                 return Some("a field's alignment isn't a plain number of bytes".to_string());
             }
             if let Some(n) = f.attr.align {
                 // Asking for no more than the type already has changes
                 // nothing, unless the record is packed.
-                let covered = !attr.packed && f.types.iter().all(|t| natural_align(t).is_some_and(|a| a >= n));
+                // A bitfield is never covered: C starts it at a fresh multiple
+                // of N, where it would otherwise share its neighbour's unit.
+                let covered = !attr.packed
+                    && declared.iter().all(|d| d.bit_width.is_none() && natural_align(&d.ty).is_some_and(|a| a >= n));
                 if !covered {
-                    return Some(format!("a field aligned to {} bytes, which Rask can't ask of a field", n));
+                    if !is_struct {
+                        return Some(format!("a union field aligned to {} bytes, which Rask can't ask of one", n));
+                    }
+                    if declared.iter().any(|d| d.bit_width.is_some()) {
+                        return Some(format!("a bitfield aligned to {} bytes, which Rask can't ask of one", n));
+                    }
+                }
+                for d in declared.iter_mut() {
+                    d.align = if covered { None } else { Some(n as u32) };
                 }
             }
             if f.attr.packed && !attr.packed {
@@ -967,7 +984,8 @@ impl CParser {
         self.expect(&CTokenKind::RBrace)?;
         attr.merge(self.take_layout(self.pos));
 
-        let layout = record_layout(attr, &field_attrs, has_bits(&fields), is_struct);
+        let mut fields = fields;
+        let layout = record_layout(attr, &field_attrs, &mut fields, is_struct);
         let decl = CStructDecl {
             tag: tag.clone(),
             fields,
@@ -1060,7 +1078,8 @@ impl CParser {
                     (None, None) => None,
                 };
                 if let Some((adopted, naming)) = named {
-                    let mut layout = record_layout(attr, &field_attrs, has_bits(&decl.fields), is_struct);
+                    let mut fields = decl.fields;
+                    let mut layout = record_layout(attr, &field_attrs, &mut fields, is_struct);
                     if named_after && layout.unsupported.is_none() {
                         layout.unsupported = Some(
                             "its typedef name carries a layout attribute, which aligns the name without rounding its size the way Rask's `@align` does".to_string(),
@@ -1068,7 +1087,7 @@ impl CParser {
                     }
                     let named_decl = CStructDecl {
                         tag: Some(adopted.clone()),
-                        fields: decl.fields,
+                        fields,
                         is_forward: false,
                         naming,
                         layout,
@@ -1140,7 +1159,8 @@ impl CParser {
         let (fields, field_attrs) = fields?;
         self.expect(&CTokenKind::RBrace)?;
         attr.merge(self.take_layout(self.pos));
-        let layout = record_layout(attr, &field_attrs, has_bits(&fields), is_struct);
+        let mut fields = fields;
+        let layout = record_layout(attr, &field_attrs, &mut fields, is_struct);
         let decl = CStructDecl { tag: Some(tag.clone()), fields, is_forward: false, naming, layout };
         self.nested.push(CItem {
             decl: if is_struct { CDecl::Struct(decl) } else { CDecl::Union(decl) },
@@ -1186,7 +1206,6 @@ impl CParser {
                 break;
             }
             let start = self.pos;
-            let first = fields.len();
 
             let ty = match self.parse_type_specifier() {
                 Ok(ty) => ty,
@@ -1195,9 +1214,15 @@ impl CParser {
                     continue;
                 }
             };
+            // Up to the first declarator's name, what a nested record didn't
+            // take is every declarator's: `int __attribute__((aligned(8))) a, b;`
+            // aligns both. One after a declarator is that one's alone.
+            let shared = self.take_layout_between(start, self.pos + 1);
 
             // Parse one or more field declarators
             loop {
+                let declarator = self.pos;
+                let first = fields.len();
                 let (field_ty, mut name) = self.parse_declarator(ty.clone())?;
 
                 let bit_width = if self.match_token(&CTokenKind::Colon) {
@@ -1222,7 +1247,15 @@ impl CParser {
                     }
                 }
                 if !name.is_empty() {
-                    fields.push(CField { name, ty: field_ty, bit_width, unnamed });
+                    fields.push(CField { name, ty: field_ty, bit_width, unnamed, align: None });
+                }
+
+                // Through the `,` or `;` that ends it, which an attribute
+                // right after the declarator hangs on.
+                let mut attr = shared;
+                attr.merge(self.take_layout_between(declarator, self.pos + 1));
+                if !attr.is_none() && fields.len() > first {
+                    attrs.push(FieldAttr { attr, first, end: fields.len() });
                 }
 
                 if !self.match_token(&CTokenKind::Comma) {
@@ -1231,13 +1264,6 @@ impl CParser {
             }
 
             self.expect(&CTokenKind::Semi)?;
-            // Wherever in the declaration it was written, what's left once
-            // a nested record took its own is the field's.
-            let attr = self.take_layout_between(start, self.pos);
-            if !attr.is_none() {
-                let types = fields[first..].iter().map(|f: &CField| f.ty.clone()).collect();
-                attrs.push(FieldAttr { attr, types });
-            }
         }
         Ok((fields, attrs))
     }

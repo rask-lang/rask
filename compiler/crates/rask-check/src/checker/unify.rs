@@ -29,6 +29,7 @@ fn literal_fits(kind: super::inference::LiteralKind, ty: &Type) -> bool {
             kind == LiteralKind::Integer
         }
         Type::F32 | Type::F64 => true,
+        Type::Heap(inner) => literal_fits(kind, inner),
         Type::Var(_)
         | Type::UnresolvedNamed(_)
         | Type::UnresolvedGeneric { .. }
@@ -584,9 +585,29 @@ impl TypeChecker {
         // the success side no type unless a caller's handler supplied one,
         // and `g(s) catch e => { return }` was E0361 (#3107). Any other has
         // nothing to check.
+        //
+        // A `*x` whose operand nothing ever described is a raw read: not
+        // knowing isn't the same as knowing it's safe.
         let shapes = std::mem::take(&mut self.deferred_shapes);
         for c in shapes {
             match c {
+                TypeConstraint::Deref { operand, result, span, in_unsafe, assign_target } => {
+                    if !matches!(self.ctx.apply(&operand), Type::Var(_)) {
+                        let c = TypeConstraint::Deref { operand, result, span, in_unsafe, assign_target };
+                        if let Err(e) = self.solve_constraint(c) {
+                            self.errors.push(e);
+                        }
+                        continue;
+                    }
+                    self.note_pointer_deref(span, in_unsafe, assign_target);
+                    let pointee = self.ctx.fresh_var();
+                    let read = self
+                        .unify(&operand, &Type::RawPtr(Box::new(pointee.clone())), span)
+                        .and_then(|_| self.unify(&result, &pointee, span));
+                    if let Err(e) = read {
+                        self.errors.push(e);
+                    }
+                }
                 TypeConstraint::Coerce { value, target, span, .. } => {
                     if !matches!(self.ctx.apply(&value), Type::Var(_)) {
                         continue;
@@ -722,7 +743,7 @@ impl TypeChecker {
                     || rask_stdlib::mir_metadata::stdlib_type_names().contains(name)
             }
             // A wrapper is only as settled as what it wraps.
-            Type::RawPtr(inner) => self.names_a_concrete_type(inner),
+            Type::RawPtr(inner) | Type::Heap(inner) => self.names_a_concrete_type(inner),
             Type::ArrayView(inner) => self.names_a_concrete_type(inner),
             Type::Result { ok, err } => {
                 self.names_a_concrete_type(ok) && self.names_a_concrete_type(err)
@@ -736,6 +757,9 @@ impl TypeChecker {
     /// Their arguments unify (or don't) on their own; the names agreeing is
     /// enough to say this isn't the mismatch this pass is looking for.
     fn same_named_type(a: &Type, b: &Type) -> bool {
+        if matches!((a, b), (Type::Heap(_), Type::Heap(_))) {
+            return true;
+        }
         let name_of = |t: &Type| match t {
             Type::UnresolvedNamed(n) => Some(n.clone()),
             Type::UnresolvedGeneric { name, .. } => Some(name.clone()),
@@ -1424,7 +1448,14 @@ impl TypeChecker {
                 self.note_pointer_deref(span, in_unsafe, assign_target);
                 (**inner).clone()
             }
-            Type::Var(_) if !self.final_shape_pass => {
+            // Still open: wait. The operand may be a call to an unannotated
+            // function whose copy is only checked once every body has been
+            // walked, so the end of this body is too early to give up on it.
+            // `let b = make(5); *b` with `func make(n) { return Heap(n) }`
+            // guessed a raw pointer here and the copy's `Heap<i64>` return
+            // then clashed with `*_` (#3090). What nothing ever settles gets
+            // the raw-read answer in `settle_deferred_before_defaults`.
+            Type::Var(_) => {
                 self.ctx.add_constraint(TypeConstraint::Deref {
                     operand,
                     result,
@@ -1433,14 +1464,6 @@ impl TypeChecker {
                     assign_target,
                 });
                 return Ok(false);
-            }
-            // Nothing ever said what the operand is. Not knowing isn't the
-            // same as knowing it's safe, so it's a raw read.
-            Type::Var(_) => {
-                self.note_pointer_deref(span, in_unsafe, assign_target);
-                let pointee = self.ctx.fresh_var();
-                self.unify(&operand, &Type::RawPtr(Box::new(pointee.clone())), span)?;
-                pointee
             }
             t if matches!(t.as_option(), Some(Type::RawPtr(_))) => {
                 let inner = match t.as_option() {
@@ -1582,6 +1605,7 @@ impl TypeChecker {
     pub(super) fn coalesce_operand_can_be_absent(&self, ty: &Type) -> bool {
         match ty {
             Type::Result { .. } => true,
+            Type::Heap(inner) => self.coalesce_operand_can_be_absent(inner),
             // Nothing pinned it yet, or it's already poisoned by an earlier
             // error. Neither is a reason to add a second diagnostic. An interface
             // object is in the same class: the concrete type behind it is what
@@ -2414,7 +2438,7 @@ impl TypeChecker {
             // is refused here as `t as any Bump` is at a cast (#2323).
             if !matches!(
                 found,
-                Type::InterfaceObject { .. } | Type::Error | Type::Var(_) | Type::UnresolvedGeneric { .. }
+                Type::InterfaceObject { .. } | Type::Error | Type::Var(_) | Type::UnresolvedGeneric { .. } | Type::Heap(_)
             ) && !found.has_unsolved_var()
             {
                 return Err(self.not_boxable(&found, &interface_name, &args, span));
@@ -2471,11 +2495,14 @@ impl TypeChecker {
         // `func() -> i64`, with nothing downstream able to tell a block from
         // the value in it (#1256).
         //
-        // Two `Heap`s unify through the ordinary generic path below, so only
-        // the mixed pair peels — and not against an open variable. A variable
+        // Two `Heap`s unify their payloads, so only the mixed pair peels —
+        // and not against an open variable. A variable
         // has no `T` to accept a `Heap<T>` *as*; peeling there makes inference
         // pick the payload, so `let f = || { return b }` came out returning the
         // number rather than the block.
+        if let (Type::Heap(a), Type::Heap(b)) = (&t1, &t2) {
+            return self.unify(a, b, span);
+        }
         let peel_against = |a: &Type, b: &Type| -> Option<Type> {
             if b.heap_payload().is_some() || matches!(b, Type::Var(_)) {
                 return None;

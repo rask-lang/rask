@@ -439,16 +439,16 @@ pub enum Finding {
     /// `into` a variable that lives longer. The value is a closure or
     /// sequence pointing at it, or a link (`link`) into it as a rack;
     /// `carried`: the value holds links rather than being one.
-    /// `caller`: `into` is a `mutate` parameter. `task`: the value goes to
-    /// another task, carried by one that leaves its block or sent on a
-    /// channel.
+    /// `caller`: `into` is a `mutate` parameter. `away`: the value leaves
+    /// past every frame, to another task (`Task`) or a callee that takes it
+    /// (`Taken`).
     OutlivesLimit {
         value: Option<String>,
         limit: String,
         limiter: error::Limiter,
         into: Option<String>,
         caller: bool,
-        task: bool,
+        away: Option<error::ClosureEscape>,
         link: bool,
         carried: bool,
         at: Span,
@@ -631,6 +631,11 @@ pub(crate) fn keeps_arg(modes: &Modes, func: &crate::FunctionRef, i: usize) -> b
 /// parameter modes (what a call hands on) and the name messages give it.
 pub struct Modes {
     modes: HashMap<crate::FuncId, Vec<ParamMode>>,
+    /// Which of each function's parameters are declared `Sequence`s, by
+    /// position (`DeclaredParam::sequence`).
+    sequences: HashMap<crate::FuncId, Vec<bool>>,
+    /// Per parameter: can its declared type hold what points into a frame.
+    frame_holders: HashMap<crate::FuncId, Vec<bool>>,
     names: HashMap<crate::FuncId, String>,
     /// Each sequence loop's body (`MirFunction::seq_body`): the captures it
     /// may give away, by their offset in its environment, and where. The
@@ -663,6 +668,18 @@ impl Modes {
     /// The declared parameter modes of the program function `func` calls.
     pub fn of(&self, func: &crate::FunctionRef) -> Option<&Vec<ParamMode>> {
         self.modes.get(&func.func_id()?)
+    }
+
+    /// Is parameter `j` of the program function `func` calls a declared
+    /// `Sequence`.
+    pub fn sequence(&self, func: &crate::FunctionRef, j: usize) -> bool {
+        func.func_id().and_then(|id| self.sequences.get(&id)).is_some_and(|s| s.get(j) == Some(&true))
+    }
+
+    /// Can parameter `j` of the function `func` calls hold something that
+    /// points into a frame. Yes when the callee isn't the program's.
+    pub fn holds_frame_pointer(&self, func: &crate::FunctionRef, j: usize) -> bool {
+        func.func_id().and_then(|id| self.frame_holders.get(&id)).is_none_or(|s| s.get(j) != Some(&false))
     }
 
     /// How a message names the program function `id`: as the program
@@ -700,6 +717,22 @@ impl Modes {
 pub fn modes_of(fns: &[MirFunction]) -> Modes {
     let mut modes = Modes {
         modes: fns.iter().map(|f| (f.id, f.param_modes.clone())).collect(),
+        sequences: fns
+            .iter()
+            .map(|f| {
+                let seq = |p: &crate::MirLocal| f.declared_params.iter().any(|d| d.local == p.id && d.sequence);
+                (f.id, f.params.iter().map(seq).collect())
+            })
+            .collect(),
+        frame_holders: fns
+            .iter()
+            .map(|f| {
+                let holds = |p: &crate::MirLocal| {
+                    f.declared_params.iter().find(|d| d.local == p.id).is_none_or(|d| d.holds_frame_pointer)
+                };
+                (f.id, f.params.iter().map(holds).collect())
+            })
+            .collect(),
         names: fns.iter().map(|f| (f.id, f.source_name.clone().unwrap_or_else(|| f.name.clone()))).collect(),
         seq_gives: HashMap::new(),
         seq_flags: fns

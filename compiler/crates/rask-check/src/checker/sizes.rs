@@ -104,7 +104,9 @@ impl crate::TypeTable {
     pub(crate) fn first_too_large(&self, ty: &Type) -> Option<(Type, Option<u64>)> {
         let inner = match ty {
             Type::Tuple(elems) | Type::Union(elems) => elems.iter().find_map(|e| self.first_too_large(e)),
-            Type::Array { elem, .. } | Type::SimdVector { elem, .. } | Type::RawPtr(elem) => self.first_too_large(elem),
+            Type::Array { elem, .. } | Type::SimdVector { elem, .. } | Type::RawPtr(elem) | Type::Heap(elem) => {
+                self.first_too_large(elem)
+            }
             // Two words whatever the element is; the elements live elsewhere.
             Type::ArrayView(_) => None,
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {

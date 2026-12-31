@@ -43,6 +43,9 @@ enum BoundMode {
     LocalBoxes,
     /// Does it hold a `[T]`.
     Views,
+    /// Can it hold something that points into a frame: a closure, a
+    /// sequence, a link, an `any` box, or a type not known here.
+    Frames,
 }
 
 /// MN3/XC3: an `T implements Interface` block, as the conformance table remembers
@@ -172,6 +175,14 @@ pub struct ConformanceMethod {
     pub filed: Option<String>,
 }
 
+/// Whose aliases a reader sees: a stdlib file's (its private ones, then the
+/// stdlib's public ones), or a package's.
+#[derive(Clone, Copy)]
+enum AliasReader {
+    Stdlib(Option<u16>),
+    Package(Option<PackageId>),
+}
+
 /// A transparent alias: what it stands for, and the type parameters that is
 /// written in when it is generic.
 #[derive(Debug, Clone)]
@@ -252,6 +263,18 @@ pub struct TypeTable {
     pub(super) stdlib_type_names: HashMap<String, TypeId>,
     /// Every type the stdlib declares, by identity.
     stdlib_decls: HashSet<TypeId>,
+    /// The stdlib file being read, by file id, while `stdlib_mode` is on.
+    pub(crate) stdlib_file: Option<u16>,
+    /// Each stdlib file's private type names, known before any is
+    /// registered, and the names more than one stdlib file declares.
+    stdlib_private: HashMap<u16, HashSet<String>>,
+    stdlib_repeated: HashSet<String>,
+    /// Each stdlib file's private types by name. Its own code reads these
+    /// first, so http.rk's private `Target` is not build.rk's public one
+    /// (#2944).
+    stdlib_file_types: HashMap<u16, HashMap<String, TypeId>>,
+    /// The stdlib file each stdlib type was declared in.
+    stdlib_type_file: HashMap<TypeId, u16>,
     /// What each written type name named, by where it is written: the
     /// navigation tools' (tool.navigate) only way from a type's spelling back
     /// to its declaration, since a `TypeExpr` has no node id.
@@ -305,6 +328,13 @@ pub struct TypeTable {
     /// The stdlib's aliases alone, which is all stdlib code sees. A program's
     /// `import time.Duration as Span` is not the prelude's `Span` (#1479).
     stdlib_aliases: HashMap<String, Alias>,
+    /// Each stdlib file's private aliases. Only that file's code reads
+    /// them: hex.rk's private `Port` is no type of base64.rk's or of a
+    /// program's (#2944).
+    stdlib_file_aliases: HashMap<u16, HashMap<String, Alias>>,
+    /// Each stdlib file's private integer consts, by name, for array
+    /// lengths read in that file.
+    stdlib_file_const_ints: HashMap<(u16, String), i128>,
     /// Type parameters in scope right now, outermost first: the enclosing
     /// type's or `extend` block's, then the function's own.
     ///
@@ -469,6 +499,11 @@ impl TypeTable {
             type_names: HashMap::new(),
             stdlib_type_names: HashMap::new(),
             stdlib_decls: HashSet::new(),
+            stdlib_file: None,
+            stdlib_private: HashMap::new(),
+            stdlib_repeated: HashSet::new(),
+            stdlib_file_types: HashMap::new(),
+            stdlib_type_file: HashMap::new(),
             written_at: Default::default(),
             own_symbols: HashSet::new(),
             stdlib_mode: false,
@@ -484,6 +519,8 @@ impl TypeTable {
             cyclic_aliases: HashSet::new(),
             type_aliases: HashMap::new(),
             stdlib_aliases: HashMap::new(),
+            stdlib_file_aliases: HashMap::new(),
+            stdlib_file_const_ints: HashMap::new(),
             type_param_scope: Vec::new(),
             const_ints: HashMap::new(),
             const_ints_by_decl: HashMap::new(),
@@ -691,9 +728,27 @@ impl TypeTable {
                 let previous = self.lang.insert(item, id);
                 assert!(previous.is_none(), "two stdlib declarations claim {item:?}");
             }
+            self.stdlib_decls.insert(id);
+            let file = self.stdlib_file;
+            if let Some(file) = file {
+                self.stdlib_type_file.insert(id, file);
+            }
+            let private = file.is_some_and(|f| self.stdlib_private.get(&f).is_some_and(|names| names.contains(&name)));
+            if private {
+                // Its own file reads it by name. Elsewhere it goes by its
+                // symbol when another stdlib file declares the name too.
+                self.stdlib_file_types.entry(file.unwrap()).or_default().insert(name.clone(), id);
+                if self.stdlib_repeated.contains(&name) {
+                    self.own_symbols.insert(id);
+                    let symbol = Self::symbol_of(&name, id);
+                    self.stdlib_type_names.insert(symbol.clone(), id);
+                    self.type_names.insert(symbol, id);
+                    self.types.push(def);
+                    return id;
+                }
+            }
             // Stdlib code always means this one.
             self.stdlib_type_names.insert(name.clone(), id);
-            self.stdlib_decls.insert(id);
             // Program code means it too, unless the program declares its
             // own. Registering stdlib first and not overwriting later is
             // what makes a program type shadow rather than collide.
@@ -730,6 +785,13 @@ impl TypeTable {
         }
         self.types.push(def);
         id
+    }
+
+    /// Take in which type names each stdlib file keeps private, before
+    /// the stdlib's declarations are registered.
+    pub(super) fn set_stdlib_visibility(&mut self, private: HashMap<u16, HashSet<String>>, repeated: HashSet<String>) {
+        self.stdlib_private = private;
+        self.stdlib_repeated = repeated;
     }
 
     /// Does a program declaration of `name` share it with a stdlib type?
@@ -790,12 +852,27 @@ impl TypeTable {
     }
 
     /// The stdlib module a spelling names: the module's own name, or what an
-    /// `import m as alias` bound.
+    /// `import m as alias` bound. A package the code imports under the name
+    /// is that package, not the module: a dependency called `csv` hides the
+    /// stdlib's `csv` from the code that imports it (#2889).
     pub fn module_named<'a>(&'a self, spelled: &'a str) -> Option<&'a str> {
+        if self.names_package(spelled) {
+            return None;
+        }
         if rask_stdlib::modules::is_module(spelled) {
             return Some(spelled);
         }
         self.module_imports.get(spelled).map(String::as_str)
+    }
+
+    /// `name` without the stdlib module it is qualified by: `http.Response`
+    /// is `Response`. A head that isn't a module here (a package, an enum's
+    /// `Shape.Circle`) stays.
+    pub fn strip_module<'a>(&self, name: &'a str) -> &'a str {
+        match name.split_once('.') {
+            Some((head, tail)) if self.module_named(head).is_some() => tail,
+            _ => name,
+        }
     }
 
     /// The stdlib module the program imported under `bound`.
@@ -834,11 +911,14 @@ impl TypeTable {
         if self.stdlib_mode { &self.type_names } else { &self.stdlib_type_names }
     }
 
-    /// Was this type declared by the stdlib? A program type of the same name
-    /// shadows it in `type_names`, never in `stdlib_type_names`.
-    pub(crate) fn declared_in_stdlib(&self, id: TypeId) -> bool {
-        self.get(id)
-            .is_some_and(|def| self.stdlib_type_names.get(def.name()) == Some(&id))
+    /// The stdlib file that declared `id`, for a stdlib type.
+    pub(crate) fn stdlib_file_of(&self, id: TypeId) -> Option<u16> {
+        self.stdlib_type_file.get(&id).copied()
+    }
+
+    /// A private type of stdlib file `file` called `name`.
+    fn stdlib_file_type(&self, file: Option<u16>, name: &str) -> Option<TypeId> {
+        self.stdlib_file_types.get(&file?)?.get(name).copied()
     }
 
     /// A name as the code that declared `owner` reads it.
@@ -847,8 +927,11 @@ impl TypeTable {
     /// a program one shadows it, and the program's checks reach stdlib
     /// interfaces through their parents too (#1329).
     pub fn resolve_name_as_declared_by(&self, owner: TypeId, name: &str) -> Option<TypeId> {
-        if self.declared_in_stdlib(owner) {
-            return self.stdlib_type_names.get(name).or_else(|| self.type_names.get(name)).copied();
+        if self.declared_by_stdlib(owner) {
+            let file = self.stdlib_type_file.get(&owner).copied();
+            return self
+                .stdlib_file_type(file, name)
+                .or_else(|| self.stdlib_type_names.get(name).or_else(|| self.type_names.get(name)).copied());
         }
         match self.type_package.get(&owner) {
             Some(&pkg) => self.resolve_in_package(pkg, name),
@@ -909,6 +992,11 @@ impl TypeTable {
     pub(crate) fn resolve_name(&self, name: &str) -> Option<TypeId> {
         if let (false, Some(pkg)) = (self.stdlib_mode, self.package) {
             return self.resolve_in_package(pkg, name);
+        }
+        if self.stdlib_mode {
+            if let Some(id) = self.stdlib_file_type(self.stdlib_file, name) {
+                return Some(id);
+            }
         }
         self.primary_names()
             .get(name)
@@ -1124,7 +1212,9 @@ impl TypeTable {
 
     pub fn register_alias(&mut self, name: String, params: Vec<String>, target: TypeExpr, symbol: SymbolId) {
         let alias = Alias { params, target, symbol };
-        if self.stdlib_mode {
+        if let Some(file) = self.stdlib_mode.then_some(self.stdlib_file).flatten().filter(|&f| self.stdlib_private_in(f, &name)) {
+            self.stdlib_file_aliases.entry(file).or_default().insert(name, alias);
+        } else if self.stdlib_mode {
             self.stdlib_aliases.insert(name.clone(), alias.clone());
             self.type_aliases.entry(name).or_insert(alias);
         } else if let Some(pkg) = self.package {
@@ -1137,16 +1227,40 @@ impl TypeTable {
 
     /// The alias `name` names where `self.package` reads.
     pub(super) fn alias(&self, name: &str) -> Option<&Alias> {
-        self.alias_in(self.package, name)
+        self.alias_in(self.alias_reader(), name)
+    }
+
+    /// Whose aliases the code being checked right now reads.
+    fn alias_reader(&self) -> AliasReader {
+        if self.stdlib_mode { AliasReader::Stdlib(self.stdlib_file) } else { AliasReader::Package(self.package) }
+    }
+
+    /// Whose aliases the code written at `at` reads, for readers past the
+    /// checker, where nothing is current.
+    fn alias_reader_at(&self, at: Span) -> AliasReader {
+        if rask_stdlib::is_stdlib_span(at) {
+            AliasReader::Stdlib(Some(at.file_id))
+        } else {
+            AliasReader::Package(self.file_packages.get(&at.file_id).copied().or(self.package))
+        }
+    }
+
+    /// Is `name` declared private in stdlib file `file`?
+    fn stdlib_private_in(&self, file: u16, name: &str) -> bool {
+        self.stdlib_private.get(&file).is_some_and(|names| names.contains(name))
     }
 
     /// The alias `name` names in `package`. Declarations no package wrote
     /// (a translated C header's) sit in the global table and are seen from
     /// every package, as the resolver's global scope does for their names.
-    fn alias_in(&self, package: Option<PackageId>, name: &str) -> Option<&Alias> {
-        if self.stdlib_mode {
-            return self.stdlib_aliases.get(name);
-        }
+    fn alias_in(&self, reader: AliasReader, name: &str) -> Option<&Alias> {
+        let package = match reader {
+            AliasReader::Stdlib(file) => {
+                let own = file.and_then(|f| self.stdlib_file_aliases.get(&f)).and_then(|a| a.get(name));
+                return own.or_else(|| self.stdlib_aliases.get(name));
+            }
+            AliasReader::Package(package) => package,
+        };
         match package {
             Some(pkg) => match self.package_aliases.get(&pkg) {
                 Some(own) => own.get(name),
@@ -1160,7 +1274,8 @@ impl TypeTable {
     /// Every alias name `self.package` can read, for suggestions.
     pub(super) fn alias_names(&self) -> Vec<&String> {
         if self.stdlib_mode {
-            return self.stdlib_aliases.keys().collect();
+            let own = self.stdlib_file.and_then(|f| self.stdlib_file_aliases.get(&f));
+            return self.stdlib_aliases.keys().chain(own.into_iter().flat_map(|a| a.keys())).collect();
         }
         let own = match self.package {
             Some(pkg) => self.package_aliases.get(&pkg).unwrap_or(&self.stdlib_aliases),
@@ -1232,15 +1347,15 @@ impl TypeTable {
     /// matched against the stub registry by its spelling, and an alias isn't in
     /// there under its own name.
     pub fn alias_target(&self, name: &str) -> Option<&TypeExpr> {
-        self.alias_target_in(self.package, name)
+        self.alias_target_in(self.alias_reader(), name)
     }
 
-    fn alias_target_in(&self, package: Option<PackageId>, name: &str) -> Option<&TypeExpr> {
-        let mut target = &self.alias_in(package, name)?.target;
+    fn alias_target_in(&self, reader: AliasReader, name: &str) -> Option<&TypeExpr> {
+        let mut target = &self.alias_in(reader, name)?.target;
         let mut seen = vec![name];
         // A cycle was rejected at registration; `seen` only keeps a bad table
         // from looping.
-        while let Some(next) = target.bare_name().and_then(|n| self.alias_in(package, n)).map(|a| &a.target) {
+        while let Some(next) = target.bare_name().and_then(|n| self.alias_in(reader, n)).map(|a| &a.target) {
             let n = target.bare_name().unwrap_or_default();
             if seen.contains(&n) {
                 return None;
@@ -1257,18 +1372,17 @@ impl TypeTable {
         // `alias_target` follows bare-name chains; a target that holds another
         // alias deeper in (`Vec<Names>`) is expanded by the recursion. Cycles
         // were refused at registration, so the recursion ends.
-        self.expand_aliases_in(self.package, ty)
+        self.expand_aliases_in(self.alias_reader(), ty)
     }
 
     /// `expand_aliases` for a type written at `at`, in that file's package.
     /// For readers past the checker, where no package is current.
     pub fn expand_aliases_at(&self, ty: &TypeExpr, at: Span) -> TypeExpr {
-        let package = self.file_packages.get(&at.file_id).copied().or(self.package);
-        self.expand_aliases_in(package, ty)
+        self.expand_aliases_in(self.alias_reader_at(at), ty)
     }
 
-    fn expand_aliases_in(&self, package: Option<PackageId>, ty: &TypeExpr) -> TypeExpr {
-        ty.substitute(&|name| self.alias_target_in(package, name).map(|t| self.expand_aliases_in(package, t)))
+    fn expand_aliases_in(&self, reader: AliasReader, ty: &TypeExpr) -> TypeExpr {
+        ty.substitute(&|name| self.alias_target_in(reader, name).map(|t| self.expand_aliases_in(reader, t)))
     }
 
     /// The name an alias stands for, when its target is a plain named type.
@@ -1301,20 +1415,19 @@ impl TypeTable {
     /// Bag<T>`, `IntBag = Bag<i64>` and `Tote<T> = Sack<T>` alike. A static
     /// call through an alias is a call on that declaration (IM3).
     pub fn alias_head_name_at(&self, name: &str, at: Span) -> Option<String> {
-        let package = self.file_packages.get(&at.file_id).copied().or(self.package);
-        self.alias_head_in(package, name)
+        self.alias_head_in(self.alias_reader_at(at), name)
     }
 
     pub fn alias_head(&self, name: &str) -> Option<String> {
-        self.alias_head_in(self.package, name)
+        self.alias_head_in(self.alias_reader(), name)
     }
 
-    fn alias_head_in(&self, package: Option<PackageId>, name: &str) -> Option<String> {
-        let mut head = Self::head_name(&self.alias_in(package, name)?.target)?;
+    fn alias_head_in(&self, reader: AliasReader, name: &str) -> Option<String> {
+        let mut head = Self::head_name(&self.alias_in(reader, name)?.target)?;
         let mut seen = vec![name.to_string()];
         // A cycle was rejected at registration; `seen` only keeps a bad table
         // from looping.
-        while let Some(next) = self.alias_in(package, &head) {
+        while let Some(next) = self.alias_in(reader, &head) {
             if seen.contains(&head) {
                 return None;
             }
@@ -1374,8 +1487,7 @@ impl TypeTable {
     /// `alias_target_name` for a name written at `at`, in that file's
     /// package. For readers past the checker, where no package is current.
     pub fn alias_target_name_at(&self, name: &str, at: Span) -> Option<String> {
-        let package = self.file_packages.get(&at.file_id).copied().or(self.package);
-        self.alias_target_in(package, name).and_then(Self::plain_type_name)
+        self.alias_target_in(self.alias_reader_at(at), name).and_then(Self::plain_type_name)
     }
 
     /// The alias chain by which registering `name -> target` would reach
@@ -1830,6 +1942,7 @@ impl TypeTable {
                 Some(base) => Type::Generic { base, args: each(args) },
                 None => Type::UnresolvedGeneric { name: name.clone(), args: each(args) },
             },
+            Type::Heap(inner) => Type::Heap(Box::new(self.as_stdlib_reads(inner))),
             Type::Union(members) => Type::Union(members.iter().map(|m| self.as_stdlib_reads(m)).collect()),
             Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| self.as_stdlib_reads(e)).collect()),
             Type::Fn { params, ret } => Type::Fn {
@@ -1854,15 +1967,9 @@ impl TypeTable {
         }
     }
 
-    /// The interface an `interface_symbol` names.
-    pub fn interface_of_symbol(&self, symbol: &str) -> Option<TypeId> {
-        self.interfaces().find(|(id, name)| self.interface_symbol(name, Some(*id)) == symbol).map(|(id, _)| id)
-    }
-
-    /// Is the interface this symbol names declared `@local` (type.interfaces/TR17)?
-    pub fn interface_is_local(&self, symbol: &str) -> bool {
-        self.interface_of_symbol(symbol)
-            .is_some_and(|id| matches!(self.get(id), Some(TypeDef::Interface { local: true, .. })))
+    /// Is this interface declared `@local` (type.interfaces/TR17)?
+    pub fn interface_is_local(&self, id: TypeId) -> bool {
+        matches!(self.get(id), Some(TypeDef::Interface { local: true, .. }))
     }
 
     /// Every declared interface with its id.
@@ -1901,11 +2008,12 @@ impl TypeTable {
         self.stdlib_type_names.get(name).copied()
     }
 
-    /// Whether `name`, read where the code being checked is, means a type the
-    /// program declares, in place of the stdlib's or a compiler-provided one
-    /// of that name. Asked across every package, a dependency's own
-    /// `struct Heap<T>` took the app's `Heap<Big>` away from the built-in box
-    /// (#2945).
+    /// Whether `name`, as the code being checked spells it, is a type that
+    /// code's own package declares or imports, in place of the stdlib's or a
+    /// compiler-provided one of that name. Asked of the build-wide name
+    /// table, a dependency's `struct Heap` turned the program's
+    /// `import memory.Heap` into that struct, and the program's own `Heap`
+    /// did the same to a dependency's.
     pub fn program_declares(&self, name: &str) -> bool {
         self.resolve_name(name).is_some_and(|id| self.stdlib_type(name) != Some(id))
     }
@@ -3384,6 +3492,7 @@ impl TypeTable {
                     rask_types::GenericArg::Type(t) => self.type_is_transitive_resource(t),
                 })
             }
+            Type::Heap(inner) => self.type_is_transitive_resource(inner),
             Type::InterfaceObject { decl: Some(id), .. } => self.interface_is_resource(*id),
             _ => false,
         }
@@ -3760,7 +3869,7 @@ impl TypeTable {
             Type::Tuple(parts) | Type::Union(parts) => {
                 return parts.iter().find_map(|t| self.uncloneable_handle_in(t, written, seen, depth));
             }
-            Type::Array { elem, .. } => return self.uncloneable_handle_in(elem, written, seen, depth),
+            Type::Array { elem, .. } | Type::Heap(elem) => return self.uncloneable_handle_in(elem, written, seen, depth),
             Type::Result { ok, err } => {
                 return self
                     .uncloneable_handle_in(ok, written, seen, depth)
@@ -3914,6 +4023,7 @@ impl TypeTable {
             Type::UnresolvedGeneric { args, .. } => {
                 type_args(args).iter().find_map(|t| self.resource_array_in(t, open))
             }
+            Type::Heap(inner) => self.resource_array_in(inner, open),
             Type::Generic { base, args } => {
                 let args = type_args(args);
                 if let Some(found) = args.iter().find_map(|t| self.resource_array_in(t, open)) {
@@ -3964,7 +4074,7 @@ impl TypeTable {
             Type::Tuple(elems) | Type::Union(elems) => {
                 elems.iter().any(|t| self.holds_linear_value(t))
             }
-            Type::Array { elem, .. } => self.holds_linear_value(elem),
+            Type::Array { elem, .. } | Type::Heap(elem) => self.holds_linear_value(elem),
             Type::Result { ok, err } => {
                 self.holds_linear_value(ok) || self.holds_linear_value(err)
             }
@@ -4011,6 +4121,13 @@ impl TypeTable {
     /// field, a `Vec`'s elements or a type argument.
     pub fn holds_view(&self, ty: &Type) -> bool {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Views).is_some()
+    }
+
+    /// Whether a value of this type can hold something that points into a
+    /// frame, however deep: a closure, a sequence, a link, an `any I` box, or
+    /// a type parameter, which may be any of those. `Vec<i64>` can't.
+    pub fn holds_frame_pointer(&self, ty: &Type) -> bool {
+        self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Frames).is_some()
     }
 
     /// Whether a value of this type has to be walked as it leaves for another
@@ -4087,7 +4204,7 @@ impl TypeTable {
                     self.rack_nodes_in(t, seen, out, known);
                 }
             }
-            Type::Array { elem, .. } => self.rack_nodes_in(elem, seen, out, known),
+            Type::Array { elem, .. } | Type::Heap(elem) => self.rack_nodes_in(elem, seen, out, known),
             Type::InterfaceObject { interface_name, decl, .. } => {
                 for id in self.boxable_types(*decl, interface_name) {
                     let generic = match self.types.get(id.0 as usize) {
@@ -4222,7 +4339,7 @@ impl TypeTable {
                 BoundMode::Task => args.iter().find_map(|a| match a {
                     GenericArg::Type(t) => self.task_bound_inner(t, &mut Vec::new(), BoundMode::LocalBoxes),
                 }),
-                BoundMode::LocalBoxes | BoundMode::Views => args.iter().find_map(|a| match a {
+                BoundMode::LocalBoxes | BoundMode::Views | BoundMode::Frames => args.iter().find_map(|a| match a {
                     GenericArg::Type(t) => self.task_bound_inner(t, seen, mode),
                 }),
             },
@@ -4233,8 +4350,21 @@ impl TypeTable {
                 GenericArg::Type(t) => self.task_bound_inner(t, seen, mode),
             }),
         };
+        if mode == BoundMode::Frames
+            && (self.is_lang(ty, rask_types::LangItem::Sequence) || self.is_lang(ty, rask_types::LangItem::SequenceMut))
+        {
+            return Some(TaskBound::Rack);
+        }
         match ty {
             Type::ArrayView(_) if mode == BoundMode::Views => Some(TaskBound::View),
+            // A type parameter, an inference variable or a projection may be
+            // anything.
+            Type::UnresolvedNamed(name) if mode == BoundMode::Frames && !self.type_names.contains_key(name) => {
+                Some(TaskBound::Rack)
+            }
+            Type::Var(_) | Type::Assoc { .. } | Type::RawPtr(_) | Type::Error if mode == BoundMode::Frames => {
+                Some(TaskBound::Rack)
+            }
             Type::Named(id) => self.def_task_bound(*id, seen, mode),
             Type::UnresolvedNamed(name) => {
                 self.type_names.get(name).and_then(|&id| self.def_task_bound(id, seen, mode))
@@ -4249,11 +4379,13 @@ impl TypeTable {
             Type::Tuple(elems) | Type::Union(elems) => {
                 elems.iter().find_map(|t| self.task_bound_inner(t, seen, mode))
             }
-            Type::Array { elem, .. } => self.task_bound_inner(elem, seen, mode),
+            Type::Array { elem, .. } | Type::Heap(elem) => self.task_bound_inner(elem, seen, mode),
             Type::Result { ok, err } => self
                 .task_bound_inner(ok, seen, mode)
                 .or_else(|| self.task_bound_inner(err, seen, mode)),
-            Type::InterfaceObject { .. } | Type::Fn { .. } if mode == BoundMode::Cut => Some(TaskBound::Rack),
+            Type::InterfaceObject { .. } | Type::Fn { .. } if matches!(mode, BoundMode::Cut | BoundMode::Frames) => {
+                Some(TaskBound::Rack)
+            }
             // A plain `any I` only ever holds what may cross (TR17); one of a
             // `@local` interface may hold anything, so it stays.
             Type::InterfaceObject { decl: Some(id), .. }
@@ -4368,7 +4500,7 @@ impl TypeTable {
                     self.walk_by_value(t, descend, seen, named, payloads);
                 }
             }
-            Type::Array { elem, .. } => self.walk_by_value(elem, descend, seen, named, payloads),
+            Type::Array { elem, .. } | Type::Heap(elem) => self.walk_by_value(elem, descend, seen, named, payloads),
             Type::Result { ok, err } => {
                 self.walk_by_value(ok, descend, seen, named, payloads);
                 self.walk_by_value(err, descend, seen, named, payloads);
@@ -4649,7 +4781,7 @@ impl TypeTable {
                 .collect(),
             Type::Tuple(elems) | Type::Union(elems) => elems.iter().collect(),
             Type::Result { ok, err } => vec![&**ok, &**err],
-            Type::Array { elem, .. } | Type::RawPtr(elem) => vec![&**elem],
+            Type::Array { elem, .. } | Type::RawPtr(elem) | Type::Heap(elem) => vec![&**elem],
             Type::Fn { params, ret } => params.iter().map(|p| &p.ty).chain(std::iter::once(&**ret)).collect(),
             _ => Vec::new(),
         };
@@ -4682,7 +4814,7 @@ impl TypeTable {
             Type::Tuple(elems) | Type::Union(elems) => {
                 elems.iter().find_map(|t| self.find_rack_of_non_struct(t))
             }
-            Type::Array { elem, .. } | Type::RawPtr(elem) => self.find_rack_of_non_struct(elem),
+            Type::Array { elem, .. } | Type::RawPtr(elem) | Type::Heap(elem) => self.find_rack_of_non_struct(elem),
             Type::Result { ok, err } => {
                 self.find_rack_of_non_struct(ok).or_else(|| self.find_rack_of_non_struct(err))
             }
@@ -4748,6 +4880,9 @@ impl TypeTable {
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.clone(),
             _ => Vec::new(),
         };
+        if let (Type::Heap(x), Type::Heap(y)) = (a, b) {
+            return self.same_type(x, y);
+        }
         match (base(a), base(b)) {
             (Some(x), Some(y)) => {
                 let (xs, ys) = (args(a), args(b));
@@ -5062,6 +5197,7 @@ impl TypeTable {
                 name: name.clone(),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.named(inner, spelling))),
+            Type::Heap(inner) => Type::Heap(Box::new(self.named(inner, spelling))),
             Type::ArrayView(inner) => Type::ArrayView(Box::new(self.named(inner, spelling))),
             Type::InterfaceObject { interface_name, decl, args } => Type::InterfaceObject {
                 // A message names the interface as declared, never by the
@@ -5263,8 +5399,12 @@ impl TypeTable {
 
     /// Record the integer value of the const `decl`, named `name` in
     /// `package`.
-    pub fn register_const_int(&mut self, package: Option<PackageId>, decl: NodeId, name: String, value: i128) {
-        self.const_ints.insert((package, name), value);
+    pub fn register_const_int(&mut self, package: Option<PackageId>, file: u16, decl: NodeId, name: String, value: i128) {
+        if package.is_none() && self.stdlib_private_in(file, &name) {
+            self.stdlib_file_const_ints.insert((file, name), value);
+        } else {
+            self.const_ints.insert((package, name), value);
+        }
         self.const_ints_by_decl.insert(decl, value);
     }
 
@@ -5277,8 +5417,10 @@ impl TypeTable {
     /// code being checked reads it: its own package's, else the stdlib's.
     pub fn const_length(&self, name: &str) -> Option<usize> {
         let package = if self.stdlib_mode { None } else { self.package };
-        self.const_ints
-            .get(&(package, name.to_string()))
+        let own_file = self.stdlib_mode.then_some(self.stdlib_file).flatten();
+        own_file
+            .and_then(|f| self.stdlib_file_const_ints.get(&(f, name.to_string())))
+            .or_else(|| self.const_ints.get(&(package, name.to_string())))
             .or_else(|| self.const_ints.get(&(None, name.to_string())))
             .and_then(|&n| usize::try_from(n).ok())
     }
@@ -5348,4 +5490,43 @@ pub enum Fit {
 struct FitState {
     binds: HashMap<String, Type>,
     open: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two stdlib files each declare a private `Port` alias and a private
+    /// `BUF` const. Each file's code reads its own; program code reads
+    /// neither (#2944).
+    #[test]
+    fn stdlib_files_keep_private_aliases_and_const_lengths_apart() {
+        let hex = rask_stdlib::stubs::STDLIB_FILE_ID_BASE;
+        let b64 = hex + 1;
+        let mut t = TypeTable::new(rask_ast::Target::LP64);
+        let private: HashMap<u16, HashSet<String>> = [
+            (hex, ["Port", "BUF"].map(String::from).into()),
+            (b64, ["Port", "BUF"].map(String::from).into()),
+        ]
+        .into();
+        t.set_stdlib_visibility(private, HashSet::new());
+        t.stdlib_mode = true;
+        for (file, target, buf) in [(hex, "i64", 8), (b64, "string", 3)] {
+            t.stdlib_file = Some(file);
+            t.register_alias("Port".into(), Vec::new(), TypeExpr::named(target), rask_resolve::SymbolId(file as u32));
+            t.register_const_int(None, file, NodeId(file as u32), "BUF".into(), buf);
+        }
+        for (file, target, buf) in [(hex, "i64", 8), (b64, "string", 3)] {
+            t.stdlib_file = Some(file);
+            assert_eq!(t.alias_target_name("Port").as_deref(), Some(target));
+            assert_eq!(t.const_length("BUF"), Some(buf));
+            let at = Span { start: 1, end: 2, file_id: file };
+            assert_eq!(t.alias_target_name_at("Port", at).as_deref(), Some(target));
+        }
+        t.stdlib_mode = false;
+        t.stdlib_file = None;
+        assert!(t.alias_target_name("Port").is_none());
+        assert!(t.const_length("BUF").is_none());
+        assert!(t.alias_target_name_at("Port", Span { start: 1, end: 2, file_id: 0 }).is_none());
+    }
 }
