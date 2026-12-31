@@ -3,9 +3,11 @@
 //
 // The lane count is part of the type, so `v[4]` on an `f32x4` can't be in
 // range. It used to compile and panic when it ran, and a const or a sum of
-// literals as the index still did.
+// literals as the index still did. Through a `Heap<f32x4>` the vector is in
+// the box, and `hv[7]` is checked the same way.
 
 import math.f32x4
+import memory.Heap
 
 const LAST: i64 = 4
 const NEG: i64 = -1
@@ -25,4 +27,12 @@ func main() {
     // ERROR: a negative module const [E1006]
     let w = v[NEG]
     println("{x} {y} {z} {w} {v[0]}")
+}
+
+func boxed() {
+    let a: f32x4 = [1.0, 2.0, 3.0, 4.0]
+    mut hv: Heap<f32x4> = Heap(a)
+    ensure drop(hv)
+    // ERROR: the vector in the box [E1006]
+    println("{hv[7]}")
 }

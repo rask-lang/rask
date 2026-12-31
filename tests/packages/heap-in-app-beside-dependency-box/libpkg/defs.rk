@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import memory.Heap
+
+public func boxed(n: i64) -> Heap<i64> {
+    return Heap(n * 10)
+}
+
+public func sum_list(n: i64) -> i64 {
+    mut total = 0
+    mut i = 0
+    while i < n {
+        let b = Heap(i)
+        ensure drop(b)
+        total += *b
+        i += 1
+    }
+    return total
+}

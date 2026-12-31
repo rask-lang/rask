@@ -169,3 +169,45 @@ test "a written comptime value from a generic caller" {
     assert tag_outer("s") == 3
     assert tag_outer(1.5) == 3
 }
+
+// A renamed caller T next to literals and to types settled after the copy's
+// body was checked: the copy's side keeps up with the caller's.
+func lit_half<T>(take a: T, k) -> f64 {
+    let _a = a
+    return k / 2.0
+}
+func lit_caller<T>(take t: T) -> f64 {
+    return lit_half(t, 5.0)
+}
+func lit_pair<T>(take a: T, k) {
+    return (a, k)
+}
+func lit_pair_caller<T>(take t: T) {
+    return lit_pair(t, 2.5)
+}
+func late_reader<T>(take a: T, xs) -> usize {
+    let _a = a
+    let ys = xs.clone()
+    return ys.len()
+}
+func late_writer<T>(take a: T, mutate xs) {
+    xs.push(a)
+}
+func late_caller<T: Cloneable>(take t: T, take u: T) -> usize {
+    mut v = Vec.new()
+    let r = late_reader(t, v)
+    late_writer(u, mutate v)
+    return r + v.len()
+}
+
+test "a renamed caller T beside a literal" {
+    assert lit_caller("x") == 2.5
+    let p = lit_pair_caller("x")
+    assert p.0 == "x"
+    assert p.1 == 2.5
+}
+
+test "a type another copy settles later" {
+    assert late_caller("a", "b") == 1
+    assert late_caller(1.5, 2.5) == 1
+}

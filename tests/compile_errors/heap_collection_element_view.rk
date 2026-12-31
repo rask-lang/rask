@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: clearing or replacing what a boxed Vec or Map holds while an
+// element of it is viewed
+//
+// Each use of `*hv` loads the Vec out of the box again, so `hv[0]` and
+// `(*hv).clear()` worked on two separate copies of the same handle. The
+// view was tied to the first copy, the clear went through the second, and
+// `s` went on reading a freed Vec. Same for `hm["a"] = …` on a boxed Map.
+import memory.Heap
+
+func cleared() {
+    mut hv: Heap<Vec<Vec<i64>>> = Heap(Vec.from([Vec.from([1, 2, 3])]))
+    ensure drop(hv)
+    let s = hv[0]
+    // ERROR: `hv` written while `s` views one of its elements [E0958]
+    (*hv).clear()
+    println("{s[0]}")
+}
+
+func cleared_deref() {
+    mut hv: Heap<Vec<Vec<i64>>> = Heap(Vec.from([Vec.from([1, 2, 3])]))
+    ensure drop(hv)
+    let s = (*hv)[0]
+    // ERROR: `hv` written while `s` views one of its elements [E0958]
+    (*hv).clear()
+    println("{s[0]}")
+}
+
+func replaced_in_map() {
+    mut hm: Heap<Map<string, Vec<i64>>> = Heap(Map.new())
+    ensure drop(hm)
+    hm["a"] = Vec.from([1, 2, 3])
+    let s = hm["a"]
+    // ERROR: `hm` written while `s` views one of its elements [E0958]
+    hm["a"] = Vec.from([4])
+    println("{s[0]}")
+}
+
+func main() {
+    cleared()
+    cleared_deref()
+    replaced_in_map()
+}
