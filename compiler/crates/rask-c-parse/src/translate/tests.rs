@@ -389,3 +389,12 @@ fn a_function_passing_an_undefined_record_is_skipped() {
     has(&out, "// skipped `make_later`: it passes `Later` by value");
     has(&out, "func use_later(p: *Later?)");
 }
+
+// `__builtin_va_list` is never declared: stdio.h's `vprintf` takes it by
+// value, and an opaque type can't cross by value (E1041).
+#[test]
+fn a_function_passing_an_undeclared_type_is_skipped() {
+    let out = bind("typedef __builtin_va_list va_list;\nint vprintf(const char *f, va_list ap);\nint puts(const char *s);");
+    has(&out, "// skipped `vprintf`: it passes `Builtin_va_list` by value");
+    has(&out, "func puts(s: *u8?) -> c_int");
+}

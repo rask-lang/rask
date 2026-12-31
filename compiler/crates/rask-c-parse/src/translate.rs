@@ -520,10 +520,13 @@ extern \"C\" func {}({}) -> _\n", d.text.trim(), attr, d.name, ps.join(", "))
         }
         let tag = match ty {
             CType::Array(inner, _) => return self.unlaid(inner, depth),
+            CType::Named(t) if builtin_typedef(t).is_some() || self.enums.contains_key(t.as_str()) => return None,
             CType::StructTag(t) | CType::UnionTag(t) | CType::Named(t) => t.clone(),
             _ => return None,
         };
-        let &i = self.records.get(tag.as_str())?;
+        // Never declared at all, like the compiler's own `__builtin_va_list`:
+        // emitted as an opaque type, so it has no layout either.
+        let Some(&i) = self.records.get(tag.as_str()) else { return Some(tag) };
         let (CDecl::Struct(r) | CDecl::Union(r)) = &self.items[i].decl else { return None };
         // Declared and never defined: opaque, with no layout at all.
         if r.is_forward {
