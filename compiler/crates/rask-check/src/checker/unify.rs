@@ -593,7 +593,10 @@ impl TypeChecker {
                     }
                     let is_literal = matches!(self.ctx.apply(&value),
                         Type::Var(id) if self.ctx.literal_vars.contains_key(&id));
+                    // `T?` is a `Result` whose error side is `none`: that
+                    // one is the option branch's below.
                     let target = match self.ctx.apply(&target) {
+                        t if t.as_option().is_some() => t,
                         Type::Result { ok, .. } if is_literal => match self.ctx.apply(&ok) {
                             // The success side open too: the literal is it.
                             open @ Type::Var(_) => {

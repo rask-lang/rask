@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A whole-number literal into a float optional.
+//
+// `T?` is a `Result` whose error side is `none`. The deferred-literal pass
+// that settles a literal returned beside a `try` matched any `Result` first,
+// so the literal in `f64? return 5` was settled as an integer and its bits
+// were read back as a float: a denormal, not 5.0.
+
+func kf() -> f64? {
+    return 5
+}
+
+test "a literal returned as f64? is a float" {
+    assert (kf() ?? 0.0) == 5.0
+}
+
+test "a literal bound as f32? is a float" {
+    let a: f32? = 3
+    assert (a ?? 0.0) == 3.0
+}
+
+test "a literal pushed into Vec<f64?> is a float" {
+    mut v: Vec<f64?> = Vec.new()
+    v.push(4)
+    assert (v[0] ?? 0.0) == 4.0
+}
