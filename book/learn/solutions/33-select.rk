@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// 33. Waiting on more than one channel
+//
+// `rx.receive()` waits on one channel. A chat server's task for one person
+// has two things to wait for: a line that person typed, and a message
+// someone else sent them. Waiting on either one alone would leave the other
+// stuck until it arrived.
+//
+// `select` waits on several channels at once and runs the arm of whichever
+// has a value first. `rx -> v => ...` names the value it received. When
+// more than one is ready, it picks one at random, so a busy channel can't
+// starve a quiet one. If every channel is closed, nothing can ever arrive,
+// so `select` gives a `SelectError` instead of waiting forever; that makes
+// its result a `T or SelectError`, like any other call that can fail.
+//
+// A channel closes when its sending end is closed with `tx.close()`. What
+// was sent before that can still be received.
+//
+// A function that takes the receiving end names its type, `Receiver<T>`,
+// which is imported from `async`.
+
+import async.Receiver
+
+func sum_both(a: Vec<i32>, b: Vec<i32>) -> i32 {
+    let (tx_a, rx_a) = Channel<i32>.buffered(10)
+    let (tx_b, rx_b) = Channel<i32>.buffered(10)
+    for x in a {
+        tx_a.send(x)!
+    }
+    for x in b {
+        tx_b.send(x)!
+    }
+    tx_a.close()!
+    tx_b.close()!
+
+    mut sum = 0
+    mut open = true
+    while open {
+        let got = select {
+            rx_a -> v => v,
+            rx_b -> v => v,
+        }
+        if got is SelectError {
+            open = false
+        } else {
+            sum += got!
+        }
+    }
+    return sum
+}
+
+// Your turn: `count_words` gets words on one channel and numbers on the
+// other, and gives back how many words and how many numbers arrived, as
+// "3 words, 2 numbers". The test closes both channels once it has sent
+// everything.
+
+func count_words(words: Receiver<string>, numbers: Receiver<i32>) -> string {
+    mut word_count = 0
+    mut number_count = 0
+    mut open = true
+    while open {
+        let got = select {
+            words -> _ => "word",
+            numbers -> _ => "number",
+        }
+        if got is SelectError {
+            open = false
+        } else if got! == "word" {
+            word_count += 1
+        } else {
+            number_count += 1
+        }
+    }
+    return "{word_count} words, {number_count} numbers"
+}
+
+test "sum both" {
+    assert sum_both(Vec.from([1, 2, 3]), Vec.from([10, 20])) == 36
+    assert sum_both(Vec.new(), Vec.new()) == 0
+}
+
+test "count words" {
+    let (tx_w, rx_w) = Channel<string>.buffered(10)
+    let (tx_n, rx_n) = Channel<i32>.buffered(10)
+    tx_w.send("tea")!
+    tx_n.send(1)!
+    tx_w.send("milk")!
+    tx_w.send("sugar")!
+    tx_n.send(2)!
+    tx_w.close()!
+    tx_n.close()!
+    assert count_words(rx_w, rx_n) == "3 words, 2 numbers"
+}
