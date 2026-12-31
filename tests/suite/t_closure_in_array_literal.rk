@@ -36,3 +36,21 @@ test "a closure bound inside a block element can be returned" {
     let fs = made_in_block()
     assert fs[0]() == 3
 }
+
+func keep_if(v: Vec<i64>, f: func(i64) -> bool) -> Vec<i64> {
+    mut out = Vec.new()
+    for x in v {
+        if f(x) {
+            out.push(x)
+        }
+    }
+    return out
+}
+
+test "a call in a tuple literal that answers no closure moves nothing" {
+    let v = Vec.from([1, 2, 3])
+    let tags = Vec.from(["a", "b"])
+    let t = (keep_if(v, |x| x.to<usize>()! < tags.len()), 1)
+    assert t.0.len() == 1
+    assert tags.len() == 2
+}
