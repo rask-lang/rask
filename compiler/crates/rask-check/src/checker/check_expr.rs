@@ -6835,12 +6835,30 @@ impl TypeChecker {
             // same wrapper is that value itself, not a step that keeps the
             // shape.
             let is_the_value = matches!(block_now, Type::Result { .. }) && !matches!(body_ok, Type::Var(_)) && body_ok != block_now;
-            if !is_the_value && !matches!(block_now, Type::Var(_)) {
+            // A block value still open (an integer literal, or `v[0]` of a Vec
+            // settled later) takes the handler's success type, as a settled one
+            // would.
+            if !is_the_value {
                 if let Err(e) = self.unify(&body_ok, &block_ty, span) {
                     self.errors.push(e);
                 }
                 self.fallback_keeps_shape.insert(node);
                 return resolved;
+            }
+        }
+        // A plain value handler on an optional block value widens into the
+        // option (ER14), as `try maybe() catch _ => 5` does.
+        if let Type::Result { ok: inner, err } = &block_now {
+            let plain = match &resolved {
+                Type::Result { .. } => false,
+                Type::Var(_) => self.is_literal_var(&resolved),
+                _ => true,
+            };
+            if **err == Type::None && plain {
+                if let Err(e) = self.unify(&handler_ty, inner, clause.body.span) {
+                    self.errors.push(e);
+                }
+                return block_ty;
             }
         }
         self.ctx.add_constraint(TypeConstraint::Equal(block_ty.clone(), handler_ty, span));
