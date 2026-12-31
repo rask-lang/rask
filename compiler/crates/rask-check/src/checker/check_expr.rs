@@ -528,6 +528,21 @@ impl TypeChecker {
     /// at `span` and answers `None`, so checking carries on as if none were
     /// written rather than cascading (#1480).
     fn spelled_out_enum(&mut self, name: &str, type_args: &[TypeExpr], span: Span) -> Option<Type> {
+        // An alias that fixes a generic enum's arguments spells them out
+        // too: `OptI.Empty` with `type alias OptI = Opt<i64>` is
+        // `Opt<i64>.Empty` (#3128).
+        if self.types.alias(name).is_some() && self.lookup_local(name).is_none() {
+            let head = self.types.alias_head(name)?;
+            let type_id = self.types.get_type_id(&head)?;
+            if !matches!(self.types.get(type_id), Some(TypeDef::Enum { .. })) {
+                return None;
+            }
+            let applied = self.types.alias_applied(name, type_args)?;
+            return match resolve_type_expr(&applied, &self.types) {
+                Ok(ty @ Type::Generic { .. }) => Some(ty),
+                _ => None,
+            };
+        }
         if type_args.is_empty() {
             return None;
         }

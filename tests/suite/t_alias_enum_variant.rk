@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A variant named through a type alias of a generic enum.
+//
+// An alias that fixes the enum's arguments spells them out: `OptI.Empty` with
+// `type alias OptI = Opt<i64>` is `Opt<i64>.Empty`. The variant didn't look
+// through the alias, so `OptI.Empty` failed to type-check (#3128).
+
+enum Opt<T> {
+    Some(T)
+    Empty
+}
+
+type alias OptI = Opt<i64>
+type alias Ob<T> = Opt<T>
+
+func f(o: OptI) -> i64 {
+    return match o {
+        OptI.Some(v) => v,
+        OptI.Empty => -1,
+    }
+}
+
+test "a variant through a fixed alias builds and matches" {
+    assert f(OptI.Some(4)) == 4
+    assert f(OptI.Empty) == -1
+    let e = OptI.Empty
+    assert e is Opt.Empty
+}
+
+test "a variant through a parameterised alias" {
+    let a = Ob<string>.Empty
+    let b: Opt<string> = Ob.Empty
+    assert a is Opt.Empty
+    assert b is Opt.Empty
+}
