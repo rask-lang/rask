@@ -1450,7 +1450,7 @@ fn raw_pointer_bounds_checks_use_where_the_pointer_came_from() {
 fn malformed_layout_attributes_are_rejected() {
     let (failed, out) = compile_error_output("layout_attributes.rk");
     assert!(failed, "{out}");
-    assert_eq!(out.matches("error[E0923]").count(), 6, "{out}");
+    assert_eq!(out.matches("error[E0923]").count(), 9, "{out}");
 }
 
 /// #1637: `@align(N)` past 16 is honoured wherever the value lives, not only
