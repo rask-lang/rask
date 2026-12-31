@@ -746,9 +746,12 @@ impl<'f> Links<'f> {
         let stmt_ok = |stmt: &crate::MirStmt| match &stmt.kind {
             MirStmtKind::Drop { .. } | MirStmtKind::ScopeEnd { .. } => true,
             MirStmtKind::ZeroAggregate { .. } => true,
-            // Written into: a value stored into a holder stays in it.
+            // Written into: a value stored into a holder stays in it. Stored
+            // whole into a field (`Holder(v: w)`), it moves on in one piece,
+            // like `w2 = w`.
             MirStmtKind::Store { addr, value, .. } => {
-                ours(*addr) && uses::operand_local(value).is_none_or(|v| !ours(v))
+                let stored_ours = uses::operand_local(value).is_some_and(ours);
+                ours(*addr) && !stored_ours || whole && stored_ours && !ours(*addr)
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(_) } => lent.contains(dst),
             // Which variant it is (`x?` on a popped `Rack<T>?`) moves nothing.

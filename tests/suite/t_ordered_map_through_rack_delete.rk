@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Deleting a rack node drops the OrderedMap entries that reach it, and the map
+// stays usable afterwards: lookups, insertion order and length agree (#3170, #3171).
+import memory.{Rack, Link}
+import collections.OrderedMap
+
+struct Kid { y: i64 }
+
+func pair(a: Link<Kid>, b: Link<Kid>) -> Vec<Link<Kid>> { return [a, b].to_vec() }
+func one(a: Link<Kid>) -> Vec<Link<Kid>> { return [a].to_vec() }
+
+test "a link key's entry goes away and the rest keep their order" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    let c = r.insert(Kid(y: 3))
+    mut m: OrderedMap<Link<Kid>, i64> = OrderedMap.new()
+    m.insert(a, 1)
+    m.insert(b, 2)
+    m.insert(c, 3)
+    r.delete(b)
+    assert m.len() == 2
+    assert (m.get(c) ?? -1) == 3
+    mut seen = ""
+    for (k, v) in m { seen = "{seen}{v}" }
+    assert seen == "13"
+    m.insert(c, 4)
+    assert (m.get(c) ?? -1) == 4
+    assert m.len() == 2
+}
+
+test "a vector key loses the deleted link and its entry is dropped" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut m: OrderedMap<Vec<Link<Kid>>, i64> = OrderedMap.new()
+    m.insert(pair(a, b), 1)
+    m.insert(one(a), 2)
+    r.delete(b)
+    assert m.len() == 1
+    mut n = 0
+    for (k, v) in m {
+        assert k.len() == 1
+        assert v == 2
+        n += 1
+    }
+    assert n == 1
+}
+
+test "a value holding a deleted link drops its entry" {
+    mut r: Rack<Kid> = Rack.new()
+    let a = r.insert(Kid(y: 1))
+    let b = r.insert(Kid(y: 2))
+    mut m: OrderedMap<string, Link<Kid>> = OrderedMap.new()
+    m.insert("a", a)
+    m.insert("b", b)
+    r.delete(a)
+    assert m.len() == 1
+    assert m.get("a") is none
+    mut keys = ""
+    for (k, v) in m { keys = "{keys}{k}" }
+    assert keys == "b"
+}

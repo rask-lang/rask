@@ -2323,11 +2323,59 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     }
                 }
             }
+            // A `mutate` call handed the whole holder (`swap_fields(mutate
+            // q)`) may have moved what any of its fields held into these
+            // bytes.
+            let whole_len = func.local_ty(holder).map_or(u32::MAX, |t| rask_layout::size_of(t, frame.target));
+            for (bi, b) in func.blocks.iter().enumerate() {
+                for (si, s) in b.statements.iter().enumerate() {
+                    let MirStmtKind::Call { func: f, args, .. } = &s.kind else { continue };
+                    if !comes_before((bi, si), at) {
+                        continue;
+                    }
+                    let lent_whole = args.iter().enumerate().any(|(i, a)| {
+                        let Some(u) = uses::operand_local(a) else { return false };
+                        let p = frame.place(u);
+                        known.root(p.root) == holder
+                            && p.off == 0
+                            && !p.dynamic
+                            && !p.through()
+                            && p.len >= whole_len
+                            && modes.of(f).and_then(|m| m.get(i)) == Some(&ParamMode::Mutate)
+                    });
+                    if lent_whole {
+                        todo.push((holder, 0, whole_len, (bi, si), false));
+                    }
+                }
+            }
             for (vals, sure) in [(found, sure), (maybe, false)] {
-                for v in vals {
+                // Follow each value back through copies (`t = q.racks`, then
+                // `_40 = t`) and calls that may hand an argument back
+                // (`q.spare = keepit(q.racks)`) to the field it was read from.
+                let mut vals: Vec<(LocalId, bool)> = vals.into_iter().map(|v| (v, sure)).collect();
+                let mut followed = HashSet::new();
+                while let Some((v, sure)) = vals.pop() {
+                    if !followed.insert((v, sure)) || followed.len() > 64 {
+                        continue;
+                    }
                     if sure { held.insert(known.root(v)); } else { returned.insert(known.root(v)); }
                     if let Some((h, lo, hi, when)) = read_out(v) {
                         todo.push((h, lo, hi, when, sure));
+                        continue;
+                    }
+                    let Some(&[d]) = defs_of.get(&v).map(Vec::as_slice) else { continue };
+                    match &func.blocks[d.0].statements[d.1].kind {
+                        MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(src)), .. } => vals.push((*src, sure)),
+                        MirStmtKind::Call { func: f, args, .. } if f.shape.is_none() => {
+                            let Some(id) = f.func_id() else { continue };
+                            for (i, a) in args.iter().enumerate() {
+                                let Some(u) = uses::operand_local(a) else { continue };
+                                if program.rack_flow.comes_back(id, i) != Back::Nowhere {
+                                    vals.push((u, false));
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }

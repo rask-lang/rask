@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Writing over a struct field frees the racks in it, however they got there:
+// swapped in by a `mutate` call, handed back by a call, or stored into a
+// struct a function took and returned (#3149).
+
+import memory.Rack
+
+struct Conn {
+    fd: i64
+}
+
+struct Pool {
+    n: i64
+    racks: Vec<Rack<Conn>>
+    spare: Vec<Rack<Conn>>
+}
+
+func make(take w: Vec<Rack<Conn>>) -> Pool {
+    return Pool(n: 0, racks: w, spare: Vec.new())
+}
+
+func swap_fields(mutate p: Pool) {
+    let t = p.racks
+    p.racks = p.spare
+    p.spare = t
+}
+
+func keepit(take v: Vec<Rack<Conn>>) -> Vec<Rack<Conn>> {
+    return v
+}
+
+func combine(take p: Pool, take v: Vec<Rack<Conn>>) -> Pool {
+    p.spare = v
+    return p
+}
+
+func holding_one(take r: Rack<Conn>) -> Vec<Rack<Conn>> {
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    return w
+}
+
+func swapped_by_a_mutate_call() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut q = make(holding_one(r))
+    swap_fields(mutate q)
+    q.spare = Vec.new()
+    return a.fd + q.n               // ERROR: may point into a rack that was freed [E0328]
+}
+
+func swapped_in_place() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut q = make(holding_one(r))
+    let t = q.racks
+    q.racks = q.spare
+    q.spare = t
+    q.spare = Vec.new()
+    return a.fd + q.n               // ERROR: may point into a rack that was freed [E0328]
+}
+
+func moved_to_the_other_field_through_a_call() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut q = make(holding_one(r))
+    q.spare = keepit(q.racks)
+    q.spare = Vec.new()
+    return a.fd + q.n               // ERROR: may point into a rack that was freed [E0328]
+}
+
+func stored_into_a_taken_struct_and_returned() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut q = combine(make(Vec.new()), holding_one(r))
+    q.spare = Vec.new()
+    return a.fd + q.n               // ERROR: may point into a rack that was freed [E0328]
+}
+
+func overwrite_the_other_field_is_fine() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut q = make(holding_one(r))
+    q.spare = Vec.new()
+    return a.fd + q.n
+}
+
+func main() {}

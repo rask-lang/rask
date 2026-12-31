@@ -306,10 +306,12 @@ fn step(
 ) {
     let Some(h) = held.as_mut() else { return };
     let has = |h: &BTreeSet<LocalId>, op: &crate::MirOperand| uses::operand_local(op).is_some_and(|l| h.contains(&l));
-    // Storage this frame owns: a local the body built, not a parameter or a
-    // pointer into somebody else's value.
+    // Storage this frame owns: a local the body built or a parameter it
+    // took (`take p: Pool`, then `p.spare = v`), not a borrowed parameter or
+    // a pointer into somebody else's value.
     let owned_here = |l: LocalId| {
-        !func.params.iter().any(|p| p.id == l) && !matches!(func.local_ty(l), Some(MirType::Ptr | MirType::RawPtr))
+        let borrowed = func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) != Some(&ParamMode::Take));
+        !borrowed && !matches!(func.local_ty(l), Some(MirType::Ptr | MirType::RawPtr))
     };
     let carries = |from: bool, dst: LocalId, h: &mut BTreeSet<LocalId>, out: &mut Out| {
         if from {

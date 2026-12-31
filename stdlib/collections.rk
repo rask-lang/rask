@@ -1150,32 +1150,36 @@ extend Set<T> where T: Equal {
 /// breaks under test. Some state has an order that is part of what the program
 /// computes — a lockstep simulation walking its entity table every tick has to
 /// visit entries in the same order on every machine — and this is the type for
-/// it. Order comes from where an entry sits in `slots`, never from the hash, so
-/// the seeded `index` underneath changes nothing a program can observe.
+/// it. Order comes from `order`, never from the hash, so the seeded `index`
+/// underneath changes nothing a program can observe.
 ///
-/// Re-inserting a key that is present replaces the value and keeps the entry
-/// where it was. Removing leaves a hole in `slots` so nothing behind it moves;
-/// once holes outnumber live entries the slots are packed again, which keeps
-/// `remove` amortized O(1). When that happens depends only on the sequence of
-/// inserts and removes, so it's as deterministic as the order is.
+/// `index` holds the entries; `order` holds each key once more, with the
+/// number it was inserted under. A slot in `order` is live while `index` maps
+/// its key to that number. Removing a key leaves its slot behind, dead, so
+/// nothing moves; once dead slots outnumber live ones they are packed away,
+/// which keeps `remove` amortized O(1). When that happens depends only on the
+/// sequence of inserts and removes, so it's as deterministic as the order is.
+///
+/// Nothing points at a position, so a rack delete that drops entries
+/// (mem.racks/RK15) leaves the map whole: the index loses the entry whose key
+/// or value reached the node, and `order` loses that slot or keeps it dead.
 ///
 /// Written in Rask over `Vec` and `Map`, like `Set`, so both backends run one
-/// source. The key is stored twice — once in its slot, once in the index —
-/// which is why insert clones it.
+/// source. The key is stored twice, which is why insert clones it.
 public struct OrderedMap<K: Hashable, V> {
-    slots: Vec<(K, V)?>
-    index: Map<K, usize>
-    holes: usize
+    order: Vec<(u64, K)>
+    index: Map<K, (u64, V)>
+    next: u64
 }
 
-// Below this many holes `remove` never packs, so a small map that churns one
-// entry doesn't rebuild itself on every other call.
+// Below this many dead slots `remove` never packs, so a small map that churns
+// one entry doesn't rebuild itself on every other call.
 const ORDERED_MAP_PACK_MIN: usize = 16
 
 extend OrderedMap<K, V> {
     /// Create a new empty map.
     public func new() -> OrderedMap<K, V> {
-        return OrderedMap(slots: Vec.new(), index: Map.new(), holes: 0)
+        return OrderedMap(order: Vec.new(), index: Map.new(), next: 0)
     }
 
     /// Number of entries.
@@ -1195,46 +1199,22 @@ extend OrderedMap<K, V> {
 
     /// Read the value under `key` through a closure.
     public func read(self, key: K, f: func(V) -> R) -> Option<R> {
-        if self.index.get(key)? as at {
-            if self.slots[at.wrap<i64>()]? as entry {
-                return f(entry.1)
-            }
-        }
-        return none
+        return self.index.read(key, |entry| f(entry.1))
     }
 
     /// Modify the value under `key` through a closure.
-    ///
-    /// The entry comes out of its slot, `f` changes it, and it goes back. An
-    /// `as` binding on the slot would be a copy, so `f` would change nothing
-    /// (type.optionals/OPT19).
     public func modify(mutate self, key: K, f: func(mutate V) -> R) -> Option<R> {
-        if self.index.get(key)? as at {
-            let i = at.wrap<i64>()
-            if self.slots.replace(i, none)? as entry {
-                mut taken = entry
-                let out = f(mutate taken.1)
-                self.slots[i] = taken
-                return out
-            }
-        }
-        return none
+        return self.index.modify(key, |mutate entry: (u64, V)| f(mutate entry.1))
     }
 
     /// Remove a key and return its value. The entries behind it keep their
     /// order.
     @shrinks
     public func remove(mutate self, key: K) -> Option<V> {
-        if self.index.remove(key)? as at {
-            let gone = self.slots.replace(at.wrap<i64>(), none)
-            self.holes = self.holes + 1
-            if self.holes >= ORDERED_MAP_PACK_MIN && self.holes > self.index.len() {
-                self.pack()
-            }
-            if gone? as entry {
-                let (_, value) = entry
-                return value
-            }
+        if self.index.remove(key)? as entry {
+            let (_, value) = entry
+            self.pack_if_sparse()
+            return value
         }
         return none
     }
@@ -1243,9 +1223,8 @@ extend OrderedMap<K, V> {
     @shrinks
     @empties
     public func clear(mutate self) -> void {
-        self.slots.clear()
+        self.order.clear()
         self.index.clear()
-        self.holes = 0
     }
 
     /// The chain head (type.sequence/SEQ49): each entry as a `(key, value)`
@@ -1253,10 +1232,12 @@ extend OrderedMap<K, V> {
     /// is generated from this one.
     public func as_sequence(self) -> Sequence<(K, V)> {
         return |yield| {
-            for slot in self.slots {
-                if slot? as entry {
-                    if !yield(entry) {
-                        return
+            for slot in self.order {
+                if self.index.get(slot.1)? as entry {
+                    if entry.0 == slot.0 {
+                        if !yield((slot.1, entry.1)) {
+                            return
+                        }
                     }
                 }
             }
@@ -1286,43 +1267,57 @@ extend OrderedMap<K, V> {
         }
     }
 
-    /// Close the holes left by `remove`, keeping order, and point the index at
-    /// the new positions.
+    /// Whether `order`'s slot `i` is an entry the map holds.
+    func live(self, i: i64) -> bool {
+        let slot = self.order[i]
+        return (self.index.read(slot.1, |entry| entry.0) ?? self.next) == slot.0
+    }
+
+    func pack_if_sparse(mutate self) -> void {
+        let live = self.index.len()
+        let dead = self.order.len() - live
+        if dead >= ORDERED_MAP_PACK_MIN && dead > live {
+            self.pack()
+        }
+    }
+
+    /// Drop the dead slots, keeping order.
     func pack(mutate self) -> void {
-        mut live: Vec<(K, V)?> = Vec.with_capacity(self.index.len())
-        for slot in self.slots.take_all() {
-            if slot? as entry {
-                let to = live.len()
-                self.index.modify(entry.0, |mutate at: usize| { at = to })
-                live.push(entry)
+        mut kept: Vec<(u64, K)> = Vec.with_capacity(self.index.len())
+        for slot in self.order.take_all() {
+            if (self.index.read(slot.1, |entry| entry.0) ?? self.next) == slot.0 {
+                kept.push(slot)
             }
         }
-        self.slots = live
-        self.holes = 0
+        self.order = kept
     }
 }
 
-// The key goes in twice, once in its slot and once in the index.
+// The key goes in twice, once in `order` and once in the index.
 extend OrderedMap<K, V> where K: Cloneable {
     /// Insert a key-value pair. Returns the old value if the key was present,
     /// in which case the entry keeps its place in the order.
     @grows
     public func insert(mutate self, take key: K, take value: V) -> Option<V> {
-        if self.index.get(key)? as at {
-            if self.slots.replace(at.wrap<i64>(), (key, value))? as entry {
-                let (_, previous) = entry
-                return previous
-            }
-            return none
+        mut n = self.next
+        if self.index.read(key, |entry| entry.0)? as had {
+            n = had
+        } else {
+            // A rack delete can leave dead slots behind without a `remove`.
+            self.pack_if_sparse()
+            self.next = n + 1
+            self.order.push((n, key.clone()))
         }
-        self.index.insert(key.clone(), self.slots.len())
-        self.slots.push((key, value))
+        if self.index.insert(key, (n, value))? as entry {
+            let (_, previous) = entry
+            return previous
+        }
         return none
     }
 }
 
 // `get` hands the value out, which only a Copy value survives: anything else
-// would be a second owner of what the slot still holds. `Map.get` is native
+// would be a second owner of what the index still holds. `Map.get` is native
 // and lends instead; here the other values go through `read` or `get_clone`.
 extend OrderedMap<K, V> where V: Copy {
     /// The value under `key`, or `none` when the key is absent.
@@ -1356,14 +1351,17 @@ extend OrderedMap<K, V> where K: Equal, V: Equal {
         if self.len() != other.len() {
             return false
         }
-        // Two cursors, each stepping over its own map's holes.
-        mut j = 0
+        // Two cursors, each stepping over its own map's dead slots.
+        mut j: i64 = 0
         for (key, value) in self {
-            while other.slots[j] is none {
+            while !other.live(j) {
                 j = j + 1
             }
-            if other.slots[j]? as entry {
-                if entry.0 != key || entry.1 != value {
+            if other.order[j].1 != key {
+                return false
+            }
+            if other.index.get(key)? as entry {
+                if entry.1 != value {
                     return false
                 }
             }
