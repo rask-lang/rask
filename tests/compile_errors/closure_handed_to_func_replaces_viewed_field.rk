@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure handed to a function may run there, so its writes count at the
+// call: replacing a field a view still reads frees what the view reads
+// (#3048). The closure itself is the writer, not a reader of what it writes;
+// of anything else the call changes it is still a reader.
+import memory.Heap
+
+struct Pair { a: Vec<i64>, b: Vec<i64> }
+struct Big { a: i64, v: Vec<i64> }
+struct Hold { hs: [Big; 2] }
+
+func big(n: i64) -> Big {
+    return Big(a: n, v: Vec.from([n]))
+}
+
+func run(f: func()) {
+    f()
+}
+
+func run_and_grow(f: func(), mutate v: Vec<i64>) {
+    v.push(1)
+    f()
+}
+
+interface Runner {
+    func run(self, f: func())
+}
+
+struct Now { n: i64 }
+
+Now implements Runner {
+    func run(self, f: func()) {
+        f()
+    }
+}
+
+func field() {
+    mut s = Pair(a: Vec.from([1]), b: Vec.from([2]))
+    let x = s.a
+    // ERROR: `s.a` written over while `x` views it [E0958]
+    run(|| { s.a = Vec.from([9]) })
+    println("{x[0]}")
+}
+
+func boxed_array_element() {
+    mut h = Heap(Hold(hs: [big(1), big(2)]))
+    ensure drop(h)
+    let i = 1
+    let x = h.hs[1].v
+    // ERROR: `h.hs` written while `x` views one of its elements [E0958]
+    run(|| { h.hs[i] = big(7) })
+    println("{x[0]}")
+}
+
+func through_interface(r: any Runner) {
+    mut s = Pair(a: Vec.from([1]), b: Vec.from([2]))
+    let x = s.a
+    // ERROR: `s.a` written over while `x` views it [E0958]
+    r.run(|| { s.a = Vec.from([9]) })
+    println("{x[0]}")
+}
+
+func writer_still_reads() {
+    mut v = Vec.from([1, 2])
+    mut w = 0
+    let f = || { w = v.len() }
+    // ERROR: `v` changed while `f` still reads it [E0868]
+    run_and_grow(f, mutate v)
+    f()
+    println("{w}")
+}
+
+func main() {
+    field()
+    boxed_array_element()
+    through_interface(Now(n: 1))
+    writer_still_reads()
+}

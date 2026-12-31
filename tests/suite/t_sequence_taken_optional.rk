@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A sequence over a local handed to a `take` parameter is the chain the callee
+// drives, not a closure it may keep, so it compiles. An optional one is the
+// same: `Sequence<i64>?` was refused as if the callee could keep it anywhere.
+
+import sequence.Sequence
+
+func total(take s: Sequence<i64>) -> i64 {
+    mut t = 0
+    for x in s { t += x }
+    return t
+}
+
+func total_opt(take s: Sequence<i64>?) -> i64 {
+    if s? as q { return total(q) }
+    return 0
+}
+
+func both() -> i64 {
+    let v: Vec<i64> = Vec.from([1, 2, 3])
+    let k = 1
+    return total(v.filter(|x| x > k)) + total_opt(v.as_sequence())
+}
+
+test "a taken sequence and a taken optional sequence over a local" {
+    assert both() == 11
+}

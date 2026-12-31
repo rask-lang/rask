@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A vector field passed whole to a call can come back into the field:
+// overwriting the field then frees the racks it held.
+
+import memory.Rack
+
+struct Conn {
+    fd: i64
+}
+
+struct Pool {
+    racks: Vec<Rack<Conn>>
+}
+
+func id(take v: Vec<Rack<Conn>>) -> Vec<Rack<Conn>> {
+    return v
+}
+
+func through_a_function() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = Pool(racks: Vec.new())
+    p.racks = w
+    p.racks = id(p.racks)
+    p.racks = Vec.new()
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func through_a_container() -> i64 {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(r)
+    mut p = Pool(racks: Vec.new())
+    p.racks = w
+    mut keep: Vec<Vec<Rack<Conn>>> = Vec.new()
+    keep.push(p.racks)
+    p.racks = keep.remove(0)
+    p.racks = Vec.new()
+    return a.fd                     // ERROR: rack that was freed [E0328]
+}
+
+func main() {
+    println("{through_a_function()} {through_a_container()}")
+}

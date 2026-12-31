@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `import memory.Heap as Box` binds the built-in box under the new name, in
+// types and in calls, even beside a program's own `enum Heap` (#3089).
+import memory.Heap as Box
+
+enum Heap<T> {
+    Leaf(T)
+}
+
+struct Node {
+    v: i64
+    next: Box<Node>?
+}
+
+func total(n: Node) -> i64 {
+    if n.next == none {
+        return n.v
+    }
+    return n.v + total(*(n.next!))
+}
+
+test "an aliased memory.Heap is the built-in box" {
+    let n = Node(v: 1, next: Box(Node(v: 2, next: none)))
+    assert total(n) == 3
+}
+
+test "the program's own Heap is still its enum" {
+    let h = Heap.Leaf(3)
+    assert h is Heap.Leaf
+}

@@ -1589,7 +1589,6 @@ impl<'a> MirContext<'a> {
         let (id, args): (rask_types::TypeId, &[rask_types::GenericArg]) = match enum_ty? {
             Type::Named(id) => (*id, &[]),
             Type::Generic { base, args } => (*base, args),
-            Type::UnresolvedGeneric { name, args } => (self.type_defs.get_type_id(name.trim())?, args),
             _ => return None,
         };
         let rask_types::TypeDef::Enum { type_params, variants, .. } = self.type_defs.get(id)? else {
@@ -1728,13 +1727,14 @@ impl<'a> MirContext<'a> {
             _ => return None,
         };
         let value = self.container_value(ty)?;
-        // A key holding a link — the link itself, or a tuple or struct with one
-        // inside — names its node as a link value does: the delete drops the
-        // entry either way.
+        // A key holding a link — the link itself, a tuple or struct with one
+        // inside, or a vector of them — names its node as a link value does:
+        // the delete drops the entry either way. The map records a key
+        // vector's links itself, so a delete can't change the key (#3066).
         let key_is_link = register == "rask_link_register_map"
             && self.lang_args(ty, rask_types::LangItem::Map).and_then(|a| a.first()).is_some_and(|k| {
                 let rask_types::GenericArg::Type(k) = k;
-                self.type_holds_link_directly(k, 0)
+                self.type_holds_link(k, 0)
             });
         // `Vec<Link<T>?>` holds edges the same as `Vec<Link<T>>`; its `none`
         // entries are skipped by the registration. So does a `Vec<Cursor>`,
@@ -2238,13 +2238,7 @@ impl<'a> MirContext<'a> {
             // as an id and leaves `resolve_type_str` nothing to look up. A
             // `Shared<Heap<Pt>, Local>` came out as `heap<ptr>` and the read
             // through it segfaulted.
-            Type::UnresolvedGeneric { name, args } if name == "Heap" => {
-                let payload = match args.first() {
-                    Some(rask_types::GenericArg::Type(inner)) => self.type_to_mir(inner),
-                    _ => MirType::Ptr,
-                };
-                MirType::Heap(Box::new(payload))
-            }
+            Type::Heap(inner) => MirType::Heap(Box::new(self.type_to_mir(inner))),
             // Link<T> → the node's address; Rack<T> → the rack's.
             Type::Generic { args, .. } if self.is_link_type(ty) => {
                 self.link_mir_type(args.first())
@@ -2687,6 +2681,7 @@ impl<'a> MirContext<'a> {
             Type::Result { err, .. } if **err == Type::None => Some("Option"),
             Type::Result { .. } => Some("Result"),
             Type::RawPtr(_) => Some("Ptr"),
+            Type::Heap(_) => Some("Heap"),
             _ => None,
         }
     }
@@ -6125,6 +6120,8 @@ impl<'a> MirLowerer<'a> {
                 deleting: param.is_deleting,
                 holds_rack: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_rack(t)),
                 holds_view: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_view(t)),
+                sequence: checked_param.as_ref().map(|t| t.as_option().unwrap_or(t)).is_some_and(|t| ctx.type_defs.is_lang(t, rask_types::LangItem::Sequence) || ctx.type_defs.is_lang(t, rask_types::LangItem::SequenceMut)),
+                holds_frame_pointer: checked_param.as_ref().is_none_or(|t| ctx.type_defs.holds_frame_pointer(t)),
                 pointee: scalar_mutate.then(|| param_ty.clone()),
                 lent_by: None,
                 moves_here,

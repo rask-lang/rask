@@ -902,6 +902,17 @@ pub enum TypeError {
         field: Option<String>,
         span: Span,
     },
+    /// A struct aligned past 16 bytes, passed by value to or from C
+    /// (struct.c-interop/TM9): compilers disagree on where it goes.
+    #[error("`{ty}` is aligned to {align} bytes, too much to pass to C by value")]
+    OverAlignedCArgument {
+        ty: String,
+        align: u32,
+        /// The callback type it's a parameter of, when it isn't the
+        /// function's own.
+        callback: Option<String>,
+        span: Span,
+    },
     /// `*p = v` of a type that holds something to release (mem.unsafe/PT9):
     /// the store would lose the value it writes over.
     #[error("a plain store through a pointer can't write a `{ty}`")]
@@ -2966,6 +2977,7 @@ impl TypeError {
             | PointeeReadMoves { .. }
             | CCallbackCaptures { .. }
             | ClosureCrossesToC { .. }
+            | OverAlignedCArgument { .. }
             | WithNeedsElementOrBox { .. }
             | WithOverCall { .. }
             | UnsafeRequired { .. }

@@ -356,25 +356,6 @@ pub fn interface_needs_import(name: &str) -> bool {
         && !PRELUDE_INTERFACE_MODULES.iter().any(declared_in)
 }
 
-/// `time.Duration` → `Duration`: drop the module a dotted name is reached
-/// through.
-///
-/// A module import binds the module and nothing else (structure.modules/IM1), so
-/// the qualified spelling is the ordinary way to write a stdlib type, and the
-/// checker has to reduce it to the same name the bare spelling gives.
-///
-/// Only the head is dropped, and only when it names a real module — a wrong strip
-/// here changes which type resolves, and `c.Rect` names the C namespace's struct
-/// while bare `Rect` names nothing (#948).
-pub fn strip_module_qualifier(ty: &str) -> &str {
-    let Some((head, tail)) = ty.split_once('.') else { return ty };
-    let plain = !head.is_empty() && head.chars().all(|c| c.is_alphanumeric() || c == '_');
-    if plain && is_module(head) {
-        return tail;
-    }
-    ty
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

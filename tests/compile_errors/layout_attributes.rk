@@ -56,4 +56,19 @@ struct AlignedBits {
     @bits(3) @align(4) flags: u32
 }
 
+// ERROR[E0923]: a field's `@align` no bigger than its type's alignment does nothing
+@layout(C)
+struct Idle {
+    tag: u8
+    @align(8) data: u64
+}
+
+// A packed field starts from 1, so the same `@align(8)` places it.
+@layout(C)
+@packed
+struct PackedKept {
+    tag: u8
+    @align(8) data: u64
+}
+
 func main() {}

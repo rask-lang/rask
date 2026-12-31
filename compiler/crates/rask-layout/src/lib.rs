@@ -95,6 +95,7 @@ pub fn settle(ty: &Type, unsolved: Unsolved, is_param: IsParam) -> Option<Type> 
         Type::UnresolvedNamed(name) if is_param(name) => return word(),
         Type::Generic { base, args } => Type::Generic { base: *base, args: args_of(args)? },
         Type::UnresolvedGeneric { name, args } => Type::UnresolvedGeneric { name: name.clone(), args: args_of(args)? },
+        Type::Heap(inner) => Type::Heap(Box::new(go(inner)?)),
         Type::Tuple(elems) => Type::Tuple(each(elems)?),
         Type::Union(members) => Type::Union(each(members)?),
         Type::Array { elem, len } => Type::Array { elem: Box::new(go(elem)?), len: len.map_opt(|t| go(t))? },
@@ -592,8 +593,10 @@ fn size_align_in(ty: &Type, cache: &LayoutCache, on_unknown: &mut dyn Unknown) -
                 return on_unknown.unknown(format_args!("no layout for type #{}<{} arg(s)>", base.0, args.len()), w)
             }
         },
-        // What the checker leaves spelled is compiler-provided (`Heap`,
-        // `Shared`, `Channel`): a handle, one word.
+        // A `Heap<T>` is the block's address.
+        Type::Heap(_) => (w, w),
+        // What the checker leaves spelled is compiler-provided (`Channel`):
+        // a handle, one word.
         Type::UnresolvedGeneric { name, .. } if generic_is_one_word(name) => (w, w),
         Type::UnresolvedGeneric { name, args } => {
             return on_unknown.unknown(format_args!(
@@ -735,6 +738,7 @@ pub fn substitute_inside(ty: &Type, subst: &std::collections::HashMap<&str, &Typ
                 })
                 .collect(),
         },
+        Type::Heap(inner) => Type::Heap(Box::new(go(inner))),
         Type::Generic { base, args } => Type::Generic {
             base: *base,
             args: args
@@ -871,6 +875,7 @@ fn with_lengths(ty: &Type, subst: &HashMap<&str, &Type>) -> Type {
             name: name.clone(),
             args: args.iter().map(|GenericArg::Type(t)| GenericArg::Type(Box::new(go(t)))).collect(),
         },
+        Type::Heap(inner) => Type::Heap(Box::new(go(inner))),
         other => other.clone(),
     }
 }
@@ -1286,6 +1291,7 @@ fn type_arg_key(
         // interned — the copy's types were built by rewriting strings, not by
         // going back through the checker's table (#814).
         Type::UnresolvedNamed(name) => name.to_string(),
+        Type::Heap(inner) => format!("Heap${}", type_arg_key(inner, type_names)?),
         Type::UnresolvedGeneric { name, args } => {
             let base = name.to_string();
             let mut parts = Vec::with_capacity(args.len());
