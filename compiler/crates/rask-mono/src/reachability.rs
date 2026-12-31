@@ -1346,7 +1346,7 @@ impl<'a> Monomorphizer<'a> {
     /// runtime has those).
     fn key_fns(&mut self, key: &Type) -> Option<crate::MapKeyFns> {
         let typed = self.typed?;
-        let name_of = |reach: &mut Self, method: &str| -> Option<crate::FuncId> {
+        let name_of = |reach: &mut Self, key: &Type, method: &str| -> Option<crate::FuncId> {
             match key {
                 Type::Named(id) if matches!(
                     typed.types.get(*id),
@@ -1393,8 +1393,29 @@ impl<'a> Monomorphizer<'a> {
                 _ => None,
             }
         };
-        let hash = name_of(self, "hash")?;
-        let eq = name_of(self, "eq")?;
+        // A newtype key uses its own `hash` or `eq` when it writes one, and
+        // otherwise what it wraps: it inherits `Equal` and `Hashable` and has
+        // the same bytes, so the wrapped type's method works on it unchanged.
+        // Without this a newtype over a `Vec` hashed the handle and never
+        // found an equal key (#3164).
+        let pick = |reach: &mut Self, method: &str| -> Option<crate::FuncId> {
+            let mut key = key.clone();
+            for _ in 0..=INSTANTIATION_LIMIT {
+                let Some(wraps) = typed.types.newtype_wraps(&key) else { break };
+                let own = rask_check::receiver_name(&key, &typed.types).map(|name| format!("{name}_{method}"));
+                if let Some(qualified) = own.filter(|q| reach.method_table.contains_key(q)) {
+                    let bindings = match key {
+                        Type::Generic { .. } => reach.bindings_for(&key, &qualified),
+                        _ => Vec::new(),
+                    };
+                    return reach.enqueue(qualified, bindings);
+                }
+                key = wraps;
+            }
+            name_of(reach, &key, method)
+        };
+        let hash = pick(self, "hash")?;
+        let eq = pick(self, "eq")?;
         Some(crate::MapKeyFns { hash, eq })
     }
 

@@ -1985,12 +1985,6 @@ impl<'a> MirLowerer<'a> {
         Ok((MirOperand::Local(acc), sum_ty))
     }
 
-    /// `.min()` / `.max()` — fused loop keeping the running extreme, `none` for
-    /// an empty sequence.
-    ///
-    /// The comparison is on the element as the loop produces it, so an adapter
-    /// ahead of the terminal is already applied — `.map(f).max()` is the max of
-    /// the mapped values, not of the sources.
     /// Can `lower_iter_extreme` answer this `min()`/`max()` call? Its loop
     /// keeps one signed word and compares with `<`, which is the element's own
     /// order only for an integer that fits a signed word, a char or a bool. A
@@ -2001,6 +1995,10 @@ impl<'a> MirLowerer<'a> {
         let Some(elem) = self.ctx.lookup_raw_type(call.id).and_then(|t| t.as_option().cloned()) else {
             return false;
         };
+        // A newtype over an integer orders by its own `compare` (#3194).
+        if self.own_method(&elem, "compare").is_some() {
+            return false;
+        }
         matches!(
             self.ctx.type_to_mir(&elem),
             MirType::I8 | MirType::I16 | MirType::I32 | MirType::I64
@@ -2009,6 +2007,12 @@ impl<'a> MirLowerer<'a> {
         )
     }
 
+    /// `.min()` / `.max()` — fused loop keeping the running extreme, `none` for
+    /// an empty sequence.
+    ///
+    /// The comparison is on the element as the loop produces it, so an adapter
+    /// ahead of the terminal is already applied — `.map(f).max()` is the max of
+    /// the mapped values, not of the sources.
     pub(super) fn lower_iter_extreme(
         &mut self,
         chain: &super::IterChain<'_>,
@@ -2520,6 +2524,12 @@ impl<'a> MirLowerer<'a> {
                 } else {
                     None
                 };
+                // `min`/`max` answer `T?`; a key is what the closure's body gives.
+                let item_checked = self.checked_type_of(call).and_then(|t| t.as_option().cloned());
+                let key_checked = match f.map(|f| &f.kind) {
+                    Some(ExprKind::Closure { body, .. }) => self.checked_type_of(body),
+                    _ => None,
+                };
                 let first = self.builder.alloc_temp(MirType::Bool);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: first,
@@ -2548,9 +2558,9 @@ impl<'a> MirLowerer<'a> {
                         };
                         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: best, rvalue }));
                         if want_max {
-                            self.emit_ordered_less(k_ty, MirOperand::Local(best), MirOperand::Local(*k))
+                            self.emit_ordered_less(k_ty, key_checked.as_ref(), MirOperand::Local(best), MirOperand::Local(*k))
                         } else {
-                            self.emit_ordered_less(k_ty, MirOperand::Local(*k), MirOperand::Local(best))
+                            self.emit_ordered_less(k_ty, key_checked.as_ref(), MirOperand::Local(*k), MirOperand::Local(best))
                         }
                     }
                     None => {
@@ -2576,9 +2586,9 @@ impl<'a> MirLowerer<'a> {
                             }));
                             beats
                         } else if want_max {
-                            self.emit_ordered_less(&item_ty, best, item_op.clone())
+                            self.emit_ordered_less(&item_ty, item_checked.as_ref(), best, item_op.clone())
                         } else {
-                            self.emit_ordered_less(&item_ty, item_op.clone(), best)
+                            self.emit_ordered_less(&item_ty, item_checked.as_ref(), item_op.clone(), best)
                         }
                     }
                 };
@@ -2738,9 +2748,14 @@ impl<'a> MirLowerer<'a> {
     /// `left < right` in the type's own order: a string through `string_lt`,
     /// a struct or enum through its `compare` when it has one, anything else
     /// through `<`, which codegen orders field by field for an aggregate.
-    pub(super) fn emit_ordered_less(&mut self, ty: &MirType, left: MirOperand, right: MirOperand) -> LocalId {
+    ///
+    /// `checked` is the values' checked type when known: a newtype over a
+    /// string or a number is a `Buffer` or an `I64` here, and only the
+    /// checked type says it writes its own `compare` (#3194).
+    pub(super) fn emit_ordered_less(&mut self, ty: &MirType, checked: Option<&Type>, left: MirOperand, right: MirOperand) -> LocalId {
         let less = self.builder.alloc_temp(MirType::Bool);
-        if matches!(ty, MirType::Buffer) {
+        let own = checked.and_then(|t| self.own_method(t, "compare"));
+        if own.is_none() && matches!(ty, MirType::Buffer) {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(less),
                 func: FunctionRef::borrowing("rask_string_lt"),
@@ -2748,10 +2763,8 @@ impl<'a> MirLowerer<'a> {
             }));
             return less;
         }
-        let compare = self
-            .ctx
-            .declared_type(ty)
-            .and_then(|t| self.ctx.method_on(&t, "compare"))
+        let compare = own
+            .or_else(|| self.ctx.declared_type(ty).and_then(|t| self.ctx.method_on(&t, "compare")))
             .and_then(|c| self.signature(&c).map(|s| (c.clone(), s.ret_ty.clone())));
         if let Some((callee, ret)) = compare {
             let ord = self.builder.alloc_temp(ret);

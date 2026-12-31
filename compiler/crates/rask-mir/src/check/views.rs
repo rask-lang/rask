@@ -597,6 +597,10 @@ struct Frame<'a> {
     answer_slots: HashSet<LocalId>,
     /// An element view, mapped to the bytes of the container it reads from.
     containers: HashMap<LocalId, Region>,
+    /// How many element steps an entry of `containers` sits below its
+    /// container: `v[0]` is 1, `v[0][0]` on a `Vec<Vec<Vec<T>>>` is 2. A
+    /// write into `v[1]`'s elements frees nothing a view of `v[0]` reads.
+    depth: HashMap<LocalId, u32>,
     /// Locals bound to a place (`with v[0] as e`, `for mutate x in a`),
     /// with the place's address: assigning one writes the place.
     place_bound: HashMap<LocalId, LocalId>,
@@ -686,7 +690,7 @@ impl<'a> Frame<'a> {
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.get(l).is_some_and(|x| x.name.is_some());
         let wraps = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Option(_) | MirType::Result { .. }));
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), fn_choices: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashMap::new(), view_ptr: HashMap::new(), view_copy: HashMap::new(), copied_from: HashMap::new(), copy_read: HashMap::new(), copied_through: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new(), in_place_read: HashMap::new(), seq_kept: HashMap::new(), assigns };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), fn_choices: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), depth: HashMap::new(), place_bound: HashMap::new(), view_ptr: HashMap::new(), view_copy: HashMap::new(), copied_from: HashMap::new(), copy_read: HashMap::new(), copied_through: HashMap::new(), slot_read: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new(), wraps_view: HashMap::new(), payload_of: HashMap::new(), wraps_field: HashMap::new(), join_places: HashMap::new(), in_place_read: HashMap::new(), seq_kept: HashMap::new(), assigns };
         // Locals read out of a struct field, as opposed to an element.
         let mut field_reads: HashSet<LocalId> = HashSet::new();
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -1089,14 +1093,29 @@ impl<'a> Frame<'a> {
                         // A container kept inside an element belongs to the
                         // outer container: which element it sits in isn't known.
                         let from = frame.containers.get(&p.root).copied().unwrap_or(p.region());
+                        let below = frame.depth.get(&p.root).copied().unwrap_or(0);
+                        frame.depth.entry(*d).or_insert(below + 1);
                         (*d, from)
                     }
+                    // An element of a fixed array that is itself an element
+                    // (`v[0][0]` on a `Vec<[Vec<i64>; 2]>`), and the address
+                    // of one (`base + i * 8`), sit in the same container:
+                    // without this the view and the write that replaces it
+                    // named no container, and nothing tied them (#3201).
                     MirStmtKind::Assign {
                         dst,
-                        rvalue: MirRValue::Use(MirOperand::Local(u)) | MirRValue::Field { base: MirOperand::Local(u), .. },
+                        rvalue:
+                            MirRValue::Use(MirOperand::Local(u))
+                            | MirRValue::Field { base: MirOperand::Local(u), .. }
+                            | MirRValue::ArrayIndex { base: MirOperand::Local(u), .. }
+                            | MirRValue::BinaryOp { op: crate::operand::BinOp::Add, left: MirOperand::Local(u), .. },
                     }
                     | MirStmtKind::BindPlace { dst, addr: u } => match frame.containers.get(u) {
-                        Some(r) => (*dst, *r),
+                        Some(r) => {
+                            let at = frame.depth.get(u).copied().unwrap_or(1);
+                            frame.depth.entry(*dst).or_insert(at);
+                            (*dst, *r)
+                        }
                         None => continue,
                     },
                     // A box loaded out of an element (`*vs[0]` of a
@@ -1106,7 +1125,11 @@ impl<'a> Frame<'a> {
                         if matches!(func.local_ty(*dst), Some(MirType::Heap(_) | MirType::Ptr)) =>
                     {
                         match frame.containers.get(u) {
-                            Some(r) => (*dst, *r),
+                            Some(r) => {
+                                let at = frame.depth.get(u).copied().unwrap_or(1);
+                                frame.depth.entry(*dst).or_insert(at);
+                                (*dst, *r)
+                            }
                             None => continue,
                         }
                     }
@@ -1120,7 +1143,11 @@ impl<'a> Frame<'a> {
                             }) =>
                     {
                         match frame.containers.get(u) {
-                            Some(r) => (*addr, *r),
+                            Some(r) => {
+                                let at = frame.depth.get(u).copied().unwrap_or(1);
+                                frame.depth.entry(*addr).or_insert(at);
+                                (*addr, *r)
+                            }
                             None => continue,
                         }
                     }
@@ -1822,23 +1849,36 @@ impl<'a> Frame<'a> {
     /// over an element's owned part (`v[i].names = …`, which may be the
     /// element a view reads), or a call whose body does either.
     fn element_writes(&self, stmt: &MirStmt, replaces: &Replaces) -> Vec<Region> {
+        self.element_writes_at(stmt, replaces).into_iter().map(|(r, _)| r).collect()
+    }
+
+    /// `element_writes`, each with how many element steps below its
+    /// container the written elements sit: only a view that deep or
+    /// deeper can read what was freed.
+    fn element_writes_at(&self, stmt: &MirStmt, replaces: &Replaces) -> Vec<(Region, u32)> {
         let mut out = Vec::new();
         let region = |p: Place| p.region();
         match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => {
                 if func.effects().takes_elements() {
                     if let Some(MirOperand::Local(c)) = args.first() {
-                        out.push(region(self.place(*c)));
+                        // A container that is itself an element (`v[0][0] = x`
+                        // on a `Vec<Vec<Vec<i64>>>`) belongs to the outer one,
+                        // as views cut from it do.
+                        let p = self.place(*c);
+                        let below = self.depth.get(&p.root).copied().unwrap_or(0);
+                        out.push((self.containers.get(&p.root).copied().unwrap_or_else(|| region(p)), below + 1));
                     }
                 }
-                out.extend(self.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Elements).map(|(r, ..)| r));
+                out.extend(self.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Elements).map(|(r, ..)| (r, 1)));
             }
             MirStmtKind::ClosureCall { .. } => {
-                out.extend(self.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Elements).map(|(r, ..)| r));
+                out.extend(self.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Elements).map(|(r, ..)| (r, 1)));
             }
             MirStmtKind::ReleaseSlot { addr, .. } => {
-                if let Some(c) = self.containers.get(addr).or_else(|| self.containers.get(&self.place(*addr).root)) {
-                    out.push(*c);
+                let at = if self.containers.contains_key(addr) { *addr } else { self.place(*addr).root };
+                if let Some(c) = self.containers.get(&at) {
+                    out.push((*c, self.depth.get(&at).copied().unwrap_or(1)));
                 }
             }
             _ => {}
@@ -3856,9 +3896,9 @@ fn run_block(
                 }
             }
         }
-        for c in frame.element_writes(stmt, replaces) {
+        for (c, at) in frame.element_writes_at(stmt, replaces) {
             for &v in frame.func.views.keys().filter(|v| frame.is_element(**v)) {
-                if frame.region(v).is_some_and(|r| r.overlaps(c)) {
+                if frame.region(v).is_some_and(|r| r.overlaps(c)) && frame.depth.get(&v).copied().unwrap_or(1) >= at {
                     note_write(state, v, stmt.span);
                 }
             }
