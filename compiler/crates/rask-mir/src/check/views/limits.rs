@@ -26,18 +26,21 @@ use crate::{LocalId, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind, MirT
 
 /// A variable a value may not outlive, whether the value is a link, the
 /// first named variable that held it, and the bytes of the variable it
-/// reads. `return if b { a } else { c }` carries `r`'s limit twice, once
-/// through `a` and once through `c`; `xs.filter(|x| x > w.n)` reads only
-/// `w.n`, so a write to `w.tag` changes nothing it sees.
+/// reads, which can be in a box it holds. `return if b { a } else { c }`
+/// carries `r`'s limit twice, once through `a` and once through `c`;
+/// `xs.filter(|x| x > w.n)` reads only `w.n`, so a write to `w.tag`
+/// changes nothing it sees.
 type Limit = (LocalId, bool, Option<LocalId>, Bytes);
-/// `(offset, length)` in the variable; a length of `u32::MAX` runs to its end.
-type Bytes = (u32, u32);
-const WHOLE: Bytes = (0, u32::MAX);
+/// `(block, offset, length)` in the variable: in its own bytes, or in the
+/// block of a box it holds (`h.m` of a `Heap<Inner>`). A length of
+/// `u32::MAX` runs to the end.
+type Bytes = (super::Blocks, u32, u32);
+const WHOLE: Bytes = (super::Blocks::NONE, 0, u32::MAX);
 /// Limited to the variable without reading any of it: a clone of a lent
 /// closure has an environment of its own, but it may point wherever the
 /// parameter's does, so it can't outlive the call. Changing the parameter
 /// changes nothing it sees.
-const NONE_READ: Bytes = (0, 0);
+const NONE_READ: Bytes = (super::Blocks::NONE, 0, 0);
 type Limits = BTreeMap<LocalId, BTreeSet<Limit>>;
 /// The racks moved into each value, on every path: a struct returned with
 /// its rack inside takes the rack along, so its links into that rack don't
@@ -131,14 +134,10 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
     // footprint doesn't say.
     let used_of = |c: LocalId, var: LocalId| -> Vec<Bytes> {
         let (w, r) = footprint(c);
-        let mine: Vec<Bytes> = w.iter().chain(&r).filter(|x| x.root == var).map(|x| match x.block.first() {
-            // Bytes in a box's block are reached through its pointer.
-            Some(slot) => (slot, 1),
-            None => (x.off, x.len),
-        }).collect();
+        let mine: Vec<Bytes> = w.iter().chain(&r).filter(|x| x.root == var).map(|x| (x.block, x.off, x.len)).collect();
         if mine.is_empty() { vec![WHOLE] } else { mine }
     };
-    let reaches = |&(var, _, _, (off, len)): &Limit, part: super::Region| super::Region::new(var, off, len).overlaps(part);
+    let reaches = |&(var, _, _, (block, off, len)): &Limit, part: super::Region| super::Region { root: var, block, off, len }.overlaps(part);
     // A closure that writes `part` itself shares the variable with the one
     // being called (`let g = f.clone()`); it is another writer, not a reader.
     let writes = |h: LocalId, part: super::Region| {
@@ -392,7 +391,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                         if let Some(r) = root(*a).filter(|r| link || lent_itself || func.moving_locals.contains_key(r)) {
                             // `w.items.filter(…)` borrows only `w.items`.
                             let bytes = match frame.region(*a) {
-                                Some(g) if !link && g.root == r => (g.off, g.len),
+                                Some(g) if !link && g.root == r => (g.block, g.off, g.len),
                                 _ => WHOLE,
                             };
                             from.insert((r, link, None, bytes));

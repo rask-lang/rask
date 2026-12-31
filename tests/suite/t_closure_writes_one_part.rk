@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that writes one part of a captured struct leaves the other
+// parts free to change between its calls. Writing an element of an array
+// field (`h.cells[1] += 1`) used to count as reading all of `h`, and a
+// closure on a `Heap<Inner>` counted as reading the whole box, so writing
+// `h.n` between the calls was refused with E0868 (#3142).
+import memory.Heap
+
+struct Inner {
+    cells: [i64; 3]
+    m: i64
+    n: i64
+}
+
+func fresh() -> Inner {
+    return Inner(cells: [0, 0, 0], m: 0, n: 0)
+}
+
+test "an array element written by a closure, another field by its caller" {
+    mut h = fresh()
+    let bump = || { h.cells[1] += 1 }
+    bump()
+    h.n = 5
+    bump()
+    assert h.cells[1] == 2
+    assert h.n == 5
+}
+
+test "the same through a box" {
+    mut h: Heap<Inner> = Heap(fresh())
+    ensure drop(h)
+    let bump = || { h.cells[1] += 1 }
+    bump()
+    h.n = 5
+    bump()
+    assert h.cells[1] == 2
+    assert h.n == 5
+}
+
+test "a scalar field through a box" {
+    mut h: Heap<Inner> = Heap(fresh())
+    ensure drop(h)
+    let bump = || { h.m += 1 }
+    bump()
+    h.n = 5
+    bump()
+    assert h.m == 2
+    assert h.n == 5
+}
