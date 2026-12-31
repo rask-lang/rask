@@ -4534,7 +4534,7 @@ impl TypeChecker {
                 // sees the struct's bounds, the same as one in `extend`. They
                 // were never put in scope, so `struct Holder<T: Named>` with
                 // `func get(self) { self.v.name() }` failed (#2615).
-                self.current_impl_type_param_bounds = self.own_declared_bounds(&s.name);
+                self.current_impl_type_param_bounds = self.block_type_param_bounds(&decl.kind);
                 for method in &s.methods {
                     if !self.is_gradual_method(method.id) {
                         self.check_fn(method);
@@ -4557,7 +4557,7 @@ impl TypeChecker {
                     self.note_declared_type_bounds(&ty, span, &own);
                 }
                 self.current_self_type = self.types.get_type_id(&e.name).map(|id| self.own_self_type(id));
-                self.current_impl_type_param_bounds = self.own_declared_bounds(&e.name);
+                self.current_impl_type_param_bounds = self.block_type_param_bounds(&decl.kind);
                 for method in &e.methods {
                     if !self.is_gradual_method(method.id) {
                         self.check_fn(method);
@@ -4715,13 +4715,7 @@ impl TypeChecker {
                 // method in the block, so a call like `t.wrapping_add(u)`
                 // inside one of these methods needs to see them the same way
                 // a method's own `where` clause would (#838).
-                self.current_impl_type_param_bounds = declared_header_bounds(i, &self.types);
-                for tp in &i.where_bounds {
-                    self.current_impl_type_param_bounds
-                        .entry(tp.name.clone())
-                        .or_default()
-                        .extend(tp.bound_types());
-                }
+                self.current_impl_type_param_bounds = self.block_type_param_bounds(&decl.kind);
                 for method in &i.methods {
                     let is_adapter = method.name == rask_ast::decl::field_attrs::DECODE_ADAPTER
                         || method.name == rask_ast::decl::field_attrs::ENCODE_ADAPTER;
@@ -5104,6 +5098,24 @@ impl TypeChecker {
                 Some((name.to_string(), Type::UnresolvedNamed(decl)))
             })
             .collect()
+    }
+
+    /// What every method in a struct, enum or `extend` block may assume
+    /// about the block's type parameters: the type's declared bounds, and an
+    /// `extend`'s own `where` clause (type.generics/GF6, #838).
+    pub(super) fn block_type_param_bounds(&self, kind: &DeclKind) -> std::collections::HashMap<String, Vec<TypeExpr>> {
+        match kind {
+            DeclKind::Struct(s) => self.own_declared_bounds(&s.name),
+            DeclKind::Enum(e) => self.own_declared_bounds(&e.name),
+            DeclKind::Impl(i) => {
+                let mut bounds = declared_header_bounds(i, &self.types);
+                for tp in &i.where_bounds {
+                    bounds.entry(tp.name.clone()).or_default().extend(tp.bound_types());
+                }
+                bounds
+            }
+            _ => Default::default(),
+        }
     }
 
     /// The bounds a struct or enum declares on its own parameters, under its

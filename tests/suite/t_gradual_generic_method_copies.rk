@@ -152,3 +152,27 @@ test "generic callers of generic method copies" {
     assert kit_tag("s") == 3
     assert kit_tag(1.5) == 3
 }
+
+// The struct's own bound holds in its generic methods' copies too: `self.v + k`
+// needs `T: Integer`. Checked as written, the body was missing the bound and
+// the call was rejected with "no method `add` found for type `T`".
+struct BoundBox<T: Integer> {
+    v: T
+}
+
+extend BoundBox<T> {
+    func add_to<U>(self, take u: U, k) -> T {
+        let _u = u
+        return self.v + k
+    }
+
+    func label<U: Displayable>(self, take u: U, pre) -> string {
+        return "{pre}{u}{self.v + self.v}"
+    }
+}
+
+test "a type's own bound in its generic method copies" {
+    let b = BoundBox(v: 3)
+    assert b.add_to("s", 4) == 7
+    assert b.label(1.5, "p") == "p1.56"
+}

@@ -127,6 +127,8 @@ struct Home {
     self_ty: Type,
     /// The block's type parameters, in scope in the body.
     type_params: Vec<String>,
+    /// What the block lets its methods assume about those parameters.
+    bounds: HashMap<String, Vec<TypeExpr>>,
 }
 
 /// A method call's receiver, when its home has type parameters: the type
@@ -359,6 +361,7 @@ impl TypeChecker {
             _ => return,
         };
         let Some(self_ty) = self_ty else { return };
+        let bounds = self.block_type_param_bounds(&decl.kind);
         let typed = std::mem::take(&mut self.gradual.typed_by_conformance);
         let per_call: Vec<&FnDecl> =
             methods.iter().filter(|m| checked_per_call(m, true) && !typed.contains(&m.id)).collect();
@@ -381,7 +384,7 @@ impl TypeChecker {
             self.symbol_types.insert(sym, Type::Fn { params, ret: Box::new(ret) });
             self.gradual.fns.insert(sym, Decl { id: m.id, kind: DeclKind::Fn(m.clone()), span: m.span });
             self.gradual.order.push(sym);
-            self.gradual.homes.insert(sym, Home { block: decl.id, type_id, self_ty: self_ty.clone(), type_params: type_params.clone() });
+            self.gradual.homes.insert(sym, Home { block: decl.id, type_id, self_ty: self_ty.clone(), type_params: type_params.clone(), bounds: bounds.clone() });
             self.gradual.methods.insert(m.id, sym);
         }
         // A method checked once — generic of its own, or `comptime` — whose
@@ -603,7 +606,7 @@ impl TypeChecker {
     /// argument of it, with the block's names in the copy written as those
     /// types; otherwise the block's own, generic over its names.
     fn check_gradual_body(&mut self, of: SymbolId, copy: Option<usize>, decl: &Decl) {
-        let Some(Home { self_ty, type_params, .. }) = self.gradual.homes.get(&of).cloned() else {
+        let Some(Home { self_ty, type_params, bounds, .. }) = self.gradual.homes.get(&of).cloned() else {
             // The own types are in the caller's names, like the copy's
             // parameters: in the copy's they name its renamed generics.
             let own: Vec<(String, Type)> = copy
@@ -634,10 +637,14 @@ impl TypeChecker {
         // `Holder(value: 5)` then `u.set(0.5)` makes the `5` an `f64`.
         let receiver = copy.and_then(|i| self.gradual.copies[i].receiver.clone());
         let Some(r) = receiver else {
+            // Generic over the block's names, so it may assume what the
+            // block does: `T: Integer` on `struct Box<T: Integer>`.
             let outer = self.current_self_type.replace(self_ty);
+            let outer_bounds = std::mem::replace(&mut self.current_impl_type_param_bounds, bounds);
             let mark = self.types.bind_type_params(own);
             self.in_code_at(decl.span, |this| this.with_type_params(type_params, |this| this.check_fn(f)));
             self.types.pop_type_params(mark);
+            self.current_impl_type_param_bounds = outer_bounds;
             self.current_self_type = outer;
             return;
         };
