@@ -98,6 +98,7 @@ impl TypeChecker {
                 Type::Result { ok, err } => ("Result".to_string(), vec![&**ok, &**err]),
                 Type::Tuple(elems) | Type::Union(elems) => (self.fmt_ty(t), elems.iter().collect()),
                 Type::Array { elem, .. } | Type::RawPtr(elem) => (self.fmt_ty(t), vec![&**elem]),
+                Type::Heap(inner) => ("Heap".to_string(), vec![&**inner]),
                 Type::Fn { params, ret } => {
                     (self.fmt_ty(t), params.iter().map(|p| &p.ty).chain([&**ret]).collect())
                 }
