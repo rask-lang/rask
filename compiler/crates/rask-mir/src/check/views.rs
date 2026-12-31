@@ -1073,9 +1073,18 @@ impl<'a> Frame<'a> {
                         let from = frame.containers.get(&p.root).copied().unwrap_or(p.region());
                         (*d, from)
                     }
+                    // An element of a fixed array that is itself an element
+                    // (`v[0][0]` on a `Vec<[Vec<i64>; 2]>`), and the address
+                    // of one (`base + i * 8`), sit in the same container:
+                    // without this the view and the write that replaces it
+                    // named no container, and nothing tied them (#3201).
                     MirStmtKind::Assign {
                         dst,
-                        rvalue: MirRValue::Use(MirOperand::Local(u)) | MirRValue::Field { base: MirOperand::Local(u), .. },
+                        rvalue:
+                            MirRValue::Use(MirOperand::Local(u))
+                            | MirRValue::Field { base: MirOperand::Local(u), .. }
+                            | MirRValue::ArrayIndex { base: MirOperand::Local(u), .. }
+                            | MirRValue::BinaryOp { op: crate::operand::BinOp::Add, left: MirOperand::Local(u), .. },
                     }
                     | MirStmtKind::BindPlace { dst, addr: u } => match frame.containers.get(u) {
                         Some(r) => (*dst, *r),
@@ -1769,7 +1778,11 @@ impl<'a> Frame<'a> {
             MirStmtKind::Call { func, args, .. } => {
                 if func.effects().takes_elements() {
                     if let Some(MirOperand::Local(c)) = args.first() {
-                        out.push(region(self.place(*c)));
+                        // A container that is itself an element (`v[0][0] = x`
+                        // on a `Vec<Vec<Vec<i64>>>`) belongs to the outer one,
+                        // as views cut from it do.
+                        let p = self.place(*c);
+                        out.push(self.containers.get(&p.root).copied().unwrap_or_else(|| region(p)));
                     }
                 }
                 out.extend(self.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Elements).map(|(r, ..)| r));
