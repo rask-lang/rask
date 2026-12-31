@@ -697,12 +697,14 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         let taken = is_container(known.root(l)) && field_taken_into.contains(&known.root(l));
         is_rack(l) || holds_rack(l) || racks_in(l) || taken
     };
-    let ends_here = |l: LocalId| {
+    // Is `l`'s value still this body's at its release at `at`? Only a
+    // move that may run before then takes it away.
+    let ends_here = |l: LocalId, at: (usize, usize)| {
         if handed_on.contains(&l) {
             return false;
         }
         let root = known.own_root(l);
-        may_hold_racks(l) && owned(root) && known.stays_home(root)
+        may_hold_racks(l) && owned(root) && known.stays_home_at(root, at)
     };
     // A struct whose fields hold racks inside vectors (`racks:
     // Vec<Rack<T>>`) frees them when written over whole (#2909).
@@ -725,10 +727,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     };
     // Where a death is shown. `scope_end` has no place in the source; the
     // variable's `let` stands in for it.
-    let shown_at = |stmt: &MirStmt| match &stmt.kind {
+    let shown_at = |stmt: &MirStmt, at: (usize, usize)| match &stmt.kind {
         MirStmtKind::ScopeEnd { locals } => locals
             .iter()
-            .find(|&&l| ends_here(l))
+            .find(|&&l| ends_here(l, at))
             .and_then(|&l| func.blocks.iter().flat_map(|b| &b.statements).find(|s| uses::stmt_def(s) == Some(l)))
             .map_or(stmt.span, |s| s.span),
         _ => stmt.span,
@@ -2428,7 +2430,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     (known.root(d) == came_from(*local) || known.root(d) == known.root(*local)) && racks_in(recv.at.root)
                 });
             let from_field = field_freed(*local);
-            if is_container(known.root(*local)) && !ends_here(*local) && !out_of_racks {
+            if is_container(known.root(*local)) && !ends_here(*local, at) && !out_of_racks {
                 return from_field;
             }
             let mut killed = from_field;
@@ -2447,7 +2449,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         if let MirStmtKind::ScopeEnd { locals } = &stmt.kind {
             return locals
                 .iter()
-                .filter(|&&l| ends_here(l))
+                .filter(|&&l| ends_here(l, at))
                 .flat_map(|&l| {
                     let defs: HashSet<Def> = defs_of.get(&l).into_iter().flatten().map(|&at| Some(at)).collect();
                     let gone = freed_value(l)
@@ -2673,7 +2675,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     killed.extend(element_freed(*d));
                 }
             }
-            let at = if killed.is_empty() { stmt.span } else { shown_at(stmt) };
+            let at = if killed.is_empty() { stmt.span } else { shown_at(stmt, (bi, si)) };
             // A `[T]` of the node handed to the same call keeps its address
             // and length while the callee deletes the node under it:
             // `fill_kill(mutate a.v[..], deleting w)`.

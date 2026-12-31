@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A move that runs before a scope end takes the vector with it, so that
+// scope end frees nothing and the link stays good (#3055).
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+test "a vector moved out before its branch ends is not freed there" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 7))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    mut outer: Vec<Vec<Rack<Conn>>> = Vec.new()
+    if outer.len() == 0 {
+        mut t = v
+        outer.push(t)
+        t = Vec.new()
+    }
+    assert outer.len() == 1
+    assert a.fd == 7
+}

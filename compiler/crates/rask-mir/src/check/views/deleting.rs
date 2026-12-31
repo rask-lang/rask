@@ -719,17 +719,24 @@ impl<'f> Links<'f> {
     /// `if` or `match` that yields it, a call that returns it. Such a rack
     /// may be the one that left, so its links can't be vouched for.
     pub(super) fn stays_home(&self, rack: LocalId) -> bool {
-        self.stays(rack, false)
+        self.stays(rack, false, None)
+    }
+
+    /// Like `stays_home`, but asked at the statement at `at`: is the rack
+    /// still this body's there on some path? A scope end on one branch
+    /// frees a vector the other branch moved away (#3055).
+    pub(super) fn stays_home_at(&self, rack: LocalId, at: (usize, usize)) -> bool {
+        self.stays(rack, false, Some(at))
     }
 
     /// Like `stays_home`, but moving the whole value on (`w = v`,
     /// `v = grow(v)` with `grow` taking it) counts as staying: nothing
     /// left it piecemeal while it held what it held.
     pub(super) fn stays_whole(&self, rack: LocalId) -> bool {
-        self.stays(rack, true)
+        self.stays(rack, true, None)
     }
 
-    fn stays(&self, rack: LocalId, whole: bool) -> bool {
+    fn stays(&self, rack: LocalId, whole: bool, before: Option<(usize, usize)>) -> bool {
         let func = self.frame.func;
         // The address a `mutate` argument is passed by (`&world`) counts as
         // the rack: its uses are checked like the rack's own.
@@ -808,10 +815,39 @@ impl<'f> Links<'f> {
             }
             _ => false,
         };
-        func.blocks.iter().all(|b| {
-            b.statements.iter().all(|s| stmt_ok(s) || !uses::stmt_uses(s).into_iter().any(ours))
-                && !uses::terminator_uses(&b.terminator).into_iter().any(ours)
-        })
+        // Per block, the first statement (`statements.len()` for the
+        // terminator) that may send the rack away.
+        let first_away: Vec<Option<usize>> = func
+            .blocks
+            .iter()
+            .map(|b| {
+                b.statements
+                    .iter()
+                    .position(|s| !stmt_ok(s) && uses::stmt_uses(s).into_iter().any(ours))
+                    .or_else(|| uses::terminator_uses(&b.terminator).into_iter().any(ours).then_some(b.statements.len()))
+            })
+            .collect();
+        let Some(at) = before else {
+            return first_away.iter().all(Option::is_none);
+        };
+        // Still here at `at` when some path from the entry gets there
+        // without passing a statement that sends it away. A move on one
+        // branch doesn't save the free on the other (#3055).
+        let index: HashMap<crate::BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+        let mut seen = vec![false; func.blocks.len()];
+        let mut work: Vec<usize> = index.get(&func.entry_block).copied().into_iter().collect();
+        while let Some(bi) = work.pop() {
+            if std::mem::replace(&mut seen[bi], true) {
+                continue;
+            }
+            if bi == at.0 && first_away[bi].is_none_or(|k| k >= at.1) {
+                return true;
+            }
+            if first_away[bi].is_none() {
+                work.extend(crate::analysis::cfg::successors(&func.blocks[bi].terminator).iter().filter_map(|s| index.get(s)));
+            }
+        }
+        false
     }
 
     /// Is `l` never read, only released (`scope_end`, `discard`)?
