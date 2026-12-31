@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a struct aligned past 16 bytes passed to or from C by value.
+// C compilers disagree on where such an argument sits on the stack, so Rask
+// refuses it rather than guess. A pointer to it is fine.
+
+@layout(C)
+@align(32)
+struct Wide {
+    a: u64
+}
+
+@layout(C)
+struct Holder {
+    @align(32) a: u64
+}
+
+// ERROR: `Wide` is aligned to 32 bytes [E1040]
+extern "C" func send_wide(w: Wide) -> i64
+
+// ERROR: a struct whose field asks for 32 bytes [E1040]
+extern "C" func take_holder(h: Holder) -> i64
+
+// ERROR: a parameter of a callback C calls [E1040]
+extern "C" func register(cb: *func(Wide) -> i64) -> i64
+
+// ERROR: a Rask function C calls [E1040]
+extern "C" func handler(w: Wide) -> i64 {
+    return 0
+}
+
+extern "C" func by_pointer(w: *Wide) -> i64
+
+// A result goes in memory the caller lends, the same for every compiler.
+extern "C" func make_wide() -> Wide
+
+func main() {
+}

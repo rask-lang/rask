@@ -182,13 +182,75 @@ fn layout_attributes_carry_over_or_make_the_type_opaque() {
     has(&out, "@layout(C)\n@align(32)\n@c_name(\"Wide\"");
     // An alignment a field has anyway changes nothing.
     has(&out, "@layout(C)\n@c_name(\"struct ok\", header: \"lib.h\")\npublic struct Ok {");
-    has(&out, "// skipped `fa`: its layout: a field aligned to 16 bytes");
-    has(&out, "extern \"C\" struct Fa\n");
+    // A field aligned past its type says so on the field.
+    has(&out, "public struct Fa {\n    public c: c_char\n    @align(16) public x: c_long\n}");
     has(&out, "// skipped `ua`: its layout: a union with its own alignment");
-    has(&out, "// skipped `both`");
-    // By value it can't cross; by pointer it can.
-    has(&out, "// skipped `sink`: it passes `Fa` by value, whose layout Rask can't write");
+    // Packed and aligned: fields back to back, the struct aligned to 4.
+    has(&out, "@layout(C)\n@packed\n@align(4)\n@c_name(\"struct both\"");
+    has(&out, "func sink(f: Fa) -> c_long");
     has(&out, "func keep(f: *Fa?) -> c_long");
+}
+
+/// A member's `aligned(N)` becomes the field's `@align(N)` where it moves
+/// the field: past its type's alignment, or anywhere in a packed struct.
+/// A union field or a bitfield can't take one, so those stay opaque.
+#[test]
+fn an_aligned_member_becomes_an_aligned_field() {
+    let out = bind(
+        "struct __attribute__((packed)) pa { char c; int i __attribute__((aligned(2))); };
+         struct two { char c; int a, b __attribute__((aligned(8))); };
+         struct all { char c; int __attribute__((aligned(8))) a, b; };
+         union uf { char c; int i __attribute__((aligned(16))); };
+         struct bf { char c; int b : 3 __attribute__((aligned(8))); };",
+    );
+    has(&out, "@packed\n@c_name(\"struct pa\", header: \"lib.h\")\npublic struct Pa {\n    public c: c_char\n    @align(2) public i: c_int\n}");
+    // After a declarator it's that one's; before the first, every one's.
+    has(&out, "public struct Two {\n    public c: c_char\n    public a: c_int\n    @align(8) public b: c_int\n}");
+    has(&out, "public struct All {\n    public c: c_char\n    @align(8) public a: c_int\n    @align(8) public b: c_int\n}");
+    has(&out, "// skipped `uf`: its layout: a union field aligned to 16 bytes");
+    has(&out, "// skipped `bf`: its layout: a bitfield aligned to 8 bytes");
+}
+
+/// C ignores an `aligned(N)` no bigger than the member's own alignment, and
+/// Rask refuses a field `@align` that does nothing, so bindc leaves it out:
+/// for a scalar, and for a record whose fields set its alignment.
+#[test]
+fn an_alignment_the_member_already_has_is_left_out() {
+    let out = bind(
+        "struct inner { long a; };
+         struct cov { char c; struct inner x __attribute__((aligned(8))); long l __attribute__((aligned(4))); };
+         struct up { char c; struct inner x __attribute__((aligned(16))); };",
+    );
+    has(&out, "public struct Cov {\n    public c: c_char\n    public x: Inner\n    public l: c_long\n}");
+    has(&out, "public struct Up {\n    public c: c_char\n    @align(16) public x: Inner\n}");
+}
+
+/// The alignment bindc works out has to be C's: a member's `aligned(N)`
+/// raises its record's, a packed record keeps only its members' explicit
+/// ones, and an enum is as wide as the integer it binds to. Got wrong, a
+/// function passing a 32-aligned struct wasn't skipped, and a harmless
+/// `aligned(N)` was written where Rask refuses one that does nothing.
+#[test]
+fn alignment_counts_member_alignment_packing_and_enum_width() {
+    let out = bind(
+        "struct w32 { char c; double d __attribute__((aligned(32))); };
+         double takew(struct w32 s);
+         struct __attribute__((packed)) pw { char c; int i __attribute__((aligned(32))); };
+         double takepw(struct pw s);
+         struct __attribute__((packed)) pin { char c; int i __attribute__((aligned(4))); };
+         struct outer { char c; struct pin x __attribute__((aligned(4))); };
+         enum big { SMALL = 1, HUGE = 0x100000000LL };
+         struct holds { char c; enum big e __attribute__((aligned(8))); };
+         enum __attribute__((packed)) pe { PA, PB };
+         struct b4 { char c; enum pe e __attribute__((aligned(2))); char d; };
+         struct b1 { char c; int b : 3 __attribute__((aligned(4))); char d; };",
+    );
+    has(&out, "// skipped `takew`: it passes `W32` by value, aligned to 32 bytes");
+    has(&out, "// skipped `takepw`: it passes `Pw` by value, aligned to 32 bytes");
+    has(&out, "public struct Outer {\n    public c: c_char\n    public x: Pin\n}");
+    has(&out, "public struct Holds {\n    public c: c_char\n    public e: Big\n}");
+    has(&out, "public struct B4 {\n    public c: c_char\n    @align(2) public e: Pe\n    public d: c_char\n}");
+    has(&out, "// skipped `b1`: its layout: a bitfield aligned to 4 bytes");
 }
 
 /// A Rask alias is its target exactly, so a typedef aligned differently is
