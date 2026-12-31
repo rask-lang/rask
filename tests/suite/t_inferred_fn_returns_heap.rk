@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A function with no written types that returns a `Heap` gives its caller a
+// `Heap`, so `*b` reads the payload. It used to guess a raw pointer before the
+// function's copy was checked, and failed with "expected `*_`" (#3090).
+import memory.Heap
+
+func boxit(n) {
+    return Heap(n + 1)
+}
+
+test "an unannotated function's Heap result derefs to its payload" {
+    let b = boxit(4)
+    ensure drop(b)
+    assert *b == 5
+}

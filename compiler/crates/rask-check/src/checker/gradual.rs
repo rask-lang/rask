@@ -1723,7 +1723,7 @@ fn type_contains(outer: &Type, inner: &Type) -> bool {
         }),
         Type::Fn { params, ret } => params.iter().any(|p| below(&p.ty)) || below(ret),
         Type::Tuple(items) | Type::Union(items) => items.iter().any(below),
-        Type::Array { elem, .. } | Type::RawPtr(elem) | Type::ArrayView(elem) | Type::SimdVector { elem, .. } => below(elem),
+        Type::Array { elem, .. } | Type::RawPtr(elem) | Type::Heap(elem) | Type::ArrayView(elem) | Type::SimdVector { elem, .. } => below(elem),
         Type::Result { ok, err } => below(ok) || below(err),
         Type::InterfaceObject { args, .. } => args.iter().any(below),
         _ => false,

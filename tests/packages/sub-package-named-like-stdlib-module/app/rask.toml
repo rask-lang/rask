@@ -1,0 +1,7 @@
+schema = "rask-package@1"
+
+[package]
+name = "app"
+version = "0.1.0"
+description = "A package with a sub-package named like a stdlib module"
+license = "MIT OR Apache-2.0"

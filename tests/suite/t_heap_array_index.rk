@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Indexing a `Heap` indexes what it holds: `hb[i]` on a `Heap<[T; N]>` is
+// element i of the array in the block, as `(*hb)[i]` is (#2988): after type
+// checking, `hb[i]` is rewritten to `(*hb)[i]`, so both spellings lower the
+// same way. The leak gate runs this: a store through the box must release
+// the element it replaces.
+import memory.Heap
+
+@copies
+struct Pt {
+    public x: i32
+    public y: i32
+}
+
+func bump(mutate p: Pt) {
+    p.x += 100
+}
+
+func bump_int(mutate n: i64) {
+    n += 100
+}
+
+test "reads and stores through a boxed fixed array" {
+    mut hi: Heap<[i64; 3]> = Heap([1, 2, 3])
+    ensure drop(hi)
+    hi[2] = 9
+    hi[1] += 10
+    let i = 0
+    hi[i] = 4
+    assert hi[0] == 4
+    assert hi[1] == 12
+    assert hi[2] == 9
+}
+
+test "replacing an owned element through the box" {
+    mut hb: Heap<[Vec<i64>; 2]> = Heap([Vec.from([1]), Vec.from([2])])
+    ensure drop(hb)
+    hb[0] = Vec.from([5])
+    assert hb[0][0] == 5
+    assert hb[1][0] == 2
+    mut hs: Heap<[string; 2]> = Heap(["a", "b"])
+    ensure drop(hs)
+    hs[1] = "c"
+    assert "{hs[0]}{hs[1]}" == "ac"
+}
+
+test "a boxed Vec indexes the Vec" {
+    mut hv: Heap<Vec<i64>> = Heap(Vec.from([7, 8]))
+    ensure drop(hv)
+    hv[1] = 80
+    hv[0] += 1
+    assert hv[0] == 8
+    assert hv[1] == 80
+}
+
+test "a box in a box indexes through both" {
+    mut hh: Heap<Heap<[i64; 3]>> = Heap(Heap([1, 2, 3]))
+    ensure drop(hh)
+    hh[1] = 20
+    hh[2] += 5
+    assert hh[1] == 20
+    assert (**hh)[2] == 8
+}
+
+test "fields and nested elements through the box" {
+    mut e: Heap<[Pt; 2]> = Heap([Pt(x: 1, y: 2), Pt(x: 3, y: 4)])
+    ensure drop(e)
+    e[0].x = 5
+    assert e[0].x == 5
+    assert e[1].x == 3
+    mut g: Heap<[[i64; 2]; 2]> = Heap([[1, 2], [3, 4]])
+    ensure drop(g)
+    g[1][0] = 30
+    assert g[1][0] == 30
+    assert g[0][1] == 2
+}
+
+test "an element through the box lent for mutation" {
+    mut e: Heap<[Pt; 2]> = Heap([Pt(x: 1, y: 2), Pt(x: 3, y: 4)])
+    ensure drop(e)
+    bump(mutate e[1])
+    assert e[1].x == 103
+    mut a: Heap<[i64; 2]> = Heap([1, 2])
+    ensure drop(a)
+    bump_int(mutate a[0])
+    assert a[0] == 101
+    mut hv: Heap<Vec<Pt>> = Heap(Vec.from([Pt(x: 1, y: 2)]))
+    ensure drop(hv)
+    bump(mutate hv[0])
+    hv[0].y += 7
+    assert hv[0].x == 101
+    assert (*hv)[0].y == 9
+}
