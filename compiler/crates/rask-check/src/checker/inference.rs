@@ -457,6 +457,7 @@ impl InferenceContext {
                 base: *base,
                 args: args.iter().map(|a| self.apply_generic_arg(a)).collect(),
             },
+            Type::Heap(inner) => Type::Heap(Box::new(self.apply(inner))),
             Type::UnresolvedGeneric { name, args } => Type::UnresolvedGeneric {
                 name: name.clone(),
                 args: args.iter().map(|a| self.apply_generic_arg(a)).collect(),
@@ -529,6 +530,7 @@ impl InferenceContext {
                 }
                 false
             }
+            Type::Heap(inner) => self.occurs_in(var, inner),
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
                 args.iter().any(|a| self.occurs_in_generic_arg(var, a))
             }

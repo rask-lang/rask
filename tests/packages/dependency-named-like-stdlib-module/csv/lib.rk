@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+public struct Item {
+    public v: i64
+}
+
+public enum Change {
+    Add(at: i64, item: Item)
+    Clear
+}
+
+public func size(c: Change) -> i64 {
+    match c {
+        Change.Add(at, item) => return at + item.v
+        Change.Clear => return 0
+    }
+}

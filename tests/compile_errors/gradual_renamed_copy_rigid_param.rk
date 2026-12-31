@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A copy that renames the caller's `T` (to `T1`, because the callee has its
+// own `T`) still treats it as one fixed type when what the caller settles is
+// passed in and out (type.gradual GC23). A `1.5` the copy pushes into the
+// caller's `Vec<T>` is a mismatch, as it is when the names differ. It used
+// to be accepted: the interpreter crashed and native printed `1`.
+
+func late_float<T>(take a: T, mutate xs) {
+    let _a = a
+    xs.push(1.5)
+}
+
+func late_writer<T>(take a: T, mutate xs) {
+    xs.push(a)
+}
+
+func fill_w<T>(take a: T, mutate xs) {
+    late_writer(a, mutate xs)
+}
+
+func caller<T>(take t: T, take u: T) -> usize {
+    mut v = Vec.new()
+    fill_w(u, mutate v)
+    // ERROR: mismatched types [E0308]
+    late_float(t, mutate v)
+    return v.len()
+}
+
+func main() {
+    println(caller("x", "y"))
+}

@@ -686,7 +686,7 @@ fn visit_type(t: &Type, f: &mut impl FnMut(&Type)) {
             visit_type(ret, f);
         }
         Type::Tuple(items) | Type::Union(items) => items.iter().for_each(|i| visit_type(i, f)),
-        Type::Array { elem, .. } | Type::SimdVector { elem, .. } => visit_type(elem, f),
+        Type::Array { elem, .. } | Type::SimdVector { elem, .. } | Type::Heap(elem) => visit_type(elem, f),
         Type::Result { ok, err } => {
             visit_type(ok, f);
             visit_type(err, f);

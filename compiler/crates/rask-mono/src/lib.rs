@@ -334,6 +334,7 @@ fn held_params(ty: &Type, handles: &HashSet<TypeId>, out: &mut HashSet<String>) 
         }
         Type::Generic { base, .. } if handles.contains(base) => {}
         Type::UnresolvedGeneric { name, .. } if rask_layout::generic_is_one_word(name) => {}
+        Type::Heap(_) => {}
         Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
             for arg in args {
                 if let rask_types::GenericArg::Type(inner) = arg {
@@ -787,7 +788,7 @@ fn layout_order(
 /// reads to pick `rask_vec_free` or `rask_closure_free`.
 fn arg_owns_heap(ty: &Type, handles: &HashSet<TypeId>) -> bool {
     match ty {
-        Type::Fn { .. } => true,
+        Type::Fn { .. } | Type::Heap(_) => true,
         Type::Named(id) | Type::Generic { base: id, .. } => handles.contains(id),
         Type::UnresolvedNamed(name) | Type::UnresolvedGeneric { name, .. } => arg_owns_storage(name),
         _ => false,
@@ -905,6 +906,7 @@ fn collect_generic_instances(ty: &Type, out: &mut Vec<(TypeId, Vec<Type>)>) {
                 }
             }
         }
+        Type::Heap(inner) => collect_generic_instances(inner, out),
         Type::Tuple(elems) | Type::Union(elems) => {
             for elem in elems {
                 collect_generic_instances(elem, out);

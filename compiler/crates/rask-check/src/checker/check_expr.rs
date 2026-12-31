@@ -531,7 +531,7 @@ impl TypeChecker {
         if type_args.is_empty() {
             return None;
         }
-        let base = rask_stdlib::modules::strip_module_qualifier(name);
+        let base = self.types.strip_module(name);
         let type_id = self.types.get_type_id(base)?;
         if !matches!(self.types.get(type_id), Some(TypeDef::Enum { .. })) {
             return None;
@@ -821,10 +821,7 @@ impl TypeChecker {
         // `MemoryOrder.SeqCst` there means the stdlib's enum even in a program
         // that declares its own `MemoryOrder`.
         if !self.types.stdlib_mode && rask_stdlib::is_stdlib_span(expr.span) {
-            self.types.stdlib_mode = true;
-            let ty = self.infer_expr(expr);
-            self.types.stdlib_mode = false;
-            return ty;
+            return self.in_code_at(expr.span, |this| this.infer_expr(expr));
         }
         let reach = std::mem::replace(
             &mut self.binding_reach,
@@ -1643,10 +1640,7 @@ impl TypeChecker {
                 // HP5's transparency lives in `unify` now instead, so a
                 // `T` still fits a `Heap<T>` slot and the other way round
                 // (#1256).
-                rask_ast::expr::UnaryOp::Heap => Type::UnresolvedGeneric {
-                    name: "Heap".to_string(),
-                    args: vec![GenericArg::Type(Box::new(operand_ty))],
-                },
+                rask_ast::expr::UnaryOp::Heap => Type::Heap(Box::new(operand_ty)),
                 _ => operand_ty,
             }
         };
@@ -1889,10 +1883,10 @@ impl TypeChecker {
             // unchecked and FD4's "every field must be given" never fired,
             // which left `headers` uninitialized in a literal the checker
             // had accepted (the same last-segment rule as #1097, #1108 and
-            // #1113). `strip_module_qualifier` only strips a head that
-            // really is a module, so an enum variant's `A4.N { v: 5 }` is
-            // untouched.
-            let base_name = rask_stdlib::modules::strip_module_qualifier(name);
+            // #1113). `strip_module` only strips a head that really is a
+            // module, so an enum variant's `A4.N { v: 5 }` and a package's
+            // `csv.Item(v: 3)` are untouched.
+            let base_name = self.types.strip_module(name);
             // Annotations are comptime data — attached with @name(...),
             // read through reflect, never constructed as runtime values.
             if self.types.annotation_named(name, expr.span).is_some() {
@@ -9294,7 +9288,17 @@ impl TypeChecker {
         args: Vec<Type>,
         span: Span,
     ) -> PendingBoxing {
-        PendingBoxing { source, interface_name, decl, args, scope_bounds: self.current_type_param_bounds.clone(), span }
+        // The bounds are read after every body is checked, from no package's
+        // scope, so each name in them is pinned now to the declaration this
+        // code means: `T: libpkg.Writer` read later found no `libpkg.Writer`
+        // and refused to box `T` into the very interface it is bounded by.
+        let params: Vec<String> = self.current_type_param_bounds.keys().cloned().collect();
+        let scope_bounds = self
+            .current_type_param_bounds
+            .iter()
+            .map(|(p, bounds)| (p.clone(), bounds.iter().map(|b| self.types.pin_declared(b, &params)).collect()))
+            .collect();
+        PendingBoxing { source, interface_name, decl, args, scope_bounds, span }
     }
 
     pub(super) fn validate_pending_casts(&mut self) {
@@ -9780,7 +9784,7 @@ impl TypeChecker {
                     // only methods that return a `Sequence<T>`. Left to the
                     // body, `for x in bag` passed the checker and crashed
                     // lowering (#2893).
-                    _ if matches!(ty, Type::Generic { base, .. } if !self.types.declared_in_stdlib(*base)) => {
+                    _ if matches!(ty, Type::Generic { base, .. } if !self.types.declared_by_stdlib(*base)) => {
                         ContainerElem::NotIterable
                     }
                     _ => ContainerElem::Deferred,
@@ -10486,7 +10490,7 @@ fn contains_assoc(ty: &Type) -> bool {
     match ty {
         Type::Assoc { .. } => true,
         Type::Result { ok, err } => contains_assoc(ok) || contains_assoc(err),
-        Type::Array { elem, .. } | Type::RawPtr(elem) | Type::ArrayView(elem) => contains_assoc(elem),
+        Type::Array { elem, .. } | Type::RawPtr(elem) | Type::Heap(elem) | Type::ArrayView(elem) => contains_assoc(elem),
         Type::Tuple(elems) | Type::Union(elems) => elems.iter().any(contains_assoc),
         Type::Fn { params, ret } => params.iter().any(|p| contains_assoc(&p.ty)) || contains_assoc(ret),
         Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
