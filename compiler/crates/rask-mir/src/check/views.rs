@@ -1087,10 +1087,10 @@ impl<'a> Frame<'a> {
                 MirStmtKind::Call { dst: Some(d), func: f, .. }
                     if f.shape.and_then(|s| s.viewed_argument()).is_some()
                         && !func.views.contains_key(d)
-                        && matches!(
-                            func.local_ty(*d),
-                            Some(MirType::Struct(_) | MirType::Enum(_) | MirType::Array { .. } | MirType::Tuple(_))
-                        ) =>
+                        && func.local_ty(*d).is_some_and(|t| {
+                            matches!(t, MirType::Struct(_) | MirType::Enum(_) | MirType::Array { .. } | MirType::Tuple(_))
+                                && copied_whole(t)
+                        }) =>
                 {
                     Some(*d)
                 }
@@ -4004,5 +4004,22 @@ impl<'a> CopySources<'a> {
             && f.borrows_receiver()
             && !f.returns_a_view()
             && !(e.grows || e.shrinks || e.reorders || e.drops_elements || e.empties || e.moves_out || e.stages_elements || e.eager_callback || e.deferred_callback || e.crosses_task)
+    }
+}
+
+/// Whether a copy of an element read out of a container is a value of its
+/// own: nothing in it points back at shared storage. A `@copies` struct or
+/// enum is plain data by its declaration; a tuple or array is decided by its
+/// members, so `(Shared<i64, Local>, i64)` copies the handle and writing
+/// through it still writes the box.
+fn copied_whole(ty: &MirType) -> bool {
+    match ty {
+        MirType::Tuple(members) => members.iter().all(copied_whole),
+        MirType::Array { elem, .. } => copied_whole(elem),
+        MirType::Struct(_) | MirType::Enum(_) => true,
+        MirType::Bool | MirType::I8 | MirType::I16 | MirType::I32 | MirType::I64 | MirType::I128
+        | MirType::U8 | MirType::U16 | MirType::U32 | MirType::U64 | MirType::U128
+        | MirType::F32 | MirType::F64 | MirType::Char | MirType::Void => true,
+        _ => false,
     }
 }
