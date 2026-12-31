@@ -776,9 +776,25 @@ impl Escapes<'_, '_, '_> {
             ExprKind::Closure { .. } => vec![expr.id],
             ExprKind::Ident(_) => self.symbol(expr).and_then(|s| named.get(&s)).cloned().unwrap_or_default(),
             // A block, `if` or `match` is worth its last value: `{ let g =
-            // || …; g }` carries `g`'s closure out (#2187).
-            ExprKind::Block(stmts) | ExprKind::Unsafe { body: stmts } => match stmts.last() {
-                Some(Stmt { kind: StmtKind::Expr(v), .. }) => self.closure_ids_of(v, named),
+            // || …; g }` carries `g`'s closure out (#2187). The block's own
+            // lets are bound first, so `[{ let g = || …; g }]` finds `g`
+            // even when asked before the walk has reached inside.
+            ExprKind::Block(stmts) | ExprKind::Unsafe { body: stmts } => match stmts.split_last() {
+                Some((Stmt { kind: StmtKind::Expr(v), .. }, rest)) => {
+                    let mut inner = named.clone();
+                    for s in rest {
+                        match &s.kind {
+                            StmtKind::Let { init, .. } | StmtKind::Mut { init, .. } => {
+                                self.rebind(self.frame.typed.statement_symbols.get(&s.id).copied(), init, &mut inner)
+                            }
+                            StmtKind::Assign { target, value, .. } if matches!(target.kind, ExprKind::Ident(_)) => {
+                                self.rebind(self.symbol(target), value, &mut inner)
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.closure_ids_of(v, &inner)
+                }
                 _ => Vec::new(),
             },
             ExprKind::If { then_branch, else_branch, .. } | ExprKind::IfLet { then_branch, else_branch, .. } => {

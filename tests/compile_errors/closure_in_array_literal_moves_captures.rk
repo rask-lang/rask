@@ -6,7 +6,8 @@
 // `Vec.from([bump])` keeps `bump` in the vector, so `bump` carries a copy of
 // `h` and `h` moves into it, as `fs.push(bump)` does. The array literal used
 // to go unnoticed: `h` stayed usable, and every call wrote to the closure's
-// copy, so `h.w` printed 0.
+// copy, so `h.w` printed 0. The same holds when the closure is bound inside a
+// block that is itself the element.
 
 struct Leaf {
     v: [i64; 2]
@@ -18,6 +19,29 @@ func main() {
     let bump = || { h.w += 1 }
     let fs = Vec.from([bump])
     fs[0]()
+    // ERROR: use of moved value: `h` [E0800]
+    println("{h.w}")
+}
+
+func in_block() {
+    mut h = Leaf(v: [0, 0], w: 0)
+    let fs = Vec.from([{
+        let f = || { h.w += 1 }
+        f
+    }])
+    fs[0]()
+    // ERROR: use of moved value: `h` [E0800]
+    println("{h.w}")
+}
+
+func in_tuple_block() {
+    mut h = Leaf(v: [0, 0], w: 0)
+    let t = ({
+        let f = || { h.w += 1 }
+        f
+    }, 1)
+    let g = t.0
+    g()
     // ERROR: use of moved value: `h` [E0800]
     println("{h.w}")
 }
