@@ -23,7 +23,7 @@ use rask_ast::ty::ParamMode;
 use rask_ast::visit::{self, visit_body, Visit};
 use rask_ast::NodeId;
 use rask_resolve::{SymbolId, SymbolKind};
-use rask_types::Type;
+use rask_types::{Type, TypeDef, TypeId};
 
 use crate::bodies::Body;
 use crate::{CopyVerdict, TypedProgram};
@@ -218,6 +218,44 @@ impl<'a, 'b> Frame<'a, 'b> {
         let b = self.body;
         self.typed.types.copy_verdict_with(ty, &|n| b.is_param(n), &|n| b.is_copy_param(n)) == CopyVerdict::Copy
             || is_link(self.typed, ty)
+    }
+
+    /// Whether a value of this type can hold a closure: a function type
+    /// somewhere in it, in a declared field or variant or behind an alias, a
+    /// sequence, or something the type alone doesn't settle (a type variable, an
+    /// interface, an interface object). A field typed by a type parameter is
+    /// left to the arguments, which `contains` walks anyway.
+    fn may_hold_closure(&self, ty: &Type, seen: &mut HashSet<TypeId>) -> bool {
+        let types = &self.typed.types;
+        ty.contains(&|t| match t {
+            Type::Fn { .. } | Type::Var(_) | Type::Assoc { .. } | Type::InterfaceObject { .. } => true,
+            // A sequence's adapters hold their callbacks, behind no field.
+            _ => types.is_lang(t, rask_types::LangItem::Sequence) || types.is_lang(t, rask_types::LangItem::SequenceMut),
+        }) || {
+            let ids = std::cell::RefCell::new(Vec::new());
+            ty.contains(&|t| {
+                if let Type::Named(id) | Type::Generic { base: id, .. } = t {
+                    ids.borrow_mut().push(*id);
+                }
+                false
+            });
+            ids.into_inner().into_iter().any(|id| {
+                seen.insert(id)
+                    && match self.typed.types.get(id) {
+                        Some(TypeDef::Struct { fields, .. } | TypeDef::Union { fields, .. }) => {
+                            fields.iter().any(|(_, f)| self.may_hold_closure(f, seen))
+                        }
+                        Some(TypeDef::Enum { variants, .. }) => {
+                            variants.iter().flat_map(|(_, v)| v).any(|f| self.may_hold_closure(f, seen))
+                        }
+                        // `type Sizer = func() -> usize` is the function type
+                        // it names.
+                        Some(TypeDef::NominalAlias { underlying, .. }) => self.may_hold_closure(underlying, seen),
+                        Some(TypeDef::Primitive { .. }) => false,
+                        _ => true,
+                    }
+            })
+        }
     }
 
     /// CM2: the captures a carrying closure moves into its environment.
@@ -638,6 +676,23 @@ impl Escapes<'_, '_, '_> {
                 }
                 true
             }
+            // Workaround for #3260: lowering copies a closure stored into an
+            // array or tuple to the heap with copies of its captures, as it
+            // does a struct literal's field. Pointing, `Vec.from([bump])`
+            // then wrote to the copy and `h.w` stayed 0 (#3141). Marked
+            // carrying, the captures move and a later use is refused instead.
+            // CM1 says a literal kept in the frame points; this goes once
+            // lowering lets it.
+            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+                for item in items {
+                    self.mark(item, named);
+                }
+                true
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                self.mark(value, named);
+                true
+            }
             // Statement order decides what a name stands for, and the
             // expression walk has none, so the statement walker takes these.
             ExprKind::Block(body)
@@ -761,9 +816,25 @@ impl Escapes<'_, '_, '_> {
             ExprKind::Closure { .. } => vec![expr.id],
             ExprKind::Ident(_) => self.symbol(expr).and_then(|s| named.get(&s)).cloned().unwrap_or_default(),
             // A block, `if` or `match` is worth its last value: `{ let g =
-            // || …; g }` carries `g`'s closure out (#2187).
-            ExprKind::Block(stmts) | ExprKind::Unsafe { body: stmts } => match stmts.last() {
-                Some(Stmt { kind: StmtKind::Expr(v), .. }) => self.closure_ids_of(v, named),
+            // || …; g }` carries `g`'s closure out (#2187). The block's own
+            // lets are bound first, so `[{ let g = || …; g }]` finds `g`
+            // even when asked before the walk has reached inside.
+            ExprKind::Block(stmts) | ExprKind::Unsafe { body: stmts } => match stmts.split_last() {
+                Some((Stmt { kind: StmtKind::Expr(v), .. }, rest)) => {
+                    let mut inner = named.clone();
+                    for s in rest {
+                        match &s.kind {
+                            StmtKind::Let { init, .. } | StmtKind::Mut { init, .. } => {
+                                self.rebind(self.frame.typed.statement_symbols.get(&s.id).copied(), init, &mut inner)
+                            }
+                            StmtKind::Assign { target, value, .. } if matches!(target.kind, ExprKind::Ident(_)) => {
+                                self.rebind(self.symbol(target), value, &mut inner)
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.closure_ids_of(v, &inner)
+                }
                 _ => Vec::new(),
             },
             ExprKind::If { then_branch, else_branch, .. } | ExprKind::IfLet { then_branch, else_branch, .. } => {
@@ -774,11 +845,15 @@ impl Escapes<'_, '_, '_> {
                 ids
             }
             ExprKind::Match { arms, .. } => arms.iter().flat_map(|a| self.closure_ids_of(&a.body, named)).collect(),
-            // A copyable result holds no closure (closures move), so
-            // `return apply(|x| size(b), 1)` answering `i64` carries nothing
-            // (#2744).
+            // A result that can't hold a closure passes none on: a copyable
+            // one can't (closures move), so `return apply(|x| size(b), 1)`
+            // answering `i64` carries nothing (#2744), and neither does a
+            // `Vec<i64>`, so `(keep(v, |x| x < tags.len()), 1)` leaves `tags`
+            // where it was.
             ExprKind::Call { .. } | ExprKind::MethodCall { .. }
-                if self.frame.typed.node_types.get(&expr.id).is_some_and(|t| self.frame.copies(t)) =>
+                if self.frame.typed.node_types.get(&expr.id).is_some_and(|t| {
+                    self.frame.copies(t) || !self.frame.may_hold_closure(t, &mut HashSet::new())
+                }) =>
             {
                 Vec::new()
             }
