@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a turbofish on `Set.new` is checked
+//
+// `Set` reached the constructor check already given an open element type,
+// `Set<_>`, and the check matched containers by bare name only, so
+// `Set.new<string>()` dropped its `<string>` and the insert below widened the
+// set instead of being rejected. `Vec` and `Map` were caught (#1084).
+
+import collections.Set
+
+func main() {
+    mut s = Set.new<string>()
+    // ERROR: expected `string`, found `i64` [E0308]
+    s.insert(5)
+    println("{s.len()}")
+}

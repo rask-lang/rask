@@ -528,6 +528,12 @@ impl TypeChecker {
         let written = call_node
             .and_then(|n| self.written_method_type_args.get(&n).cloned())
             .unwrap_or_default();
+        let own: Vec<String> = method_sig
+            .type_params
+            .iter()
+            .filter(|(n, _)| !subst.contains_key(n.as_str()))
+            .map(|(n, _)| n.clone())
+            .collect();
         let mut written = written.into_iter();
         for (name, _) in &method_sig.type_params {
             if subst.contains_key(name.as_str()) {
@@ -544,6 +550,19 @@ impl TypeChecker {
                 None => self.ctx.fresh_var(),
             };
             subst.insert(name.as_str(), bound);
+        }
+        // More written than the method declares: `b.put<i64, string>(…)` on
+        // a one-parameter `put` dropped the `string` without a word (#3117).
+        let extra = written.count();
+        if extra > 0 {
+            self.errors.push(TypeError::TypeArgCount {
+                name: method.to_string(),
+                expected: own.len(),
+                found: own.len() + extra,
+                params: own,
+                site: super::errors::TypeArgSite::Type,
+                span,
+            });
         }
         self.note_method_type_args(call_node, method_sig, span, &subst);
 
@@ -1479,11 +1498,19 @@ impl TypeChecker {
         // own `struct Rack` took this path and came back as the stdlib `Rack`;
         // and the spelled type went on to MIR as a bare name, where every later
         // pass had to recognise `Vec` by its text (#2283).
+        //
+        // `Set` reaches here already given open arguments, `Set<_>`: they are
+        // the ones the call spells. Matched by bare name only, `Set.new<string>()`
+        // dropped its `<string>` and `s.insert(5)` was accepted.
         if !written.is_empty() && method == "new" && args.is_empty() {
             const CONTAINERS: [&str; 4] = ["Vec", "Map", "Set", "Rack"];
+            let stdlib = |id: &rask_types::TypeId| CONTAINERS.into_iter().find(|c| self.types.stdlib_type(c) == Some(*id));
             let container = match &ty {
                 Type::UnresolvedNamed(name) => CONTAINERS.into_iter().find(|c| c == name),
-                Type::Named(id) => CONTAINERS.into_iter().find(|c| self.types.stdlib_type(c) == Some(*id)),
+                Type::Named(id) => stdlib(id),
+                Type::Generic { base, args } if args.iter().all(|rask_types::GenericArg::Type(a)| matches!(self.ctx.apply(a), Type::Var(_))) => {
+                    stdlib(base)
+                }
                 _ => None,
             };
             if let Some(name) = container {
