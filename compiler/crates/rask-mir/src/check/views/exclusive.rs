@@ -124,11 +124,13 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                             _ => false,
                         };
                         // The held bytes this statement reaches, to name the
-                        // field in the message.
+                        // field in the message. Bytes inside a box are offsets
+                        // in the box's payload, not in `var`'s own layout, so
+                        // those name `var` alone.
                         let part = reached(frame, program, stmt, var)
                             .iter()
                             .find_map(|a| held.iter().find(|h| h.root == var && h.overlaps(*a)))
-                            .filter(|h| h.len != u32::MAX)
+                            .filter(|h| h.len != u32::MAX && h.block.is_none())
                             .and_then(|h| match ty_of(var) {
                                 Some(crate::MirType::Struct(sid)) => Some((*sid, h.off, h.len)),
                                 _ => None,
@@ -210,7 +212,7 @@ fn parts_used(frame: &Frame, stmt: &crate::MirStmt, var: LocalId) -> Option<Vec<
 /// The variable `l` is a fixed part of, or `l` itself.
 fn root_of(frame: &Frame, l: LocalId) -> LocalId {
     let p = frame.place(l);
-    if p.dynamic || frame.past(l, p).through() { l } else { p.root }
+    if p.dynamic { l } else { p.root }
 }
 
 /// Whether every use of `d` defines a further fixed part of `var`.

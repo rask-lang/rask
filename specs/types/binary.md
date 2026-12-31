@@ -5,7 +5,7 @@
 
 # Binary Structs
 
-`@binary` attribute on structs defines bit-level wire format. Compiler generates `.parse()`, `.from_bytes()` and `.build()` methods.
+`@binary` attribute on structs defines bit-level wire format. Compiler generates `.parse()`, `.from_bytes()`, `.build()` and `.build_into()` methods.
 
 ## Attribute and Layout
 
@@ -75,10 +75,10 @@ struct IpHeader {
 |------|-------------|
 | **G1: Parse** | `T.parse(mutate r)` reads the struct off a `bits.BinaryReader` and moves the reader past it, returning `T or bits.BinaryParseError`, so records in one buffer parse one after another. `T.from_bytes(data)` reads a `Vec<u8>` that holds exactly one `T`. Fewer than `T.SIZE` bytes left is `UnexpectedEnd` and leaves the reader where it was; bytes after the one `T` in `from_bytes` are `InvalidData` |
 | **G2: Build** | `.build()` returns `Vec<u8>` |
-| **G3: Build into** | `.build_into(buffer)` returns `usize or BuildError` (not built yet, #1539) |
+| **G3: Build into** | `.build_into(mutate out)` appends the struct's `T.SIZE` bytes to the end of a `Vec<u8>`. It grows the vector like `push`, and like `push` it panics when a bounded vector (`Vec.fixed`) is full. Records written one after another land back to back, the way `parse` reads them, and `build()` is `build_into` on a fresh vector. Filling a fixed-size `[u8]` slice, which can't grow, would be a separate method |
 | **G4: Size constants** | `T.SIZE` (bytes, rounded up) and `T.SIZE_BITS` (bits) are comptime constants |
 
-`parse`, `from_bytes` and `build` are ordinary methods the compiler writes from the field specifiers, so they behave the same on every backend. A float field goes on the wire as its bit pattern (`std.bits/B4`), so a NaN is always the same bytes.
+`parse`, `from_bytes`, `build` and `build_into` are ordinary methods the compiler writes from the field specifiers, so they behave the same on every backend. A float field goes on the wire as its bit pattern (`std.bits/B4`), so a NaN is always the same bytes.
 
 <!-- test: skip -->
 ```rask
@@ -86,7 +86,7 @@ extend T {
     func parse(mutate r: bits.BinaryReader) -> T or bits.BinaryParseError
     func from_bytes(data: Vec<u8>) -> T or bits.BinaryParseError
     func build(self) -> Vec<u8>
-    func build_into(self, buffer: Vec<u8>) -> usize or BuildError
+    func build_into(self, mutate out: Vec<u8>)
     let SIZE: usize
     let SIZE_BITS: usize
 }

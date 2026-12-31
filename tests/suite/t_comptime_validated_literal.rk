@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A literal checked while compiling: `comptime url.parse("...")!` parses the
+// URL before the program exists and builds the result into it (#309,
+// ctrl.comptime/CT47). A bad literal is a compile error, tested in
+// tests/compile_errors/comptime_parse_rejects_literal.rk.
+import url
+
+const HOME = comptime url.parse("https://example.com:8080/docs?page=2")!
+const PORT: u16 = comptime url.parse("http://localhost:9000/")!.port() ?? 0
+
+test "a URL parsed while compiling" {
+    assert HOME.host == "example.com"
+    assert HOME.port() == 8080
+    assert HOME.param("page") == "2"
+    assert HOME.to_string() == "https://example.com:8080/docs?page=2"
+}
+
+test "a field of a comptime-parsed URL" {
+    assert PORT == 9000
+}
