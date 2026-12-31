@@ -5601,6 +5601,9 @@ impl TypeChecker {
         via_alias: Option<&AliasReceiver>,
         span: Span,
     ) -> Option<Type> {
+        // What was written after the method, kept apart from the receiver's
+        // arguments the branches below call `type_args`.
+        let after = type_args;
         // AN8: a `get<A>()` that reaches here wasn't field-projected — the
         // projection is handled in `check_field_access` and never recurses into
         // the receiver. So this is a bare read: a binding, an argument, a
@@ -5619,19 +5622,6 @@ impl TypeChecker {
                     return Some(Type::Error);
                 }
             }
-        }
-
-        // What the call wrote between the angle brackets. `resolve_method` binds
-        // the method's own type parameters to these instead of freshening them,
-        // so `s.parse<i64>()` means i64 whether or not anything downstream would
-        // have pinned it (#1029).
-        //
-        // Recorded before any dispatch, because several paths below file their
-        // constraint and return. The type-namespace one is why `Vec.new<string>()`
-        // lost its `<string>` (#1084).
-        if let Some(ta) = type_args {
-            let written = self.resolve_method_type_args(object.name(), method, ta, span);
-            self.written_method_type_args.insert(call_id, written);
         }
 
         // `libpkg.make()` — a call into a dependency. It had no path at all: the call fell through to
@@ -5767,7 +5757,7 @@ impl TypeChecker {
             {
                 let base_name = base_name.to_string();
                 let declared = via_alias.and_then(|a| a.declared);
-                return Some(self.static_call_on_stdlib_type(call_id, declared, &base_name, type_args, object.span, method, args, span));
+                return Some(self.static_call_on_stdlib_type(call_id, declared, &base_name, type_args, after, object.span, method, args, span));
             }
         }
 
@@ -5775,7 +5765,7 @@ impl TypeChecker {
         // methods resolve by name all the same (#2369).
         if let ExprKind::Type(TypeExpr::Declared { name, args: type_args, .. }) = &object.kind {
             if Self::resolved_by_name(name) && !self.types.program_declares(name) {
-                return Some(self.static_call_on_stdlib_type(call_id, None, name, type_args, object.span, method, args, span));
+                return Some(self.static_call_on_stdlib_type(call_id, None, name, type_args, after, object.span, method, args, span));
             }
         }
 
@@ -5795,7 +5785,7 @@ impl TypeChecker {
                     && self.types.module_type_id(module, field).is_none()
                 {
                     let (field, type_args) = (field.clone(), type_args.clone());
-                    return Some(self.static_call_on_stdlib_type(call_id, None, &field, &type_args, object.span, method, args, span));
+                    return Some(self.static_call_on_stdlib_type(call_id, None, &field, &type_args, after, object.span, method, args, span));
                 }
             }
             if let Some(id) = self.module_member_type(head, field) {
@@ -5805,7 +5795,7 @@ impl TypeChecker {
                 );
                 if !is_variant {
                     let (field, type_args) = (field.clone(), type_args.clone());
-                    return Some(self.static_call_on_stdlib_type(call_id, Some(id), &field, &type_args, object.span, method, args, span));
+                    return Some(self.static_call_on_stdlib_type(call_id, Some(id), &field, &type_args, after, object.span, method, args, span));
                 }
             }
         }
@@ -5944,6 +5934,27 @@ impl TypeChecker {
         None
     }
 
+    /// Arguments written after a method that has none of its own spell the
+    /// type's: `Bag.new<i64>()` is `Bag<i64>.new()`, as `Vec.new<i64>()` is.
+    /// Taken off the method, they answer here; left there, they bound nothing
+    /// and the receiver's `T` stayed open (#2935).
+    fn type_args_spelled_after<'a>(
+        &mut self,
+        call_id: NodeId,
+        id: rask_types::TypeId,
+        on_type: &[TypeExpr],
+        method: &str,
+        after: Option<&'a [TypeExpr]>,
+    ) -> Option<&'a [TypeExpr]> {
+        let after = after.filter(|_| {
+            on_type.is_empty()
+                && !self.declared_type_params(id).is_empty()
+                && self.method_takes_no_type_params(id, method)
+        })?;
+        self.written_method_type_args.remove(&call_id);
+        Some(after)
+    }
+
     /// `Vec.new()`, `StringBuilder.new()`: a static call on a stdlib type,
     /// pinned where the code was written.
     fn static_call_on_stdlib_type(
@@ -5952,6 +5963,7 @@ impl TypeChecker {
         declared_id: Option<rask_types::TypeId>,
         base_name: &str,
         type_args: &[TypeExpr],
+        after: Option<&[TypeExpr]>,
         object_span: Span,
         method: &str,
         args: &[CallArg],
@@ -5967,7 +5979,11 @@ impl TypeChecker {
         let declared = declared_id
             .or_else(|| self.types.get_type_id(base_name).filter(|_| !Self::resolved_by_name(base_name)))
             .map(|id| {
-                self.static_receiver(id, type_args, object_span)
+                let written = match self.type_args_spelled_after(call_id, id, type_args, method, after) {
+                    Some(after) => after,
+                    None => type_args,
+                };
+                self.static_receiver(id, written, object_span)
                     .unwrap_or(Type::Named(id))
             });
         let obj_ty = if let Some(receiver) = declared {
@@ -6068,6 +6084,21 @@ impl TypeChecker {
                     self.lookup_local(n).is_none() && self.types.get_type_id(&ty_name).is_some()
                 });
         self.note_method_call(call_id, span, on_value, on_type);
+
+        // What the call wrote between the angle brackets. `resolve_method` binds
+        // the method's own type parameters to these instead of freshening them,
+        // so `s.parse<i64>()` means i64 whether or not anything downstream would
+        // have pinned it (#1029).
+        //
+        // Recorded before any dispatch, because several paths below file their
+        // constraint and return. The type-namespace one is why `Vec.new<string>()`
+        // lost its `<string>` (#1084). Before the alias too: a generic alias
+        // takes them as its own (`Sack.new<string>()`), and recorded after
+        // that they were counted against `new` as well.
+        if let Some(ta) = type_args {
+            let written = self.resolve_method_type_args(object.name(), method, ta, span);
+            self.written_method_type_args.insert(call_id, written);
+        }
 
         let via_alias = object
             .name()
@@ -6224,19 +6255,11 @@ impl TypeChecker {
                 // spell the type's: `Bag.new<i64>()` is `Bag<i64>.new()`, as
                 // `Vec.new<i64>()` is. Left to the method, they bound nothing
                 // and the receiver's `T` stayed open (#2935).
-                let spelled_after = type_args.filter(|_| {
-                    via_alias.is_none()
-                        && object.written_type_args().is_empty()
-                        && !self.declared_type_params(id).is_empty()
-                        && self.method_takes_no_type_params(id, method)
-                });
-                let written = match (spelled_after, &via_alias) {
-                    (_, Some(alias)) => alias.args.as_slice(),
-                    (Some(after), None) => {
-                        self.written_method_type_args.remove(&call_id);
-                        after
-                    }
-                    (None, None) => object.written_type_args(),
+                let written = match &via_alias {
+                    Some(alias) => alias.args.as_slice(),
+                    None => self
+                        .type_args_spelled_after(call_id, id, object.written_type_args(), method, type_args)
+                        .unwrap_or(object.written_type_args()),
                 };
                 self.static_receiver(id, written, object.span)
                     .unwrap_or(obj_ty)
